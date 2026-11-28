@@ -77,6 +77,24 @@ function checkPdfPathAccess(fp) {
     return null;
 }
 
+// Viewer-facing path check: looser than checkPdfPathAccess so user-opened tabs
+// can open any visible workspace file plus .agent/attachments/*.pdf, but still
+// blocks empty paths, traversal, sensitive user files, and directories.
+function checkViewerPdfPath(fp) {
+    if (!fp) return 'ERROR: filepath is required.';
+    if (fp.split('/').some(seg => seg === '.' || seg === '..')) {
+        return 'ERROR: Path cannot contain "." or ".." segments.';
+    }
+    if (window.isSensitiveUserFile?.(fp)) {
+        return `ERROR: ${fp} is a private user settings file and cannot be opened.`;
+    }
+    const meta = window.registry?.meta?.[fp];
+    if (meta && meta.kind === 'directory') {
+        return `ERROR: ${fp} is a directory, not a PDF file.`;
+    }
+    return null;
+}
+
 function hashPasswordKey(pw) {
     if (!pw) return 'nopw';
     const s = String(pw);
@@ -195,6 +213,10 @@ function ensureWorkspaceCacheCurrent() {
     }
 }
 
+// Evict least-recently-used entries that hold NO live references (viewer tabs).
+// Entries with refs > 0 are always kept: they are actively open in the in-tab PDF
+// viewer. If every entry is referenced, the cache is allowed to grow past
+// MAX_CACHED_DOCS until viewer tabs call release().
 function evictLruIfNeeded() {
     while (_docCache.size > MAX_CACHED_DOCS) {
         let candidate = null;
@@ -204,16 +226,23 @@ function evictLruIfNeeded() {
                 candidate = entry;
             }
         }
-        if (!candidate) {
-            for (const entry of _docCache.values()) {
-                if (!candidate || entry.lastUsed < candidate.lastUsed) {
-                    candidate = entry;
-                }
-            }
-        }
         if (!candidate) break;
         _docCache.delete(candidate.key);
         destroyEntryIfIdle(candidate);
+    }
+}
+
+// Decrement a cache entry's ref count; when it hits zero and the entry is
+// already marked for destruction, destroy it and re-run LRU eviction so the
+// total cached docs drop back to MAX_CACHED_DOCS.
+function releasePdfDocEntry(entry) {
+    if (!entry) return;
+    entry.refs = Math.max(0, entry.refs - 1);
+    if (entry.refs === 0) {
+        if (entry.pendingDestroy) {
+            destroyEntryIfIdle(entry);
+        }
+        evictLruIfNeeded();
     }
 }
 
@@ -905,13 +934,79 @@ async function pdfRenderPage(fp, pageNum, opts = {}, signal = null) {
     });
 }
 
+// Opens a PDF for the in-tab viewer: acquires a ref-counted PDFDocumentProxy,
+// loads metadata + outline in one shot, and returns a handle whose release()
+// must be called exactly once when the viewer tab is closed / paused-for-workspace-exit.
+async function openPdfForViewer(rawFp, opts = {}, signal = null) {
+    const fp = normalizeFp(rawFp);
+    const accessErr = checkViewerPdfPath(fp);
+    if (accessErr) return { error: accessErr };
+
+    const password = typeof opts?.password === 'string' && opts.password ? opts.password : undefined;
+    ensureWorkspaceCacheCurrent();
+    if (signal?.aborted) return { error: 'ERROR: PDF operation was cancelled.' };
+
+    let entry = null;
+    let released = false;
+    try {
+        entry = await acquirePdfDoc(fp, password, signal);
+        const doc = entry.doc;
+
+        let title = null;
+        try {
+            const m = await doc.getMetadata();
+            if (m && m.info && typeof m.info === 'object') {
+                const t = m.info.Title;
+                title = (typeof t === 'string' && t.trim()) ? t.trim() : null;
+            }
+        } catch (_) {}
+
+        const outlineRes = await extractOutline(doc);
+
+        const release = () => {
+            if (released) return;
+            released = true;
+            if (entry) releasePdfDocEntry(entry);
+        };
+
+        return {
+            fp,
+            doc,
+            pdfjsLib: await loadPdfJs(),
+            numPages: doc.numPages,
+            fileSize: entry.size,
+            title,
+            outline: outlineRes.items,
+            outlineTruncated: outlineRes.truncated,
+            release
+        };
+    } catch (err) {
+        if (entry) releasePdfDocEntry(entry);
+        if (!(err?.name === 'AbortError' && signal?.aborted)) {
+            console.error('[pdf_host] openPdfForViewer error for', fp, err);
+        }
+        const name = err?.name || '';
+        if (name === 'PasswordException') {
+            return {
+                error: err.code === 2
+                    ? `ERROR: Incorrect password for ${fp}.`
+                    : `ERROR: ${fp} is password-protected.`,
+                needsPassword: err.code !== 2,
+                wrongPassword: err.code === 2
+            };
+        }
+        return { error: formatPdfError(fp, err, signal) };
+    }
+}
+
 const pdfHost = {
     pdfInfo,
     pdfText,
     pdfRenderPage,
+    openPdfForViewer,
     clearCache: clearPdfCache
 };
 
 window.pdfHost = pdfHost;
 
-export { pdfHost, pdfInfo, pdfText, pdfRenderPage, clearPdfCache };
+export { pdfHost, pdfInfo, pdfText, pdfRenderPage, openPdfForViewer, clearPdfCache };

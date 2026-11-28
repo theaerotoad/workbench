@@ -170,6 +170,25 @@ body.has-custom-bg #markdown-preview-container {
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
 }
+body.has-custom-bg #pdf-viewer-container {
+    background-color: rgba(14, 15, 18, 0.60) !important;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+body.has-custom-bg #pdf-pages-viewport {
+    background-color: rgba(28, 30, 36, 0.55) !important;
+}
+body.has-custom-bg #pdf-outline-sidebar {
+    background-color: rgba(24, 26, 34, 0.72) !important;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+body.has-custom-bg #pdf-find-bar,
+body.has-custom-bg #pdf-password-bar {
+    background-color: rgba(24, 26, 34, 0.72) !important;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
 body.has-custom-bg .monaco-editor,
 body.has-custom-bg .monaco-editor .monaco-editor-background,
 body.has-custom-bg .monaco-editor .margin,
@@ -527,6 +546,43 @@ html.theme-light body.has-custom-bg #markdown-preview-container {
     background-color: rgba(255, 255, 255, 0.90) !important;
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
+}
+html.theme-light body.has-custom-bg #pdf-viewer-container {
+    background-color: rgba(247, 247, 249, 0.88) !important;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+}
+html.theme-light body.has-custom-bg #pdf-pages-viewport {
+    background-color: rgba(220, 222, 228, 0.72) !important;
+}
+html.theme-light body.has-custom-bg #pdf-outline-sidebar {
+    background-color: rgba(255, 255, 255, 0.90) !important;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+}
+html.theme-light body.has-custom-bg #pdf-find-bar,
+html.theme-light body.has-custom-bg #pdf-password-bar {
+    background-color: rgba(255, 255, 255, 0.92) !important;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+html.theme-light #pdf-pages-viewport {
+    background-color: #e6e8ec;
+}
+html.theme-light #pdf-viewer-container .pdf-viewer-status,
+html.theme-light #pdf-find-bar .pdf-find-input,
+html.theme-light #pdf-password-bar .pdf-password-input {
+    background: #ffffff;
+    color: #1f2328;
+}
+html.theme-light .pdf-page-slot { box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28); }
+html.theme-light .pdf-find-count,
+html.theme-light .doc-bar-page-count { color: #57606a; }
+html.theme-light .pdf-outline-item.active {
+    background: rgba(37, 99, 235, 0.08);
+}
+html.theme-light .pdf-outline-item:hover {
+    background: rgba(0, 0, 0, 0.04);
 }
 html.theme-light body.has-custom-bg .monaco-editor,
 html.theme-light body.has-custom-bg .monaco-editor .monaco-editor-background,

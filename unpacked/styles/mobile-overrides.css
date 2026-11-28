@@ -82,6 +82,21 @@
 
     #doc-control-bar { padding: 0 8px; gap: 6px; }
     #doc-bar-badge { display: none !important; }
+
+    /* PDF controls: compact + allow wrapping so nothing is clipped */
+    #doc-bar-pdf-controls { gap: 3px; flex-wrap: wrap; row-gap: 3px; justify-content: flex-end; }
+    #doc-bar-pdf-controls .doc-bar-btn { height: 20px; padding: 0 5px; }
+    .doc-bar-page-input { width: 38px; height: 20px; }
+    #doc-bar-pdf-controls .doc-bar-sep { display: none; }
+
+    /* Outline becomes an overlay drawer over the pages instead of squeezing them */
+    #pdf-outline-sidebar {
+        position: absolute; top: 0; bottom: 0; left: 0; z-index: 10;
+        width: min(280px, 82%); min-width: 0;
+        box-shadow: 4px 0 20px rgba(0, 0, 0, 0.5);
+    }
+    #pdf-viewer-container .pdf-viewer-body { position: relative; }
+    #pdf-pages-viewport, .pdf-pages-viewport { padding: 12px 0; }
     .editor-tab { flex: 0 1 132px; min-width: 64px; max-width: 145px; }
     .editor-tab.active { flex: 0 1 168px; min-width: 80px; max-width: 180px; }
 }

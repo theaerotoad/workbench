@@ -345,6 +345,7 @@ function updateDocumentControlBar(tabId, metaCtx) {
     const editBtn = typeof btnDocEdit !== 'undefined' && btnDocEdit ? btnDocEdit : document.getElementById('btn-doc-edit');
     const renderBtn = typeof btnDocRender !== 'undefined' && btnDocRender ? btnDocRender : document.getElementById('btn-doc-render');
     const imgCtrlEl = typeof docBarImageControls !== 'undefined' && docBarImageControls ? docBarImageControls : document.getElementById('doc-bar-image-controls');
+    const pdfCtrlEl = document.getElementById('doc-bar-pdf-controls');
     const extraEl = typeof docBarExtraActions !== 'undefined' && docBarExtraActions ? docBarExtraActions : document.getElementById('doc-bar-extra-actions');
     const saveBtn = typeof btnDocSave !== 'undefined' && btnDocSave ? btnDocSave : document.getElementById('btn-doc-save');
 
@@ -357,6 +358,15 @@ function updateDocumentControlBar(tabId, metaCtx) {
     let isDirty = false;
     let showImageControls = false;
     let showSave = false;
+
+    const isPdfTab = !tabId.startsWith('attachment:') && /\.(pdf)$/i.test(tabId);
+    if (isPdfTab) {
+        kind = 'pdf';
+        const meta = (typeof registry !== 'undefined' && registry && registry.meta) ? registry.meta[tabId] : null;
+        iconName = 'picture_as_pdf';
+        iconColor = 'var(--red, #f85149)';
+        badgeText = meta && meta.size != null ? `PDF · ${formatFileSize(meta.size)}` : 'PDF';
+    }
 
     if (tabId.startsWith('attachment:')) {
         kind = 'attachment';
@@ -371,6 +381,11 @@ function updateDocumentControlBar(tabId, metaCtx) {
             iconColor = 'var(--green)';
             badgeText = 'Attachment';
             showImageControls = true;
+        } else if (att.type === 'pdf') {
+            iconName = 'picture_as_pdf';
+            iconColor = 'var(--red, #f85149)';
+            badgeText = att.size != null ? `PDF · ${formatFileSize(att.size)}` : 'PDF';
+            kind = 'pdf';
         } else {
             iconName = 'description';
             iconColor = 'var(--yellow)';
@@ -383,12 +398,15 @@ function updateDocumentControlBar(tabId, metaCtx) {
         iconColor = vInfo.color;
         badgeText = resolvedMeta.size != null ? `Image · ${formatFileSize(resolvedMeta.size)}` : 'Image';
         showImageControls = true;
-    } else if (resolvedMeta.kind === 'binary') {
+    } else if (kind !== 'pdf' && resolvedMeta.kind === 'binary') {
         kind = 'binary';
         const vInfo = typeof getFileVisualInfo === 'function' ? getFileVisualInfo(tabId) : { icon: 'draft', color: 'var(--dim)' };
         iconName = vInfo.icon;
         iconColor = vInfo.color;
         badgeText = resolvedMeta.size != null ? `Binary · ${formatFileSize(resolvedMeta.size)}` : 'Binary';
+    } else if (kind === 'pdf') {
+        // PDF tabs are read-only in the in-tab viewer: no edit/render toggle,
+        // no Save button, no dirty marker (handled by the PDF branch above).
     } else {
         kind = 'text';
         const vInfo = typeof getFileVisualInfo === 'function' ? getFileVisualInfo(tabId) : { icon: 'description', color: '' };
@@ -443,6 +461,9 @@ function updateDocumentControlBar(tabId, metaCtx) {
     }
     if (imgCtrlEl) {
         imgCtrlEl.style.display = showImageControls ? 'inline-flex' : 'none';
+    }
+    if (pdfCtrlEl) {
+        pdfCtrlEl.style.display = kind === 'pdf' ? 'inline-flex' : 'none';
     }
     if (saveBtn) {
         saveBtn.style.display = showSave ? 'inline-flex' : 'none';
@@ -550,6 +571,9 @@ async function closeTab(tabId) {
     state.openTabs = state.openTabs.filter(t => t !== tabId);
     if (state.tabViewModes) delete state.tabViewModes[tabId];
     _tabDocMetaCache.delete(tabId);
+    if (typeof isPdfTab === 'function' && isPdfTab(tabId) && typeof window.pdfViewer?.close === 'function') {
+        window.pdfViewer.close(tabId);
+    }
     if (state.activeTab === tabId) {
         switchTab(state.openTabs[state.openTabs.length - 1] || 'chat');
     } else {
@@ -568,6 +592,9 @@ function closeTabNoConfirm(tabId) {
     state.openTabs = state.openTabs.filter(t => t !== tabId);
     if (state.tabViewModes) delete state.tabViewModes[tabId];
     _tabDocMetaCache.delete(tabId);
+    if (typeof isPdfTab === 'function' && isPdfTab(tabId) && typeof window.pdfViewer?.close === 'function') {
+        window.pdfViewer.close(tabId);
+    }
     if (state.activeTab === tabId) {
         const prevTab = state.openTabs[state.openTabs.length - 1] || 'chat';
         switchTab(prevTab);
@@ -607,6 +634,14 @@ function disposeWorkspaceModels({ keepDirty = false } = {}) {
                 monacoDiffEditor.setModel(null);
             }
         } catch (e) {}
+    }
+    // Release every in-tab PDF handle and drop the shared PDF.js cache.
+    if (typeof window.pdfViewer !== 'undefined' && window.pdfViewer) {
+        try { window.pdfViewer.pauseAll(); } catch (e) {}
+        try { window.pdfViewer.closeAll(); } catch (e) {}
+    }
+    if (typeof window.pdfHost !== 'undefined' && window.pdfHost) {
+        try { window.pdfHost.clearCache(); } catch (e) {}
     }
 }
 
@@ -1713,6 +1748,27 @@ function showImgZoomBar(show) {
 window.showImgZoomBar = showImgZoomBar;
 // --- AST_EXPORTS_END ---
 
+// Hide the in-tab PDF viewer surface (container + toolbar controls) and save
+// the current PDF tab's scroll/zoom state without losing it.
+function hidePdfSurface() {
+    if (typeof window.pdfViewer !== 'undefined' && window.pdfViewer && window.pdfViewer.hide) {
+        try { window.pdfViewer.hide(); } catch (_) {}
+    }
+    const pdfCtrl = document.getElementById('doc-bar-pdf-controls');
+    if (pdfCtrl) pdfCtrl.style.display = 'none';
+}
+
+// True for any tab that is displayed by the in-tab PDF viewer: a workspace
+// .pdf file tab, or an attachment: tab whose payload is a PDF.
+function isPdfTab(tabId) {
+    if (typeof tabId !== 'string' || !tabId) return false;
+    if (tabId.startsWith('attachment:')) {
+        const att = state.attachmentStore[tabId.replace('attachment:', '')];
+        return att && att.type === 'pdf';
+    }
+    return /\.(pdf)$/i.test(tabId);
+}
+
 // --- switchTab.js ---
 async function switchTab(tabId, opts = {}) {
     if (typeof tabId === 'string' && tabId.startsWith('render:')) {
@@ -1741,6 +1797,13 @@ async function switchTab(tabId, opts = {}) {
     }
     
     closeTabsOverflowMenu();
+    // If we're switching AWAY from a PDF tab, save its scroll/zoom state BEFORE
+    // we update state.activeTab (pdfViewer.activeView() keys off state.activeTab).
+    const prevActive = state.activeTab;
+    if (prevActive !== tabId && typeof isPdfTab === 'function' && isPdfTab(prevActive)
+        && typeof window.pdfViewer !== 'undefined' && window.pdfViewer && window.pdfViewer.hide) {
+        try { window.pdfViewer.hide(); } catch (_) {}
+    }
     state.activeTab = tabId;
     // Any tab switch that did not come from an explorer click re-syncs the explorer highlight to the active tab.
     if (!opts.keepFocus) { explorerSelection.clear(); explorerAnchor = null; explorerSelectionCleared = false; }
@@ -1752,11 +1815,13 @@ async function switchTab(tabId, opts = {}) {
         editorView.style.display = 'none';
         diffView.style.display = 'none';
         chatView.style.display = 'flex';
+        hidePdfSurface();
         if (!opts.keepFocus) focusPrompt();
     } else if (tabId.startsWith('filediff:')) {
         chatView.style.display = 'none';
         editorView.style.display = 'none';
         diffView.style.display = 'flex';
+        hidePdfSurface();
         const rest = tabId.replace('filediff:', '');
         const parts = rest.split('::');
         const fp = parts[0];
@@ -1768,6 +1833,7 @@ async function switchTab(tabId, opts = {}) {
         editorView.style.display = 'flex';
         state.currentEditorPath = null;
         hideEditorSaveError();
+        hidePdfSurface();
 
         let att = state.attachmentStore[tabId.replace('attachment:', '')];
         monacoContainer.style.display = 'none';
@@ -1805,6 +1871,24 @@ async function switchTab(tabId, opts = {}) {
             editorImagePreview.style.display = 'block';
             showImgZoomBar(true);
             editorBinaryMsg.innerText = att.name;
+        } else if (att.type === 'pdf') {
+            editorBinaryNotice.style.display = 'none';
+            editorImagePreview.style.display = 'none';
+            showImgZoomBar(false);
+            attachmentTextPreview.style.display = 'none';
+            const pdfPath = (typeof materializeAttachment === 'function')
+                ? materializeAttachment(att)
+                : (att.materializedPath || null);
+            if (pdfPath && typeof window.pdfViewer !== 'undefined' && window.pdfViewer && window.pdfViewer.open) {
+                const pdfCtrl = document.getElementById('doc-bar-pdf-controls');
+                const pdfContainer = document.getElementById('pdf-viewer-container');
+                if (pdfContainer) pdfContainer.style.display = 'flex';
+                if (pdfCtrl) pdfCtrl.style.display = 'inline-flex';
+                window.pdfViewer.open(pdfPath, opts);
+            } else {
+                editorBinaryNotice.style.display = 'flex';
+                editorBinaryMsg.innerText = 'This PDF attachment is no longer available.';
+            }
         } else {
             editorBinaryNotice.style.display = 'none';
             editorImagePreview.style.display = 'none';
@@ -1819,6 +1903,33 @@ async function switchTab(tabId, opts = {}) {
         state.currentEditorPath = tabId;
         hideEditorSaveError();
         attachmentTextPreview.style.display = 'none';
+
+        // ---- PDF routing (in-tab PDF.js viewer) ----
+        if (/\.(pdf)$/i.test(tabId)) {
+            monacoContainer.style.display = 'none';
+            htmlPreviewFrame.style.display = 'none';
+            const mdContainer2 = document.getElementById('markdown-preview-container');
+            if (mdContainer2) mdContainer2.style.display = 'none';
+            editorBinaryNotice.style.display = 'none';
+            editorImagePreview.style.display = 'none';
+            showImgZoomBar(false);
+
+            const pdfCtrl = document.getElementById('doc-bar-pdf-controls');
+            const pdfContainer = document.getElementById('pdf-viewer-container');
+            if (pdfContainer) pdfContainer.style.display = 'flex';
+            if (pdfCtrl) pdfCtrl.style.display = 'inline-flex';
+
+            const metaCtx = { kind: 'pdf' };
+            _tabDocMetaCache.set(tabId, metaCtx);
+            updateDocumentControlBar(tabId, metaCtx);
+            if (typeof window.pdfViewer !== 'undefined' && window.pdfViewer && window.pdfViewer.open) {
+                window.pdfViewer.open(tabId, opts);
+            }
+            return;
+        }
+
+        // Not a PDF: make sure the viewer surface is hidden.
+        hidePdfSurface();
 
         const activateTextOrRenderedView = () => {
             editorBinaryNotice.style.display = 'none';

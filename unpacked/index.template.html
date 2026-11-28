@@ -1074,6 +1074,35 @@
                                 <span class="icon" style="font-size:13px;">add</span>
                             </button>
                         </div>
+                        <div id="doc-bar-pdf-controls" class="doc-bar-pdf-controls" style="display:none;">
+                            <button type="button" id="pdf-toggle-outline" class="doc-bar-btn" title="Toggle Table of Contents">
+                                <span class="icon" style="font-size:13px;">toc</span>
+                            </button>
+                            <span class="doc-bar-sep"></span>
+                            <button type="button" id="pdf-prev-page" class="doc-bar-btn" title="Previous page">
+                                <span class="icon" style="font-size:14px;">keyboard_arrow_up</span>
+                            </button>
+                            <input type="number" id="pdf-page-input" class="doc-bar-page-input" min="1" max="99999" value="1" aria-label="Page number" title="Jump to page">
+                            <span class="doc-bar-page-count">/ <span id="pdf-page-count">0</span></span>
+                            <button type="button" id="pdf-next-page" class="doc-bar-btn" title="Next page">
+                                <span class="icon" style="font-size:14px;">keyboard_arrow_down</span>
+                            </button>
+                            <span class="doc-bar-sep"></span>
+                            <button type="button" id="pdf-zoom-out" class="doc-bar-btn" title="Zoom out">
+                                <span class="icon" style="font-size:13px;">remove</span>
+                            </button>
+                            <button type="button" id="pdf-zoom-label" class="doc-bar-btn doc-bar-zoom-label" title="Zoom level — click to toggle Fit Width / 100%">Fit</button>
+                            <button type="button" id="pdf-zoom-in" class="doc-bar-btn" title="Zoom in">
+                                <span class="icon" style="font-size:13px;">add</span>
+                            </button>
+                            <button type="button" id="pdf-fit-width" class="doc-bar-btn" title="Fit to width">
+                                <span class="icon" style="font-size:13px;">fit_width</span>
+                            </button>
+                            <span class="doc-bar-sep"></span>
+                            <button type="button" id="pdf-toggle-find" class="doc-bar-btn" title="Find in document [Ctrl+F]">
+                                <span class="icon" style="font-size:13px;">search</span>
+                            </button>
+                        </div>
                         <div id="doc-bar-extra-actions" class="doc-bar-extra-actions"></div>
                         <button type="button" id="btn-doc-save" class="doc-bar-btn" title="Save file [Ctrl+S] · Save As [Ctrl+Shift+S]" style="display:none;">
                             <span class="icon" style="font-size: 14px;">save</span>
@@ -1096,6 +1125,47 @@
                 <div id="attachment-text-preview"></div>
                 <iframe id="html-preview-frame" sandbox="allow-scripts allow-modals"></iframe>
                 <div id="markdown-preview-container" class="md-content"></div>
+                <div id="pdf-viewer-container" style="display:none;">
+                    <div id="pdf-password-bar" class="pdf-password-bar" style="display:none;">
+                        <span class="icon" style="font-size:15px;">lock</span>
+                        <input type="password" id="pdf-password-input" class="pdf-password-input" placeholder="Enter PDF password" autocomplete="off" spellcheck="false" aria-label="PDF password">
+                        <button type="button" id="pdf-password-submit" class="doc-bar-btn" title="Unlock">Unlock</button>
+                        <span id="pdf-password-error" class="pdf-password-error" style="display:none;"></span>
+                    </div>
+                    <div id="pdf-find-bar" class="pdf-find-bar" style="display:none;">
+                        <span class="icon" style="font-size:14px;">search</span>
+                        <input type="text" id="pdf-find-input" class="pdf-find-input" placeholder="Find in document…" autocomplete="off" spellcheck="false" aria-label="Find text">
+                        <span id="pdf-find-count" class="pdf-find-count" title="Match position"></span>
+                        <button type="button" id="pdf-find-prev" class="doc-bar-btn" title="Previous match [Shift+Enter]">
+                            <span class="icon" style="font-size:13px;">keyboard_arrow_up</span>
+                        </button>
+                        <button type="button" id="pdf-find-next" class="doc-bar-btn" title="Next match [Enter]">
+                            <span class="icon" style="font-size:13px;">keyboard_arrow_down</span>
+                        </button>
+                        <button type="button" id="pdf-find-close" class="doc-bar-btn" title="Close find [Esc]">
+                            <span class="icon" style="font-size:13px;">close</span>
+                        </button>
+                    </div>
+                    <div class="pdf-viewer-body">
+                        <aside id="pdf-outline-sidebar" class="pdf-outline-sidebar" style="display:none;">
+                            <div class="pdf-outline-header">
+                                <span class="icon" style="font-size:14px;">toc</span>
+                                <span>Contents</span>
+                                <button type="button" id="pdf-outline-close" class="ct-icon-btn icon-btn" title="Close table of contents">
+                                    <span class="icon" style="font-size:14px;">close</span>
+                                </button>
+                            </div>
+                            <div id="pdf-outline-list" class="pdf-outline-list"></div>
+                        </aside>
+                        <div id="pdf-pages-viewport" class="pdf-pages-viewport"></div>
+                        <div id="pdf-viewer-status" class="pdf-viewer-status">
+                            <div class="pdf-viewer-status-inner">
+                                <span class="pdf-spinner" aria-hidden="true"></span>
+                                <span id="pdf-status-text">Loading…</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <div id="webdav-modal-overlay" class="vws-backdrop" style="display:none; z-index:900;">
@@ -1272,6 +1342,7 @@
 <script type="text/plain" id="builtin-tool-src-changes" src="./tools/changes.js"></script>
 
 <script type="module" src="./js/modules/pdf_host.js"></script>
+<script type="module" src="./js/modules/pdf_viewer.js"></script>
 <script type="module" src="./js/modules/skills_core.js"></script>
 <script type="module" src="./js/modules/settings_modal.js"></script>
 <script type="module" src="./js/ui_editor.js"></script>

@@ -86,7 +86,7 @@ window.abortGeneration = abortGeneration;
 
 // --- attachReference.js ---
 function attachReference(refObj) {
-    if (refObj.type === 'image' || refObj.type === 'paste') {
+    if (refObj.type === 'image' || refObj.type === 'paste' || refObj.type === 'pdf') {
         attachmentIdCounter++;
         refObj.attachmentId = `att_${Date.now().toString(36)}_${attachmentIdCounter}`;
         state.attachmentStore[refObj.attachmentId] = refObj;
@@ -128,7 +128,7 @@ function beginInlineEdit(msgId) {
     }
     state.attachedReferences = restoredAttachments;
     for (const ref of restoredAttachments) {
-        if (ref && (ref.type === 'image' || ref.type === 'paste')) {
+        if (ref && (ref.type === 'image' || ref.type === 'paste' || ref.type === 'pdf')) {
             if (!state.attachmentStore[ref.attachmentId]) {
                 state.attachmentStore[ref.attachmentId] = ref;
             }
@@ -402,6 +402,20 @@ async function handleAttachFile(file) {
                 dataUrl,
                 mimeType: 'image/png'
             });
+        } else if (ext === 'pdf') {
+            // PDF: store as a Blob so the in-tab viewer and view_pdf tool can open
+            // it without corruption.
+            if (file.size > 64 * 1024 * 1024) {
+                showToast(`Cannot attach ${file.name}: exceeds the 64 MB PDF limit`, 'error');
+                return;
+            }
+            pastedTextCounter++;
+            attachReference({
+                type: 'pdf',
+                name: file.name || `attached-pdf-${pastedTextCounter}.pdf`,
+                blob: file,
+                size: file.size
+            });
         } else {
             // No extension whitelist: decide from the file's bytes, so any text file
             // (.c, .sql, Dockerfile, extensionless, unknown formats) can be attached.
@@ -470,13 +484,16 @@ function materializeAttachment(ref) {
         n++;
     }
 
-    const content = ref.type === 'image' ? ref.dataUrl : (ref.content || '');
+    const isPdf = ref.type === 'pdf';
+    const content = isPdf ? ref.blob
+        : (ref.type === 'image' ? ref.dataUrl : (ref.content || ''));
     registry.files[candidate] = content;
     registry.meta[ATTACHMENTS_DIR] = { kind: 'directory' };
     registry.meta[candidate] = {
         kind: 'file',
-        size: ref.type === 'image' ? dataUrlByteSize(content) : content.length,
-        isBinary: ref.type === 'image',
+        size: isPdf ? (ref.size || (ref.blob ? ref.blob.size : 0))
+            : (ref.type === 'image' ? dataUrlByteSize(content) : content.length),
+        isBinary: isPdf || ref.type === 'image',
         virtual: true,
         readOnly: true,
         attachment: true
@@ -599,6 +616,18 @@ function renderAttachmentChips() {
             chip.innerHTML = `
                 <span class="icon" style="font-size:12px; color:var(--yellow);">description</span>
                 <span>${escapeHTML(ref.name)} (${ref.lineCount} lines)</span>
+                <span class="prompt-chip-remove icon">close</span>
+            `;
+            chip.addEventListener('click', (e) => {
+                if (e.target.closest('.prompt-chip-remove')) return;
+                window.openAttachmentTab(ref.attachmentId);
+            });
+        } else if (ref.type === 'pdf') {
+            chip.classList.add('attachment-pdf');
+            chip.title = 'Click to open in a tab';
+            chip.innerHTML = `
+                <span class="icon" style="font-size:12px; color:var(--red, #f85149);">picture_as_pdf</span>
+                <span>${escapeHTML(ref.name)}</span>
                 <span class="prompt-chip-remove icon">close</span>
             `;
             chip.addEventListener('click', (e) => {
@@ -1092,6 +1121,15 @@ async function submitPrompt() {
                             <span>${escapeHTML(ref.name)} (${ref.lineCount} lines)</span>
                         </div>
                     `;
+                } else if (ref.type === 'pdf') {
+                    const attPath = materializeAttachment(ref);
+                    fullPromptForLLM += `PDF attached: ${attPath} (${ref.size != null ? (Math.round(ref.size / 1024)) + ' KB' : 'unknown size'}). Use the view_pdf tool to read its text, metadata, or rendered pages.\n\n`;
+                    chatAttachmentsHTML += `
+                        <div class="prompt-chip attachment-pdf" title="Click to open in a tab" data-attachment-id="${ref.attachmentId}">
+                            <span class="icon" style="font-size:12px; color:var(--red, #f85149);">picture_as_pdf</span>
+                            <span>${escapeHTML(ref.name)}</span>
+                        </div>
+                    `;
                 } else {
                     fullPromptForLLM += `File reference: ${ref.filepath} (use the read tool to fetch its content if needed)\n\n`;
                     chatAttachmentsHTML += `
@@ -1123,7 +1161,15 @@ async function submitPrompt() {
         // `messages` array entry, and any file-change blame it produces.
         const msgId = genMessageId();
         const rawPrompt = escapeHTML(val || "(Referenced items)");
-        const attachmentsSnapshot = escapeHTML(JSON.stringify(state.attachedReferences));
+        const attachmentsSnapshot = escapeHTML(JSON.stringify(state.attachedReferences.map((r) => {
+            // Blob / File payloads aren't JSON-serializable; they live in
+            // registry.files under the materialized path, so drop them from the snapshot.
+            if (r && r.type === 'pdf') {
+                const { blob, ...rest } = r;
+                return rest;
+            }
+            return r;
+        })));
         print(`<div class="chat-attachments">${chatAttachmentsHTML}</div><div class="chat-prompt-wrap" data-msg-id="${msgId}" data-raw="${rawPrompt}" data-attachments="${attachmentsSnapshot}"><div class="mode-divider">${modeBadgeHTML}</div><div class="chat-prompt-row"><div class="chat-bubble"><div class="md-content" style="display:inline-block; vertical-align:top;">${normalizeBlockHTML(formatMarkdownSnippet(val || "(Referenced items)"))}</div></div></div><div class="prompt-actions"><button class="btn-prompt-action edit" title="Edit and regenerate" onclick="window.editPrompt('${msgId}')"><span class="icon" style="font-size:13px;">edit</span></button><button class="btn-prompt-action copy" title="Copy prompt" onclick="window.copyPrompt('${msgId}')"><span class="icon" style="font-size:13px;">content_copy</span></button><button class="btn-prompt-action del" title="Delete message" onclick="window.deletePrompt('${msgId}')"><span class="icon" style="font-size:13px;">delete</span></button></div></div>`);
 
         const promptForTitle = val || (state.attachedReferences.length ? (state.attachedReferences[0].name || 'Attachment') : '');
