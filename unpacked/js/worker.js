@@ -64,6 +64,7 @@ async function runTool(runId, toolMeta, args) {
     const api = {
         mode: toolMeta.mode,
         planFile: toolMeta.planFile,
+        wsKey: toolMeta.wsKey || '',
         hasVision: !!toolMeta.hasVision,
         readFile: (fp) => callApi(runId, 'readFile', [fp]),
         readFileBytes: (fp) => callApi(runId, 'readFileBytes', [fp]),
@@ -99,7 +100,9 @@ async function runTool(runId, toolMeta, args) {
         listModels: () => callApi(runId, 'listModels', []),
         // Ion makes the request: it resolves the UUID to the model's URL/key, adds auth and the model
         // name, and returns { ok, status, text } or { error }. opts: { path, body, timeoutMs }.
-        callModel: (id, opts) => callApi(runId, 'callModel', [String(id || ''), opts || {}])
+        callModel: (id, opts) => callApi(runId, 'callModel', [String(id || ''), opts || {}]),
+        // Restricted host bridge for local Git storage (enforced host-side to bash_run / bash_git).
+        gitStore: (op, params) => callApi(runId, 'gitStore', [op, params || {}])
     };
     try {
         console.log("--- DEBUG: TOOL CODE ABOUT TO COMPILE ---");
@@ -274,6 +277,7 @@ function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox) {
                 : undefined) ??
             (typeof window.currentModelHasVision === 'function' ? window.currentModelHasVision() : false)
         );
+        const wsKey = (typeof window.currentWsName === 'function' ? window.currentWsName() : '') || '_default_ws_';
         toolWorkerPending.set(runId, {
             resolve, reject, timeoutId, toolName,
             sessionId: effectiveSessionId,
@@ -283,7 +287,7 @@ function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox) {
         worker.postMessage({
             type: 'run',
             runId,
-            toolMeta: { mode: state.mode, planFile: PLAN_FILE, code: toolMeta.code, toolName, interactive: !!toolMeta.interactive, hasVision },
+            toolMeta: { mode: state.mode, planFile: PLAN_FILE, wsKey, code: toolMeta.code, toolName, interactive: !!toolMeta.interactive, hasVision },
             args
         });
     });

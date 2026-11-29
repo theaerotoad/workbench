@@ -1,13 +1,15 @@
 function getDB() {
     return new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, 6);
+        const req = indexedDB.open(DB_NAME, 7);
         req.onupgradeneeded = (e) => {
             const db = e.target.result;
+            const gitStoreName = typeof STORE_GIT !== 'undefined' ? STORE_GIT : 'git_repos';
             if (!db.objectStoreNames.contains(STORE_HANDLES)) db.createObjectStore(STORE_HANDLES);
             if (!db.objectStoreNames.contains(STORE_BASELINES)) db.createObjectStore(STORE_BASELINES);
             if (!db.objectStoreNames.contains(STORE_CACHE)) db.createObjectStore(STORE_CACHE);
             if (!db.objectStoreNames.contains(STORE_SESSIONS)) db.createObjectStore(STORE_SESSIONS);
             if (!db.objectStoreNames.contains(STORE_SYNC)) db.createObjectStore(STORE_SYNC);
+            if (!db.objectStoreNames.contains(gitStoreName)) db.createObjectStore(gitStoreName);
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -179,6 +181,58 @@ async function deleteSessionRecordFromDB(wsKey, sessionId) {
     } catch(e) {}
 }
 
+async function loadGitRepoFromDB(wsKey) {
+    try {
+        const db = await getDB();
+        const storeName = typeof STORE_GIT !== 'undefined' ? STORE_GIT : 'git_repos';
+        const key = String(wsKey || '_default_ws_');
+        return await new Promise((res) => {
+            const tx = db.transaction(storeName, 'readonly');
+            const req = tx.objectStore(storeName).get(key);
+            req.onsuccess = () => res(req.result || null);
+            req.onerror = () => res(null);
+        });
+    } catch (e) {
+        return null;
+    }
+}
+
+async function saveGitRepoToDB(wsKey, snapshot) {
+    if (window.isWorkspaceReadOnly?.()) return false;
+    try {
+        const db = await getDB();
+        const storeName = typeof STORE_GIT !== 'undefined' ? STORE_GIT : 'git_repos';
+        const key = String(wsKey || '_default_ws_');
+        return await new Promise((res) => {
+            const tx = db.transaction(storeName, 'readwrite');
+            tx.objectStore(storeName).put(snapshot, key);
+            tx.oncomplete = () => res(true);
+            tx.onerror = () => res(false);
+            tx.onabort = () => res(false);
+        });
+    } catch (e) {
+        return false;
+    }
+}
+
+async function deleteGitRepoFromDB(wsKey) {
+    if (window.isWorkspaceReadOnly?.()) return false;
+    try {
+        const db = await getDB();
+        const storeName = typeof STORE_GIT !== 'undefined' ? STORE_GIT : 'git_repos';
+        const key = String(wsKey || '_default_ws_');
+        return await new Promise((res) => {
+            const tx = db.transaction(storeName, 'readwrite');
+            tx.objectStore(storeName).delete(key);
+            tx.oncomplete = () => res(true);
+            tx.onerror = () => res(false);
+            tx.onabort = () => res(false);
+        });
+    } catch (e) {
+        return false;
+    }
+}
+
 // --- AST_EXPORTS_START ---
 window.getDB = getDB;
 window.saveWorkspaceCacheToDB = saveWorkspaceCacheToDB;
@@ -193,4 +247,7 @@ window.saveSessionIndexToDB = saveSessionIndexToDB;
 window.loadSessionRecordFromDB = loadSessionRecordFromDB;
 window.patchSessionRecordInDB = patchSessionRecordInDB;
 window.deleteSessionRecordFromDB = deleteSessionRecordFromDB;
+window.loadGitRepoFromDB = loadGitRepoFromDB;
+window.saveGitRepoToDB = saveGitRepoToDB;
+window.deleteGitRepoFromDB = deleteGitRepoFromDB;
 // --- AST_EXPORTS_END ---
