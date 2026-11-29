@@ -1119,15 +1119,27 @@ function __bashWorkerMain() {
 
         async function readBytesFromFs(targetFs, p) {
             let buf;
-            if (typeof targetFs.readFileBytes === 'function') {
-                buf = await targetFs.readFileBytes(p);
-            } else if (typeof targetFs.readFileBuffer === 'function') {
+            if (typeof targetFs.readFileBuffer === 'function') {
                 buf = await targetFs.readFileBuffer(p);
+            } else if (typeof targetFs.readFileBytes === 'function') {
+                // In just-bash v3, readFileBytes() may return a latin1 byte string (not Uint8Array).
+                const raw = await targetFs.readFileBytes(p);
+                if (typeof raw === 'string') {
+                    const out = new Uint8Array(raw.length);
+                    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i) & 0xff;
+                    return out;
+                }
+                buf = raw;
             } else {
                 const txt = await targetFs.readFile(p);
                 buf = txt instanceof Uint8Array ? txt : new TextEncoder().encode(String(txt));
             }
-            return buf instanceof Uint8Array ? new Uint8Array(buf) : new TextEncoder().encode(String(buf));
+            if (buf instanceof Uint8Array) return new Uint8Array(buf);
+            if (buf instanceof ArrayBuffer) return new Uint8Array(buf.slice(0));
+            if (ArrayBuffer.isView(buf)) {
+                return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+            }
+            return new TextEncoder().encode(String(buf == null ? '' : buf));
         }
 
         function isMutableGitMetaPath(rel) {
@@ -2882,6 +2894,22 @@ function __bashWorkerMain() {
             const paths = Array.isArray(m.paths) ? m.paths.filter(Boolean).map(String) : [];
             const commits = [];
 
+            if (!m.ref && !m.target && infoBefore.head && !infoBefore.head.hash) {
+                return {
+                    ok: true,
+                    action,
+                    hasRepo: true,
+                    head: infoBefore.head,
+                    commits: [],
+                    stdout: `(no commits yet on ${infoBefore.head.branch || 'HEAD'})`,
+                    stderr: '',
+                    exitCode: 0,
+                    gitMeta: { ...runtimeMeta },
+                    gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                    wsStatus: wsMount ? wsMount.getStatus() : null
+                };
+            }
+
             if (gitRepoApi && typeof gitRepoApi.walkCommitHistory === 'function' && infoBefore.repo) {
                 try {
                     const startHash = typeof gitRepoApi.revParse === 'function'
@@ -4380,7 +4408,7 @@ async function handler(args, api) {
     if (result.wasReset) footer.push('sandbox reset');
     if (result.seeded > 0) footer.push(`seeded ${result.seeded} file(s)`);
     footer.push(`exit: ${exitCode}`);
-    footer.push(`cwd: ${cwd}`);
+    footer.push(cwd === '/workspace' || cwd.startsWith('/workspace/') ? `cwd: ${cwd}` : `cwd: ${cwd} (scratch, not synced to workspace)`);
     if (result.timedOut) footer.push('timed out');
 
     const cardNotes = [];
