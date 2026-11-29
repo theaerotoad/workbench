@@ -229,7 +229,7 @@ const DOCUMENT_RENDERERS = [
         editIcon: 'code',
         renderLabel: 'Render',
         renderIcon: 'visibility',
-        defaultView: 'edit',
+        defaultView: 'render',
         matches: (filepath) => /\.(md|markdown|mdown|mkd)$/i.test(filepath),
         containerId: 'markdown-preview-container',
         render: async (filepath, content) => {

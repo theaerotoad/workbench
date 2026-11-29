@@ -80,7 +80,7 @@
         el.preload = 'metadata';
         el.className = audio ? 'media-audio-el' : 'media-video-el';
         vs = { fp, mediaEl: el, url: null, time: 0, speed: 1, closed: false, unsupported: false };
-        vs.mediaEl.addEventListener('error', () => showUnsupported(vs));
+        vs.mediaEl.addEventListener('error', () => handleMediaError(vs));
         views.set(fp, vs);
         return vs;
     }
@@ -92,12 +92,21 @@
         if (msg) {
             const name = vs.fp.split('/').pop();
             msg.textContent = `This browser cannot play this ${isAudioPath(vs.fp) ? 'audio' : 'video'} codec (${name}). Download the file to play it elsewhere.`;
-            msg.style.display = 'flex';
         }
-        const stage = document.getElementById('media-stage');
-        if (stage) {
-            stage.innerHTML = '';
-            if (msg) stage.appendChild(msg);
+        // The #media-stage / #media-unsupported-msg elements are shared across
+        // all media views. A decode error can fire late (after the user has
+        // already switched to a different tab), so only re-parent the overlay
+        // when this view is actually the active one — otherwise we'd clobber
+        // whatever is currently displayed. The message re-surfaces via
+        // open()'s reuse branch when this tab is activated again.
+        if (activeFp() !== vs.fp) return;
+        if (msg) {
+            const stage = document.getElementById('media-stage');
+            if (stage) {
+                stage.innerHTML = '';
+                msg.style.display = 'flex';
+                stage.appendChild(msg);
+            }
         }
     }
 
@@ -109,6 +118,44 @@
         if (stage) {
             const m = stage.querySelector('.media-unsupported-msg');
             if (m) m.style.display = 'none';
+        }
+    }
+
+    // Recover from a media decode/load error. A genuine codec failure
+    // (MEDIA_ERR_SRC_NOT_SUPPORTED, code 4) is terminal. Anything else is most
+    // often an opaque-origin (file://, "blob:null/…") fetch failure, which we
+    // retry using a data: URL — data URLs have no origin, so the media stack
+    // can always decode them.
+    function handleMediaError(vs) {
+        const code = vs.mediaEl && vs.mediaEl.error ? vs.mediaEl.error.code : 0;
+        if (code === 4 || vs._dataUrlRetried) {
+            showUnsupported(vs);
+            return;
+        }
+        retryAsDataUrl(vs);
+    }
+
+    function blobToDataURL(blob) {
+        return new Promise((resolve, reject) => {
+            const fr = new FileReader();
+            fr.onload = () => resolve(fr.result);
+            fr.onerror = () => reject(fr.error || new Error('read failed'));
+            fr.readAsDataURL(blob);
+        });
+    }
+
+    async function retryAsDataUrl(vs) {
+        if (!vs.blob) { showUnsupported(vs); return; }
+        vs._dataUrlRetried = true;
+        try {
+            const dataUrl = await blobToDataURL(vs.blob);
+            if (vs.closed) return;
+            if (vs.url) { try { URL.revokeObjectURL(vs.url); } catch (_) {} vs.url = null; }
+            vs.url = dataUrl;
+            vs.mediaEl.src = dataUrl;
+            vs.mediaEl.load();
+        } catch (e) {
+            showUnsupported(vs);
         }
     }
 
@@ -170,11 +217,13 @@
             const reg = (typeof window !== 'undefined' && window.registry) || (typeof registry !== 'undefined' ? registry : null);
             const stored = (reg && reg.files) ? reg.files[fp] : undefined;
             if (typeof Blob !== 'undefined' && stored instanceof Blob) {
+                vs.blob = stored;
                 url = URL.createObjectURL(stored);
             } else {
                 // Flat-bundle global from fs_core.js (same as ui_layout/checkpoints).
                 const handle = await getHandleByPath(fp);
                 const file = await handle.getFile();
+                vs.blob = file;
                 url = URL.createObjectURL(file);
             }
         } catch (e) {

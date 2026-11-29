@@ -142,7 +142,7 @@ contextMenu.querySelectorAll('.context-menu-item').forEach(item => {
         if (!contextItemApplies(item.getAttribute('data-scope'), node)) return;
         const targetDir = node ? (node.kind === 'directory' ? node.path : node.path.split('/').slice(0, -1).join('/')) : "";
         if (action === 'new-file') {
-            const name = (await promptDialog('New file name:', 'new_file.txt', { confirmLabel: 'Create', validate: (v) => validateEntryName(v) }))?.trim();
+            const name = (await promptDialog('New file name:', 'new_file.md', { confirmLabel: 'Create', validate: (v) => validateEntryName(v) }))?.trim();
             if (!name) return;
             const fullPath = targetDir ? `${targetDir}/${name}` : name;
             if (isAgentPath(fullPath)) {
@@ -252,7 +252,7 @@ fileTreeEl.addEventListener('keydown', async (e) => {
 });
 
 btnNewFile.addEventListener('click', async () => {
-    const name = (await promptDialog('New file name:', 'new_file.txt', { confirmLabel: 'Create', validate: (v) => validateEntryName(v) }))?.trim();
+    const name = (await promptDialog('New file name:', 'new_file.md', { confirmLabel: 'Create', validate: (v) => validateEntryName(v) }))?.trim();
     if (!name) return;
     if (isAgentPath(name)) {
         showToast('Cannot create files inside .agent', 'error');

@@ -301,6 +301,8 @@ body.has-custom-bg #tabs-overflow-menu {
 #chat>.log-entry.md-content.mode-ask,#chat>.log-entry.md-content[data-mode="ask"]{border-color:rgba(122,168,255,.45);box-shadow:0 4px 16px rgba(0,0,0,.3),0 0 0 1px rgba(122,168,255,.15)}
 #chat>.log-entry.md-content.mode-code,#chat>.log-entry.md-content[data-mode="code"]{border-color:rgba(62,207,142,.45);box-shadow:0 4px 16px rgba(0,0,0,.3),0 0 0 1px rgba(62,207,142,.15)}
 .md-content .md-link{color:var(--accent)}
+.md-content .md-file-link{color:var(--accent);text-decoration:underline;text-decoration-color:rgba(255,255,255,.25);cursor:pointer}
+.md-content .md-file-link:hover{text-decoration-color:var(--accent)}
 .md-content .md-table{border-radius:3px}
 .code-box{border-radius:3px;background:#111113;font-family:var(--font-mono);font-size:12.5px}
 .code-header{background:rgba(255,255,255,.03)}

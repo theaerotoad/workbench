@@ -801,9 +801,29 @@ function inlineMarkdown(text, basePath = "") {
         }
     });
 
-    s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|#[^\s)]*)\)/g, (m, label, url) => {
-        if (/^javascript:|^data:/i.test(url)) return escapeHTML(m);
-        return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="md-link">${label}</a>`;
+    // Links: [label](url "title") — external, in-doc anchor, OR workspace file.
+    s = s.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, (m, label, target) => {
+        let url = (target || '').trim();
+        let title = '';
+        const tm = url.match(/^([^\s]+)(?:\s+(?:"|')(.*?)["'])?$/);
+        if (tm) { url = tm[1]; title = tm[2] || ''; }
+        if (!url) return m;
+        if (/^javascript:/i.test(url)) return escapeHTML(m);
+        const titleAttr = title ? ` title="${title.replace(/"/g, '&quot;')}"` : '';
+
+        // External / protocol links keep the previous behavior (open in new tab).
+        if (/^(?:https?:|mailto:|data:|\/\/)/i.test(url)) {
+            return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="md-link">${label}${titleAttr}</a>`;
+        }
+        // Pure in-document anchor.
+        if (url.startsWith('#')) {
+            return `<a href="${url}" class="md-link md-anchor">${label}${titleAttr}</a>`;
+        }
+        // Workspace file link (resolve relative to the rendered doc's folder).
+        const resolved = resolveRelativePath(basePath, url);
+        const rawAttr = url.replace(/"/g, '&quot;');
+        const resAttr = (resolved || url).replace(/"/g, '&quot;');
+        return `<a href="${rawAttr}" class="md-link md-file-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}"${titleAttr}>${label}</a>`;
     });
     s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');
     s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
@@ -1005,6 +1025,22 @@ if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' &
     } else {
         setupChatImageObserver();
     }
+}
+
+// --- Markdown file-link clicks → open the workspace file in the right viewer.
+// Delegated, capture-phase listener so it covers BOTH the #chat stream and the
+// editor #markdown-preview-container, and survives DOM rebuilds.
+if (typeof document !== 'undefined' && !window._mdFileLinkObserver) {
+    window._mdFileLinkObserver = true;
+    document.addEventListener('click', (e) => {
+        const a = e.target && e.target.closest ? e.target.closest('a.md-file-link') : null;
+        if (!a) return;
+        e.preventDefault();
+        const path = a.getAttribute('data-file-path') || a.getAttribute('data-raw-path');
+        if (path && typeof window.openFileTab === 'function') {
+            window.openFileTab(path);   // switchTab routes to the right viewer by type
+        }
+    }, true);
 }
 
 // --- moveCopyActionIntoStatsRow.js ---
