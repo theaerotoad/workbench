@@ -205,11 +205,11 @@ const BASH_IGNORED_DIRS = new Set([
 // --- UI & formatting helpers -------------------------------------------------
 function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
-        '&': '&',
-        '<': '<',
-        '>': '>',
-        '"': '"',
-        "'": '''
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
     }[c]));
 }
 
@@ -2091,10 +2091,15 @@ function __bashWorkerMain() {
 
     function buildGitHooks(cfg) {
         const CONVENTIONAL_RE = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: .+/;
+        let lastGitCommandCwd = '/workspace';
 
         return {
-            beforeCommand: async ({ command, args }) => {
-                if (runtimeMeta.gitBacking === 'blocked') {
+            beforeCommand: async ({ command, args, cwd }) => {
+                const normCwd = (typeof cwd === 'string' && cwd) ? normalizePath(cwd, '/') : '/workspace';
+                lastGitCommandCwd = normCwd;
+                const inWorkspace = normCwd === '/workspace' || normCwd.startsWith('/workspace/');
+
+                if (inWorkspace && runtimeMeta.gitBacking === 'blocked') {
                     return {
                         reject: true,
                         message: runtimeMeta.gitBlockedReason || 'Git repository binding is blocked for this workspace.'
@@ -2108,7 +2113,7 @@ function __bashWorkerMain() {
                         message: `Git command "${command}" is blocked in ${activeMode} mode (read-only). Switch to Code mode to modify repository state.`
                     };
                 }
-                if (mutating && runtimeMeta.gitBacking === 'workspace' && runtimeMeta.gitReadOnly) {
+                if (inWorkspace && mutating && runtimeMeta.gitBacking === 'workspace' && runtimeMeta.gitReadOnly) {
                     return {
                         reject: true,
                         message: `Workspace is read-only; mutating git command "${command}" is blocked.`
@@ -2116,7 +2121,7 @@ function __bashWorkerMain() {
                 }
 
                 if (String(command || '').toLowerCase() === 'config' && mutating) {
-                    if (runtimeMeta.gitBacking === 'workspace') {
+                    if (inWorkspace && runtimeMeta.gitBacking === 'workspace') {
                         return {
                             reject: true,
                             message: 'Modifying .git/config is blocked in workspace mode for security.'
@@ -2135,6 +2140,12 @@ function __bashWorkerMain() {
             preCommit: async ({ repo, index, treeHash }) => {
                 const blockedSecrets = [];
                 const phantomDeletes = [];
+                const repoWorkTree = (repo && typeof repo.workTree === 'string')
+                    ? normalizePath(repo.workTree, '/')
+                    : null;
+                const inWorkspaceRepo = repoWorkTree !== null
+                    ? repoWorkTree === '/workspace'
+                    : (lastGitCommandCwd === '/workspace' || lastGitCommandCwd.startsWith('/workspace/'));
 
                 let headHash = null;
                 if (gitRepoApi && typeof gitRepoApi.resolveRef === 'function') {
@@ -2148,7 +2159,7 @@ function __bashWorkerMain() {
                         for (const d of diffs) {
                             if (d.status === 'added' || d.status === 'modified') {
                                 if (isSecretGitPath(d.path)) blockedSecrets.push(d.path);
-                            } else if (d.status === 'deleted') {
+                            } else if (d.status === 'deleted' && inWorkspaceRepo) {
                                 const hidden = isIonHiddenOrIgnoredPath(d.path);
                                 const everSeen = wsMount ? wsMount.wasEverKnown(d.path) : true;
                                 if (hidden || !everSeen) {
@@ -2224,6 +2235,8 @@ function __bashWorkerMain() {
             await ensureDir(rootFs, '/workspace');
             runtimeMeta.mountMode = 'InMemoryFs (MountableFs unavailable)';
         }
+        await ensureDir(baseFs || rootFs, '/tmp');
+        await ensureDir(baseFs || rootFs, '/home/user');
 
         if (wantMount && Array.isArray(initialManifest) && initialManifest.length > 0) {
             await wsMount.syncManifest(initialManifest);
@@ -2297,9 +2310,9 @@ function __bashWorkerMain() {
                     lines.push(`git: unavailable (${runtimeMeta.gitError})`);
                 } else {
                     const backingLabel = runtimeMeta.gitBacking === 'workspace'
-                        ? 'workspace (.git)'
+                        ? 'workspace (.git on disk)'
                         : runtimeMeta.gitBacking === 'virtual'
-                            ? 'virtual (IndexedDB)'
+                            ? 'virtual (IndexedDB, isolated from disk)'
                             : runtimeMeta.gitBacking === 'memory'
                                 ? 'memory (ephemeral)'
                                 : runtimeMeta.gitBacking;
