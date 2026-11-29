@@ -1,7 +1,7 @@
-// bash_run - Virtual Bash execution tool powered by just-bash with MountableFs lazy workspace bridge
+// bash_run - Virtual Bash execution tool powered by just-bash + just-git with MountableFs lazy workspace bridge
 const TOOL_META = {
     name: "bash_run",
-    description: "Execute Bash commands and shell pipelines inside a sandboxed, in-browser virtual Bash environment (just-bash) mounted directly over Ion's workspace at /workspace.\n\nENVIRONMENT & FILESYSTEM MODEL:\n- Live Workspace (`/workspace`): Default working directory. Workspace files are lazily loaded on demand and cached in memory (auto-refreshed when edited outside bash). By default (`syncMode: 'auto'`), all files created, modified, renamed, or deleted under `/workspace` are automatically synced back to Ion's workspace when the command finishes — no separate sync call is needed. Ion's protected paths (`.git`, `.env`, `.agent/`, etc.) remain enforced by the host; in 'auto' mode, host-rejected writes or deletions are automatically reverted in `/workspace` so virtual state never drifts from Ion.\n- Scratch Space (`/tmp`, `/home/user`): Pure in-memory scratch directories that persist across calls in the session and are never synced back to Ion's workspace.\n- Supported Built-ins: Standard Unix file/text/data tools including cat, cp, ls, mkdir, mv, rm, stat, touch, tree, find, grep, rg, awk, sed, cut, diff, head, tail, sort, uniq, wc, xargs, tr, printf, base64, sha256sum, jq, and full Bash syntax (pipes, redirects, loops, functions, variables, globs, heredocs).\n- Browser Exclusions: python3/python, sqlite3, js-exec, tar, yq, xan, and native OS binaries are NOT available in the browser build. gzip/gunzip/zcat are unavailable in fallback mode.\n- Network: Disabled by default (`curl` requires enabling network access in settings).\n- Built-in Sandbox Command: Run `ion-info` inside bash to inspect runtime, mount, cache, and sync status.",
+    description: "Execute Bash commands, shell pipelines, and local Git commands inside a sandboxed, in-browser virtual Bash environment (just-bash + just-git) mounted directly over Ion's workspace at /workspace.\n\nENVIRONMENT & FILESYSTEM MODEL:\n- Live Workspace (`/workspace`): Default working directory. Workspace files are lazily loaded on demand and cached in memory (auto-refreshed when edited outside bash). By default (`syncMode: 'auto'`), all files created, modified, renamed, or deleted under `/workspace` are automatically synced back to Ion's workspace when the command finishes — no separate sync call is needed. Ion's protected paths (`.git`, `.env`, `.agent/`, etc.) remain enforced by the host; in 'auto' mode, host-rejected writes or deletions are automatically reverted in `/workspace` so virtual state never drifts from Ion.\n- Built-in Local Git (`just-git`): Pure-JS `git` runs locally (`network: false`, remote commands disabled by default). In default `gitStorage: 'auto'` mode, if the workspace has a real `.git/` directory it binds directly through Ion's hardened host Git bridge (`api.gitStore`) with crash-safe flush ordering; otherwise `.git/` persists in IndexedDB (`virtual`) without touching disk. `.git/hooks/**` and existing `.git/config` writes are blocked, `preCommit` guards reject secrets and phantom deletions of hidden/unmounted paths, and `ask`/`plan` modes restrict Git to read-only inspection.\n- Scratch Space (`/tmp`, `/home/user`): Pure in-memory scratch directories that persist across calls in the session and are never synced back to Ion's workspace.\n- Supported Built-ins: Standard Unix file/text/data tools including cat, cp, ls, mkdir, mv, rm, stat, touch, tree, find, grep, rg, awk, sed, cut, diff, head, tail, sort, uniq, wc, xargs, tr, printf, base64, sha256sum, jq, git, and full Bash syntax (pipes, redirects, loops, functions, variables, globs, heredocs).\n- Browser Exclusions: python3/python, sqlite3, js-exec, tar, yq, xan, and native OS binaries are NOT available in the browser build. gzip/gunzip/zcat are unavailable in fallback mode.\n- Network: Disabled by default (`curl` requires enabling network access in settings; `git` is always local-only).\n- Built-in Sandbox Command: Run `ion-info` inside bash to inspect runtime, mount, cache, git backing, and sync status.",
     parameters: {
         type: "object",
         properties: {
@@ -91,6 +91,56 @@ const TOOL_META = {
             description: "When syncing /workspace changes, propagate rm deletions to Ion's workspace (via checkpointed api.deleteFile)."
         },
         {
+            key: "enableGit",
+            label: "Enable built-in Git (just-git)",
+            type: "boolean",
+            default: true,
+            description: "Loads pure-JS just-git into the sandbox so git commands and bash_git work locally."
+        },
+        {
+            key: "gitVersion",
+            label: "just-git npm version",
+            type: "text",
+            default: "1.10.0",
+            description: "Published npm version of just-git to load (e.g. 1.10.0)."
+        },
+        {
+            key: "gitStorage",
+            label: "Git repository storage mode",
+            type: "select",
+            options: ["auto", "workspace", "virtual", "memory"],
+            default: "auto",
+            description: "'auto' binds to an existing workspace .git/ directory or uses IndexedDB if absent; 'workspace' always uses disk .git/; 'virtual' always uses isolated IndexedDB storage; 'memory' is ephemeral."
+        },
+        {
+            key: "gitAuthorName",
+            label: "Git author name",
+            type: "text",
+            default: "Ion Agent",
+            description: "Fallback author/committer name used by just-git when not set in env/config."
+        },
+        {
+            key: "gitAuthorEmail",
+            label: "Git author email",
+            type: "text",
+            default: "agent@ion.local",
+            description: "Fallback author/committer email used by just-git when not set in env/config."
+        },
+        {
+            key: "gitDisabledCommands",
+            label: "Disabled Git subcommands (comma-separated)",
+            type: "text",
+            default: "push,pull,fetch,clone,remote",
+            description: "Git subcommands disabled in the sandbox (network remotes are always blocked)."
+        },
+        {
+            key: "gitRequireConventionalCommits",
+            label: "Require Conventional Commits",
+            type: "boolean",
+            default: false,
+            description: "When enabled, commit messages must match feat/fix/docs/style/refactor/perf/test/build/ci/chore/revert format."
+        },
+        {
             key: "limitProfile",
             label: "Execution limit profile",
             type: "select",
@@ -155,11 +205,11 @@ const BASH_IGNORED_DIRS = new Set([
 // --- UI & formatting helpers -------------------------------------------------
 function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;'
+        '&': '&',
+        '<': '<',
+        '>': '>',
+        '"': '"',
+        "'": '''
     }[c]));
 }
 
@@ -173,13 +223,18 @@ function clip(text, limit = BASH_MAX_OUTPUT_CHARS) {
 // --- Nested Worker source (completely self-contained) ------------------------
 function __bashWorkerMain() {
     let modApi = null;
+    let gitApi = null;
+    let gitRepoApi = null;
+    let gitCmd = null;
     let bash = null;
     let rootFs = null;
     let wsMount = null;
     let currentCwd = '/workspace';
     let trackedCwd = null;
+    let activeMode = 'code';
     let rpcSeq = 0;
     const pendingRpcs = new Map();
+
     let runtimeMeta = {
         version: '',
         loadedVia: '',
@@ -187,7 +242,16 @@ function __bashWorkerMain() {
         allowNetwork: false,
         mountWorkspace: true,
         mountMode: 'in-memory',
-        syncMode: 'auto'
+        syncMode: 'auto',
+        gitEnabled: true,
+        gitVersion: '',
+        gitLoadedVia: '',
+        gitStorage: 'auto',
+        gitBacking: 'disabled',
+        gitBlockedReason: null,
+        gitReadOnly: false,
+        gitError: null,
+        wsKey: ''
     };
 
     const post = (msg, transfer) => self.postMessage(msg, transfer || []);
@@ -337,6 +401,20 @@ function __bashWorkerMain() {
         throw new Error('Module loaded, but no Bash class export was found.');
     }
 
+    function unwrapGitExports(mod) {
+        if (mod && typeof mod.createGit === 'function') return mod;
+        if (mod && mod.default && typeof mod.default.createGit === 'function') return mod.default;
+        throw new Error('just-git loaded, but no createGit export was found.');
+    }
+
+    function unwrapGitRepoExports(mod) {
+        const target = (mod && typeof mod.walkCommitHistory === 'function')
+            ? mod
+            : (mod && mod.default && typeof mod.default.walkCommitHistory === 'function' ? mod.default : null);
+        if (target) return target;
+        throw new Error('just-git/repo loaded, but expected repo helper exports were not found.');
+    }
+
     let cachedEsmParse = null;
     async function getEsmParse(timeoutMs) {
         if (cachedEsmParse) return cachedEsmParse;
@@ -426,10 +504,10 @@ function __bashWorkerMain() {
         ];
     }
 
-    async function fetchPackageDeps(ver, timeoutMs) {
+    async function fetchPackageDeps(ver, timeoutMs, pkgName = 'just-bash') {
         try {
-            const url = `https://cdn.jsdelivr.net/npm/just-bash@${ver}/package.json`;
-            const resp = await withTimeout(fetch(url, { mode: 'cors', credentials: 'omit' }), Math.min(timeoutMs, 10000), 'Fetching package.json');
+            const url = `https://cdn.jsdelivr.net/npm/${pkgName}@${ver}/package.json`;
+            const resp = await withTimeout(fetch(url, { mode: 'cors', credentials: 'omit' }), Math.min(timeoutMs, 10000), `Fetching ${pkgName} package.json`);
             if (!resp.ok) return {};
             const pkg = await resp.json();
             return (pkg && typeof pkg.dependencies === 'object' && pkg.dependencies) ? pkg.dependencies : {};
@@ -438,13 +516,13 @@ function __bashWorkerMain() {
         }
     }
 
-    async function importPatchedModuleGraph(entryUrl, { pkgDeps = {}, timeoutMs = 25000 } = {}) {
+    async function importPatchedModuleGraph(entryUrl, { pkgDeps = {}, timeoutMs = 25000, unwrap = unwrapExports } = {}) {
         const parseEsm = await getEsmParse(timeoutMs);
         const inlineByUrl = new Map();
         const visiting = new Set();
         const rewrittenLog = new Set();
         let fetchedCount = 0;
-        const MAX_MODULES = 60;
+        const MAX_MODULES = 80;
 
         async function fetchFirstOk(urls) {
             const errs = [];
@@ -545,13 +623,13 @@ function __bashWorkerMain() {
         try {
             try {
                 const mod = await withTimeout(import(rootBlob), timeoutMs, `Importing patched module from ${entryUrl}`);
-                return unwrapExports(mod);
+                return typeof unwrap === 'function' ? unwrap(mod) : mod;
             } catch (blobErr) {
                 const bMsg = blobErr && blobErr.message ? blobErr.message : String(blobErr);
                 if (/dynamically imported module|Failed to fetch|Importing a module/i.test(bMsg)) {
                     const rootData = utf8ToDataUrl(entry.code);
                     const mod = await withTimeout(import(rootData), timeoutMs, `Importing data-URI module from ${entryUrl}`);
-                    return unwrapExports(mod);
+                    return typeof unwrap === 'function' ? unwrap(mod) : mod;
                 }
                 throw blobErr;
             }
@@ -581,7 +659,7 @@ function __bashWorkerMain() {
                 errors.push(`direct custom import: ${e1.message || e1}`);
                 post({ type: 'status', text: 'Retrying custom URL with es-module-lexer browser shim...' });
                 const pkgDeps = await fetchPackageDeps(ver, 10000);
-                const mod = await importPatchedModuleGraph(cfg.customModuleUrl, { pkgDeps, timeoutMs: 25000 });
+                const mod = await importPatchedModuleGraph(cfg.customModuleUrl, { pkgDeps, timeoutMs: 25000, unwrap: unwrapExports });
                 return { mod, loadedVia: cfg.customModuleUrl + ' (inlined)' };
             }
         }
@@ -598,12 +676,12 @@ function __bashWorkerMain() {
                 if (source === 'jsdelivr-patched') {
                     post({ type: 'status', text: `Loading just-bash@${ver} from jsDelivr (inlining dependencies)...` });
                     const pkgDeps = await fetchPackageDeps(ver, 10000);
-                    const mod = await importPatchedModuleGraph(jsdRawUrl, { pkgDeps, timeoutMs: 30000 });
+                    const mod = await importPatchedModuleGraph(jsdRawUrl, { pkgDeps, timeoutMs: 30000, unwrap: unwrapExports });
                     return { mod, loadedVia: jsdRawUrl + ' (inlined)' };
                 }
                 if (source === 'esm.sh') {
                     post({ type: 'status', text: `Loading just-bash@${ver} from esm.sh (inlining dependencies)...` });
-                    const mod = await importPatchedModuleGraph(esmUrl, { pkgDeps: {}, timeoutMs: 30000 });
+                    const mod = await importPatchedModuleGraph(esmUrl, { pkgDeps: {}, timeoutMs: 30000, unwrap: unwrapExports });
                     return { mod, loadedVia: esmUrl + ' (inlined)' };
                 }
             } catch (err) {
@@ -612,6 +690,56 @@ function __bashWorkerMain() {
         }
 
         throw new Error(`Failed to load just-bash@${ver}:\n- ${errors.join('\n- ')}`);
+    }
+
+    async function loadJustGit(cfg) {
+        const ver = cfg.gitVersion || '1.10.0';
+        const jsdDistMain = `https://cdn.jsdelivr.net/npm/just-git@${ver}/dist/index.js`;
+        const jsdDistRepo = `https://cdn.jsdelivr.net/npm/just-git@${ver}/dist/repo/index.js`;
+        const jsdEsmMain = `https://cdn.jsdelivr.net/npm/just-git@${ver}/+esm`;
+        const jsdEsmRepo = `https://cdn.jsdelivr.net/npm/just-git@${ver}/repo/+esm`;
+        const esmShMain = `https://esm.sh/just-git@${ver}?bundle`;
+        const esmShRepo = `https://esm.sh/just-git@${ver}/repo?bundle`;
+
+        const strategies = [
+            { name: 'jsdelivr-dist', main: jsdDistMain, repo: jsdDistRepo, patched: false },
+            { name: 'jsdelivr-esm', main: jsdEsmMain, repo: jsdEsmRepo, patched: false },
+            { name: 'esm.sh', main: esmShMain, repo: esmShRepo, patched: false },
+            { name: 'jsdelivr-patched', main: jsdDistMain, repo: jsdDistRepo, patched: true }
+        ];
+
+        const errors = [];
+        for (const s of strategies) {
+            try {
+                post({ type: 'status', text: `Loading just-git@${ver} (${s.name})...` });
+                let mainMod;
+                let repoMod = null;
+                if (!s.patched) {
+                    mainMod = unwrapGitExports(await withTimeout(import(s.main), 20000, `Loading just-git (${s.name})`));
+                    try {
+                        repoMod = unwrapGitRepoExports(await withTimeout(import(s.repo), 15000, `Loading just-git/repo (${s.name})`));
+                    } catch (_) {
+                        repoMod = null;
+                    }
+                } else {
+                    const pkgDeps = await fetchPackageDeps(ver, 10000, 'just-git');
+                    mainMod = await importPatchedModuleGraph(s.main, { pkgDeps, timeoutMs: 25000, unwrap: unwrapGitExports });
+                    try {
+                        repoMod = await importPatchedModuleGraph(s.repo, { pkgDeps, timeoutMs: 20000, unwrap: unwrapGitRepoExports });
+                    } catch (_) {
+                        repoMod = null;
+                    }
+                }
+                return {
+                    mod: mainMod,
+                    repoMod,
+                    loadedVia: s.main + (s.patched ? ' (inlined)' : '')
+                };
+            } catch (err) {
+                errors.push(`${s.name}: ${err && err.message ? err.message : String(err)}`);
+            }
+        }
+        throw new Error(`Failed to load just-git@${ver}:\n- ${errors.join('\n- ')}`);
     }
 
     function normalizePath(p, base) {
@@ -648,10 +776,135 @@ function __bashWorkerMain() {
         }
     }
 
-    // --- Lazy Workspace Mount (wraps InMemoryFs, mounted at /workspace in MountableFs) ---
+    // --- Git security & policy helpers ---------------------------------------
+    const SECRET_BASENAME_RES = [
+        /^\.env$/i,
+        /^\.env\..+$/i,
+        /\.key$/i,
+        /\.pem$/i,
+        /\.p12$/i,
+        /\.pfx$/i,
+        /\.jks$/i,
+        /\.keystore$/i,
+        /^id_rsa(\..+)?$/i,
+        /^id_dsa(\..+)?$/i,
+        /^id_ecdsa(\..+)?$/i,
+        /^id_ed25519(\..+)?$/i,
+        /credentials/i,
+        /secret/i
+    ];
+    const SECRET_DIR_SEGMENTS = new Set(['.agent', '.ssh', '.aws', '.gnupg']);
+    const HIDDEN_DIR_SEGMENTS = new Set([
+        '.agent', '.ion', 'node_modules', '.git', 'venv', '.venv', '__pycache__',
+        '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', 'target', 'build', 'dist',
+        'data', '.vscode', '.ssh', '.aws', '.gnupg'
+    ]);
+    const HIDDEN_FILE_RES = [
+        /\.sqlite$/i,
+        /\.sqlite3$/i,
+        /\.db$/i,
+        /\.pyc$/i,
+        /\.crswap$/i
+    ];
+
+    function isSecretGitPath(relPath) {
+        const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!norm) return false;
+        const segs = norm.split('/');
+        const base = segs[segs.length - 1];
+        for (let i = 0; i < segs.length; i++) {
+            if (SECRET_DIR_SEGMENTS.has(segs[i].toLowerCase())) return true;
+        }
+        return SECRET_BASENAME_RES.some(re => re.test(base));
+    }
+
+    function isIonHiddenOrIgnoredPath(relPath) {
+        const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!norm) return false;
+        if (isSecretGitPath(norm)) return true;
+        const segs = norm.split('/');
+        const base = segs[segs.length - 1];
+        for (let i = 0; i < segs.length - 1; i++) {
+            if (HIDDEN_DIR_SEGMENTS.has(segs[i])) return true;
+        }
+        if (HIDDEN_DIR_SEGMENTS.has(base)) return true;
+        return HIDDEN_FILE_RES.some(re => re.test(base));
+    }
+
+    const ALWAYS_MUTATING_GIT_CMDS = new Set([
+        'init', 'add', 'rm', 'mv', 'commit', 'checkout', 'switch', 'restore',
+        'reset', 'merge', 'rebase', 'cherry-pick', 'revert', 'clean', 'gc',
+        'repack', 'worktree', 'apply', 'am', 'bisect', 'clone', 'pull', 'fetch', 'push'
+    ]);
+
+    function isMutatingGitInvocation(subcmd, args) {
+        const cmd = String(subcmd || '').toLowerCase();
+        const list = Array.isArray(args) ? args.map(String) : [];
+        if (ALWAYS_MUTATING_GIT_CMDS.has(cmd)) return true;
+        if (cmd === 'branch') {
+            const hasMutFlag = list.some(a => /^(-d|-D|-m|-M|-c|-C|-f|--delete|--move|--copy|--force|--set-upstream-to|--unset-upstream|--edit-description)$/.test(a) || a.startsWith('--set-upstream-to='));
+            if (hasMutFlag) return true;
+            const hasReadFlag = list.some(a => /^(-l|--list|-a|--all|-r|--remotes|-v|-vv|--verbose|--show-current|--contains|--no-contains|--merged|--no-merged)$/.test(a));
+            if (hasReadFlag) return false;
+            const positional = list.filter(a => !a.startsWith('-'));
+            return positional.length > 0;
+        }
+        if (cmd === 'tag') {
+            const hasMutFlag = list.some(a => /^(-a|-s|-u|-f|-d|-m|--annotate|--sign|--force|--delete|--message)$/.test(a) || a.startsWith('-m') || a.startsWith('--message='));
+            if (hasMutFlag) return true;
+            const hasReadFlag = list.some(a => /^(-l|--list|-v|--verify|-n)$/.test(a) || /^-n\d*$/.test(a));
+            if (hasReadFlag) return false;
+            const positional = list.filter(a => !a.startsWith('-'));
+            return positional.length > 0;
+        }
+        if (cmd === 'stash') {
+            const sub = (list.find(a => !a.startsWith('-')) || 'push').toLowerCase();
+            return sub !== 'list' && sub !== 'show';
+        }
+        if (cmd === 'config') {
+            const isReadOnly = list.some(a => /^(-l|--list|--get|--get-all|--get-regexp|--get-urlmatch|--show-origin|--show-scope)$/.test(a));
+            if (isReadOnly) return false;
+            const isExplicitWrite = list.some(a => /^(--add|--replace-all|--unset|--unset-all|--remove-section|--rename-section)$/.test(a));
+            if (isExplicitWrite) return true;
+            const positional = list.filter(a => !a.startsWith('-'));
+            return positional.length >= 2;
+        }
+        if (cmd === 'remote') {
+            const sub = (list.find(a => !a.startsWith('-')) || '').toLowerCase();
+            return !!sub && sub !== 'show' && sub !== 'get-url';
+        }
+        return false;
+    }
+
+    function isDangerousConfigKey(key) {
+        const k = String(key || '').toLowerCase();
+        return (
+            k.startsWith('credential.') ||
+            k.startsWith('http.') ||
+            k === 'core.hookspath' ||
+            k === 'core.fsmonitor' ||
+            k === 'core.sshcommand' ||
+            k === 'core.pager' ||
+            k === 'core.editor' ||
+            k === 'core.askpass' ||
+            k === 'core.gitproxy'
+        );
+    }
+
+    function makeFsError(code, msg) {
+        const err = new Error(`${code}: ${msg}`);
+        err.code = code;
+        return err;
+    }
+
+    // --- Lazy Workspace Mount (wraps InMemoryFs + partitioned .git InMemoryFs) ---
     function createLazyWorkspaceMount(InMemoryFsCtor, enabled) {
         const mem = new InMemoryFsCtor();
+        const gitMem = new InMemoryFsCtor();
+
+        // Workspace tracking
         const hostKnown = new Set();        // mount-relative paths known to exist on Ion host (e.g. '/src/a.js')
+        const everKnown = new Set();        // every workspace path ever seen on host or created in session
         const lazySet = new Set();          // paths registered as placeholders, not yet read from Ion
         const materialized = new Map();     // path -> { size, mtime, isBinary } for cached host reads
         const statCache = new Map();        // path -> { size, mtime, isBinary } for lazy stat metadata
@@ -659,7 +912,17 @@ function __bashWorkerMain() {
         const deletedSet = new Set();       // host-known paths deleted in /workspace
         const pendingSync = new Set();      // dirty/deleted paths not yet attempted by auto-sync
         const inFlight = new Map();         // path -> Promise (dedupes concurrent reads)
-        const execCounters = { lazyReads: 0, lazyStats: 0 };
+        const execCounters = { lazyReads: 0, lazyStats: 0, gitLazyReads: 0 };
+
+        // Partitioned .git tracking (strictly isolated from workspace dirtySet/deletedSet)
+        let gitActive = false;
+        const gitKnown = new Map();         // relPath ('HEAD', 'objects/ab/...') -> { size, mtime }
+        const gitLazySet = new Set();       // relPath registered as lazy placeholder in gitMem
+        const gitMaterialized = new Map();  // relPath -> { size, mtime }
+        const gitStatCache = new Map();     // relPath -> { size, mtime }
+        const gitDirtySet = new Set();      // relPath created or modified in gitMem
+        const gitDeletedSet = new Set();    // relPath known on host and deleted in gitMem
+        const gitInFlight = new Map();      // relPath -> Promise
 
         function norm(p) {
             return normalizePath(p || '/', '/');
@@ -669,11 +932,36 @@ function __bashWorkerMain() {
             return mountPath.startsWith('/') ? mountPath.slice(1) : mountPath;
         }
 
+        function parseGitPath(rawPath) {
+            let np = norm(rawPath);
+            if (np === '/workspace/.git') np = '/.git';
+            else if (np.startsWith('/workspace/.git/')) np = np.slice('/workspace'.length);
+            if (np === '/.git') {
+                return { isGit: true, isRoot: true, rel: '', memPath: '/' };
+            }
+            if (np.startsWith('/.git/')) {
+                const rel = np.slice('/.git/'.length);
+                return { isGit: true, isRoot: false, rel, memPath: '/' + rel };
+            }
+            return { isGit: false, np };
+        }
+
+        function isGitHooksRel(rel) {
+            const lower = String(rel || '').toLowerCase();
+            return lower === 'hooks' || lower.startsWith('hooks/');
+        }
+
+        function isGitConfigRel(rel) {
+            return String(rel || '').toLowerCase() === 'config';
+        }
+
         function resetExecCounters() {
             execCounters.lazyReads = 0;
             execCounters.lazyStats = 0;
+            execCounters.gitLazyReads = 0;
         }
 
+        // --- Workspace lazy materialization ---
         async function resolveSymlinkIfNeeded(p) {
             const np = norm(p);
             if (typeof mem.realpath === 'function') {
@@ -702,7 +990,7 @@ function __bashWorkerMain() {
             const job = (async () => {
                 const rel = toHostRel(p);
                 const res = await hostRpc('readFile', { path: rel });
-                if (!lazySet.has(p)) return; // overwritten or deleted while RPC was in flight
+                if (!lazySet.has(p)) return;
                 await ensureDir(mem, parentDir(p));
                 const payload = res.isBinary
                     ? (res.data instanceof Uint8Array ? res.data : new Uint8Array(res.data || []))
@@ -745,10 +1033,70 @@ function __bashWorkerMain() {
             }
         }
 
-        function listMemFilesUnder(p) {
+        // --- .git lazy materialization & management ---
+        async function putGitPlaceholder(rel, meta) {
+            const memPath = '/' + rel;
+            await ensureDir(gitMem, parentDir(memPath));
+            await gitMem.writeFile(memPath, new Uint8Array(0));
+            gitLazySet.add(rel);
+            if (meta) gitStatCache.set(rel, meta);
+        }
+
+        async function materializeGitOne(rel) {
+            if (!rel || !gitLazySet.has(rel)) return;
+            if (gitInFlight.has(rel)) return gitInFlight.get(rel);
+
+            const job = (async () => {
+                const res = await hostRpc('gitReadBytes', { path: rel });
+                if (!gitLazySet.has(rel)) return;
+                const memPath = '/' + rel;
+                await ensureDir(gitMem, parentDir(memPath));
+                const bytes = res.data instanceof Uint8Array ? res.data : new Uint8Array(res.data || []);
+                await gitMem.writeFile(memPath, bytes);
+                gitLazySet.delete(rel);
+                const meta = {
+                    size: typeof res.size === 'number' ? res.size : bytes.byteLength,
+                    mtime: typeof res.mtime === 'number' ? res.mtime : null
+                };
+                gitMaterialized.set(rel, meta);
+                gitStatCache.set(rel, meta);
+                execCounters.gitLazyReads += 1;
+            })();
+
+            gitInFlight.set(rel, job);
+            try {
+                await job;
+            } finally {
+                gitInFlight.delete(rel);
+            }
+        }
+
+        async function materializeGitSubtree(rel) {
+            if (!rel) {
+                const all = [...gitLazySet];
+                for (let i = 0; i < all.length; i += 8) {
+                    await Promise.all(all.slice(i, i + 8).map(r => materializeGitOne(r)));
+                }
+                return;
+            }
+            if (gitLazySet.has(rel)) {
+                await materializeGitOne(rel);
+                return;
+            }
+            const prefix = rel + '/';
+            const targets = [];
+            for (const lr of gitLazySet) {
+                if (lr === rel || lr.startsWith(prefix)) targets.push(lr);
+            }
+            for (let i = 0; i < targets.length; i += 8) {
+                await Promise.all(targets.slice(i, i + 8).map(t => materializeGitOne(t)));
+            }
+        }
+
+        function listFilesUnderFs(targetFs, p) {
             const np = norm(p);
             const prefix = np === '/' ? '/' : np + '/';
-            const all = typeof mem.getAllPaths === 'function' ? mem.getAllPaths() : [];
+            const all = typeof targetFs.getAllPaths === 'function' ? targetFs.getAllPaths() : [];
             const matches = [];
             for (const item of all) {
                 const ni = norm(item);
@@ -757,11 +1105,11 @@ function __bashWorkerMain() {
             return matches;
         }
 
-        async function filterFilesOnly(paths) {
+        async function filterFilesOnlyFs(targetFs, paths) {
             const out = [];
             for (const p of paths) {
                 try {
-                    const st = await mem.lstat(p);
+                    const st = await targetFs.lstat(p);
                     const isDir = typeof st.isDirectory === 'function' ? st.isDirectory() : !!st.isDirectory;
                     if (!isDir) out.push(p);
                 } catch (_) { /* ignore */ }
@@ -769,6 +1117,237 @@ function __bashWorkerMain() {
             return out;
         }
 
+        async function readBytesFromFs(targetFs, p) {
+            let buf;
+            if (typeof targetFs.readFileBytes === 'function') {
+                buf = await targetFs.readFileBytes(p);
+            } else if (typeof targetFs.readFileBuffer === 'function') {
+                buf = await targetFs.readFileBuffer(p);
+            } else {
+                const txt = await targetFs.readFile(p);
+                buf = txt instanceof Uint8Array ? txt : new TextEncoder().encode(String(txt));
+            }
+            return buf instanceof Uint8Array ? new Uint8Array(buf) : new TextEncoder().encode(String(buf));
+        }
+
+        function isMutableGitMetaPath(rel) {
+            return (
+                rel === 'HEAD' ||
+                rel === 'index' ||
+                rel === 'packed-refs' ||
+                rel === 'FETCH_HEAD' ||
+                rel === 'ORIG_HEAD' ||
+                rel === 'MERGE_HEAD' ||
+                rel === 'COMMIT_EDITMSG' ||
+                rel.startsWith('refs/') ||
+                rel.startsWith('logs/') ||
+                rel.startsWith('objects/pack/')
+            );
+        }
+
+        async function syncGitManifest(manifestData) {
+            if (!manifestData || typeof manifestData !== 'object') return { added: 0, removed: 0, invalidated: 0 };
+            if (!manifestData.exists || !manifestData.isDir) {
+                return { added: 0, removed: 0, invalidated: 0 };
+            }
+
+            gitActive = true;
+            const entries = Array.isArray(manifestData.entries) ? manifestData.entries : [];
+            const incomingFiles = new Map();
+            const incomingDirs = [];
+
+            for (const entry of entries) {
+                if (!entry || typeof entry.path !== 'string') continue;
+                const rel = entry.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+                if (!rel || isGitHooksRel(rel)) continue;
+                if (entry.kind === 'directory') {
+                    incomingDirs.push(rel);
+                } else if (entry.kind === 'file') {
+                    incomingFiles.set(rel, {
+                        size: typeof entry.size === 'number' ? entry.size : undefined,
+                        mtime: typeof entry.mtime === 'number' ? entry.mtime : undefined
+                    });
+                }
+            }
+
+            for (const d of incomingDirs) {
+                await ensureDir(gitMem, '/' + d);
+            }
+
+            let added = 0;
+            let removed = 0;
+            let invalidated = 0;
+
+            for (const [rel, meta] of incomingFiles.entries()) {
+                if (!gitKnown.has(rel)) {
+                    gitKnown.set(rel, meta);
+                    if (!gitDirtySet.has(rel) && !gitDeletedSet.has(rel)) {
+                        await putGitPlaceholder(rel, meta);
+                        added += 1;
+                    }
+                } else {
+                    const prev = gitKnown.get(rel);
+                    gitKnown.set(rel, meta);
+                    if (!gitDirtySet.has(rel) && !gitDeletedSet.has(rel)) {
+                        const mat = gitMaterialized.get(rel);
+                        if (mat) {
+                            const hasMeta = meta.size !== undefined || meta.mtime !== undefined;
+                            const sizeChanged = meta.size !== undefined && mat.size !== undefined && meta.size !== mat.size;
+                            const mtimeChanged = meta.mtime !== undefined && mat.mtime !== undefined && Math.abs(meta.mtime - mat.mtime) > 0.001;
+                            const prevMtimeChanged = meta.mtime !== undefined && prev && prev.mtime !== undefined && Math.abs(meta.mtime - prev.mtime) > 0.001;
+                            const unknownMutable = !hasMeta && isMutableGitMetaPath(rel);
+                            if (sizeChanged || mtimeChanged || prevMtimeChanged || unknownMutable) {
+                                gitMaterialized.delete(rel);
+                                await putGitPlaceholder(rel, meta);
+                                invalidated += 1;
+                            }
+                        } else if (meta.size !== undefined || meta.mtime !== undefined) {
+                            gitStatCache.set(rel, meta);
+                        }
+                    }
+                }
+            }
+
+            for (const rel of [...gitKnown.keys()]) {
+                if (!incomingFiles.has(rel)) {
+                    gitKnown.delete(rel);
+                    gitDeletedSet.delete(rel);
+                    gitStatCache.delete(rel);
+                    if (!gitDirtySet.has(rel)) {
+                        gitLazySet.delete(rel);
+                        gitMaterialized.delete(rel);
+                        try { await gitMem.rm('/' + rel, { force: true }); } catch (_) { /* ignore */ }
+                        removed += 1;
+                    }
+                }
+            }
+
+            return { added, removed, invalidated };
+        }
+
+        async function hydrateGitVirtual(snapshot) {
+            if (!snapshot || !Array.isArray(snapshot.files) || snapshot.files.length === 0) return 0;
+            gitActive = true;
+            let count = 0;
+            for (const f of snapshot.files) {
+                if (!f || typeof f.path !== 'string') continue;
+                const rel = f.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+                if (!rel || isGitHooksRel(rel)) continue;
+                const memPath = '/' + rel;
+                await ensureDir(gitMem, parentDir(memPath));
+                const bytes = f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(f.bytes || []);
+                await gitMem.writeFile(memPath, bytes);
+                const meta = { size: bytes.byteLength, mtime: null };
+                gitKnown.set(rel, meta);
+                gitMaterialized.set(rel, meta);
+                gitStatCache.set(rel, meta);
+                count += 1;
+            }
+            return count;
+        }
+
+        async function exportGitDirty() {
+            const writes = [];
+            for (const rel of [...gitDirtySet].sort()) {
+                if (isGitHooksRel(rel)) continue;
+                try {
+                    const bytes = await readBytesFromFs(gitMem, '/' + rel);
+                    writes.push({ path: rel, bytes });
+                } catch (_) { /* file removed after being marked dirty */ }
+            }
+            const deletes = [];
+            for (const rel of [...gitDeletedSet].sort()) {
+                if (isGitHooksRel(rel) || isGitConfigRel(rel)) continue;
+                deletes.push(rel);
+            }
+            return { writes, deletes };
+        }
+
+        async function exportGitSnapshot() {
+            if (!gitActive) return { files: [] };
+            const allPaths = await filterFilesOnlyFs(gitMem, listFilesUnderFs(gitMem, '/'));
+            const files = [];
+            for (const p of allPaths.sort()) {
+                const rel = p.startsWith('/') ? p.slice(1) : p;
+                if (!rel || isGitHooksRel(rel)) continue;
+                if (gitLazySet.has(rel)) await materializeGitOne(rel);
+                const bytes = await readBytesFromFs(gitMem, p);
+                files.push({ path: rel, bytes });
+            }
+            return { files };
+        }
+
+        function markGitSynced(writtenPaths, deletedPaths, opts = {}) {
+            for (const rel of (writtenPaths || [])) {
+                gitDirtySet.delete(rel);
+                gitDeletedSet.delete(rel);
+                gitLazySet.delete(rel);
+                const prev = gitStatCache.get(rel) || { size: undefined, mtime: undefined };
+                gitKnown.set(rel, prev);
+                gitMaterialized.set(rel, prev);
+            }
+            for (const rel of (deletedPaths || [])) {
+                gitDeletedSet.delete(rel);
+                gitDirtySet.delete(rel);
+                gitKnown.delete(rel);
+                gitLazySet.delete(rel);
+                gitMaterialized.delete(rel);
+                gitStatCache.delete(rel);
+            }
+            if (opts.clearAllDirty) {
+                for (const rel of [...gitDirtySet]) {
+                    gitDirtySet.delete(rel);
+                    const prev = gitStatCache.get(rel) || { size: undefined, mtime: undefined };
+                    gitKnown.set(rel, prev);
+                }
+                gitDeletedSet.clear();
+            }
+            if (opts.invalidateConfig) {
+                gitMaterialized.delete('config');
+                gitDirtySet.delete('config');
+                gitLazySet.add('config');
+            }
+        }
+
+        async function discardGitDirty() {
+            const reverted = [];
+            for (const rel of [...gitDirtySet]) {
+                gitDirtySet.delete(rel);
+                gitMaterialized.delete(rel);
+                if (gitKnown.has(rel)) {
+                    await putGitPlaceholder(rel, gitKnown.get(rel));
+                    reverted.push(rel);
+                } else {
+                    try { await gitMem.rm('/' + rel, { force: true }); } catch (_) { /* ignore */ }
+                    reverted.push(rel);
+                }
+            }
+            for (const rel of [...gitDeletedSet]) {
+                gitDeletedSet.delete(rel);
+                if (gitKnown.has(rel)) {
+                    await putGitPlaceholder(rel, gitKnown.get(rel));
+                    reverted.push(rel);
+                }
+            }
+            return reverted;
+        }
+
+        function getGitStatus() {
+            return {
+                active: gitActive,
+                backing: runtimeMeta.gitBacking,
+                blockedReason: runtimeMeta.gitBlockedReason,
+                knownCount: gitKnown.size,
+                lazyCount: gitLazySet.size,
+                materializedCount: gitMaterialized.size,
+                dirtyWrites: gitDirtySet.size,
+                dirtyDeletes: gitDeletedSet.size,
+                dirtyTotal: gitDirtySet.size + gitDeletedSet.size,
+                execGitLazyReads: execCounters.gitLazyReads
+            };
+        }
+
+        // --- Workspace manifest sync / dirty tracking ---
         async function putPlaceholder(p) {
             await ensureDir(mem, parentDir(p));
             await mem.writeFile(p, new Uint8Array(0));
@@ -787,8 +1366,8 @@ function __bashWorkerMain() {
             let removed = 0;
             let invalidated = 0;
 
-            // 1. Register new host files as lazy placeholders
             for (const p of incoming) {
+                everKnown.add(p);
                 if (!hostKnown.has(p)) {
                     hostKnown.add(p);
                     if (!dirtySet.has(p) && !deletedSet.has(p)) {
@@ -798,7 +1377,6 @@ function __bashWorkerMain() {
                 }
             }
 
-            // 2. Remove files that disappeared on host (unless locally dirty)
             for (const p of [...hostKnown]) {
                 if (!incoming.has(p)) {
                     hostKnown.delete(p);
@@ -813,7 +1391,6 @@ function __bashWorkerMain() {
                 }
             }
 
-            // 3. Check already-materialized clean files for external edits in Ion's editor
             const toCheck = [];
             for (const p of materialized.keys()) {
                 if (!dirtySet.has(p) && incoming.has(p)) toCheck.push(p);
@@ -848,18 +1425,10 @@ function __bashWorkerMain() {
 
             const writes = [];
             for (const p of [...dirtySet].sort()) {
+                if (p === '/.git' || p.startsWith('/.git/')) continue;
                 if (filterSet && !filterSet.has(p)) continue;
                 if (pendingOnly && !pendingSync.has(p)) continue;
-                let buf;
-                if (typeof mem.readFileBytes === 'function') {
-                    buf = await mem.readFileBytes(p);
-                } else if (typeof mem.readFileBuffer === 'function') {
-                    buf = await mem.readFileBuffer(p);
-                } else {
-                    const txt = await mem.readFile(p);
-                    buf = txt instanceof Uint8Array ? txt : new TextEncoder().encode(String(txt));
-                }
-                const bytes = buf instanceof Uint8Array ? new Uint8Array(buf) : new TextEncoder().encode(String(buf));
+                const bytes = await readBytesFromFs(mem, p);
                 writes.push({
                     mountPath: p,
                     relPath: toHostRel(p),
@@ -870,6 +1439,7 @@ function __bashWorkerMain() {
 
             const deletes = [];
             for (const p of [...deletedSet].sort()) {
+                if (p === '/.git' || p.startsWith('/.git/')) continue;
                 if (filterSet && !filterSet.has(p)) continue;
                 if (pendingOnly && !pendingSync.has(p)) continue;
                 deletes.push({ mountPath: p, relPath: toHostRel(p) });
@@ -890,6 +1460,7 @@ function __bashWorkerMain() {
                 pendingSync.delete(p);
                 lazySet.delete(p);
                 hostKnown.add(p);
+                everKnown.add(p);
                 const meta = item.stat || {
                     size: typeof item.size === 'number' ? item.size : 0,
                     mtime: null,
@@ -950,10 +1521,14 @@ function __bashWorkerMain() {
             const created = [];
             const modified = [];
             for (const p of [...dirtySet].sort()) {
+                if (p === '/.git' || p.startsWith('/.git/')) continue;
                 if (hostKnown.has(p)) modified.push(toHostRel(p));
                 else created.push(toHostRel(p));
             }
-            const deleted = [...deletedSet].sort().map(toHostRel);
+            const deleted = [...deletedSet]
+                .filter(p => p !== '/.git' && !p.startsWith('/.git/'))
+                .sort()
+                .map(toHostRel);
             return {
                 enabled,
                 hostKnownCount: hostKnown.size,
@@ -969,14 +1544,16 @@ function __bashWorkerMain() {
             };
         }
 
-        // Plain-object IFileSystem adapter (NOT `instanceof InMemoryFs`, and hides `*Sync`
-        // shortcuts like `readFileSync` / `writeFileSync`) so just-bash always takes the async
-        // IFileSystem path and never reads 0-byte placeholders directly from `mem`.
+        function wasEverKnown(relPath) {
+            const np = norm('/' + String(relPath || '').replace(/^\/+/, ''));
+            return everKnown.has(np) || hostKnown.has(np);
+        }
+
+        // Plain-object IFileSystem adapter hiding *Sync methods so just-bash and just-git
+        // always take the async path and never read 0-byte placeholders directly.
         const HIDDEN_PROPS = new Set(['writeFileLazy']);
         const PASSTHROUGH_METHODS = new Set([
-            'exists', 'readdir', 'readdirWithFileTypes', 'mkdir', 'chmod', 'utimes',
-            'symlink', 'readlink', 'realpath', 'resolvePath', 'getAllPaths', 'getMemoryUsage',
-            'toString', 'valueOf'
+            'getAllPaths', 'getMemoryUsage', 'toString', 'valueOf', 'resolvePath'
         ]);
         const READ_LIKE_RE = /read|open|stream|byte|buf|text|content|slice|range|chunk|limit|load/i;
 
@@ -985,22 +1562,147 @@ function __bashWorkerMain() {
             return HIDDEN_PROPS.has(prop) || prop.endsWith('Sync');
         }
 
+        function applyStatMeta(st, meta) {
+            const copy = Object.assign(Object.create(Object.getPrototypeOf(st)), st);
+            if (meta && typeof meta.size === 'number') copy.size = meta.size;
+            if (meta && typeof meta.mtime === 'number' && meta.mtime > 0) {
+                copy.mtime = new Date(meta.mtime * 1000);
+            } else {
+                // Disable just-git's stat-cache skip shortcut when exact mtime is unavailable
+                copy.mtime = new Date(0);
+            }
+            return copy;
+        }
+
         const explicit = {
+            async exists(p) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (!gitActive) return false;
+                    if (g.isRoot) return true;
+                    if (isGitHooksRel(g.rel)) return false;
+                    return gitMem.exists(g.memPath);
+                }
+                return mem.exists(p);
+            },
+            async readdir(p) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (!gitActive) throw makeFsError('ENOENT', `no such file or directory, scandir '${p}'`);
+                    if (isGitHooksRel(g.rel)) throw makeFsError('EACCES', `access to .git/hooks is blocked`);
+                    const list = await gitMem.readdir(g.memPath);
+                    if (g.isRoot && Array.isArray(list)) {
+                        return list.filter(name => String(name).toLowerCase() !== 'hooks');
+                    }
+                    return list;
+                }
+                const list = await mem.readdir(p);
+                if (g.np === '/' && gitActive && Array.isArray(list) && !list.includes('.git')) {
+                    return ['.git', ...list].sort();
+                }
+                return list;
+            },
+            async readdirWithFileTypes(p) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (!gitActive) throw makeFsError('ENOENT', `no such file or directory, scandir '${p}'`);
+                    if (isGitHooksRel(g.rel)) throw makeFsError('EACCES', `access to .git/hooks is blocked`);
+                    if (typeof gitMem.readdirWithFileTypes === 'function') {
+                        const list = await gitMem.readdirWithFileTypes(g.memPath);
+                        if (g.isRoot && Array.isArray(list)) {
+                            return list.filter(e => String(e?.name || '').toLowerCase() !== 'hooks');
+                        }
+                        return list;
+                    }
+                    const names = await explicit.readdir(p);
+                    const out = [];
+                    for (const name of names) {
+                        const child = g.memPath === '/' ? `/${name}` : `${g.memPath}/${name}`;
+                        const st = await gitMem.lstat(child);
+                        out.push({
+                            name,
+                            isFile: typeof st.isFile === 'function' ? st.isFile() : !!st.isFile,
+                            isDirectory: typeof st.isDirectory === 'function' ? st.isDirectory() : !!st.isDirectory,
+                            isSymbolicLink: typeof st.isSymbolicLink === 'function' ? st.isSymbolicLink() : !!st.isSymbolicLink
+                        });
+                    }
+                    return out;
+                }
+                const list = typeof mem.readdirWithFileTypes === 'function'
+                    ? await mem.readdirWithFileTypes(p)
+                    : [];
+                if (g.np === '/' && gitActive && Array.isArray(list) && !list.some(e => e && e.name === '.git')) {
+                    const usesMethods = list.length > 0 && typeof list[0]?.isDirectory === 'function';
+                    const gitDirent = usesMethods
+                        ? { name: '.git', isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false }
+                        : { name: '.git', isFile: false, isDirectory: true, isSymbolicLink: false };
+                    return [gitDirent, ...list].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+                }
+                return list;
+            },
+            async mkdir(p, opts) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (g.isRoot) {
+                        gitActive = true;
+                        return undefined;
+                    }
+                    if (isGitHooksRel(g.rel)) {
+                        // Allow empty hooks mkdir during `git init` as a no-op without exposing/persisting hooks
+                        return undefined;
+                    }
+                    gitActive = true;
+                    return gitMem.mkdir(g.memPath, opts);
+                }
+                return mem.mkdir(p, opts);
+            },
             async readFile(p, opts) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (!gitActive || g.isRoot) throw makeFsError(g.isRoot ? 'EISDIR' : 'ENOENT', `cannot read '${p}'`);
+                    if (isGitHooksRel(g.rel)) throw makeFsError('EACCES', 'access to .git/hooks is blocked');
+                    await materializeGitOne(g.rel);
+                    return gitMem.readFile(g.memPath, opts);
+                }
                 await materializeOne(p);
                 return mem.readFile(p, opts);
             },
             async readFileBytes(p, opts) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (!gitActive || g.isRoot) throw makeFsError(g.isRoot ? 'EISDIR' : 'ENOENT', `cannot read '${p}'`);
+                    if (isGitHooksRel(g.rel)) throw makeFsError('EACCES', 'access to .git/hooks is blocked');
+                    await materializeGitOne(g.rel);
+                    return typeof gitMem.readFileBytes === 'function'
+                        ? gitMem.readFileBytes(g.memPath, opts)
+                        : gitMem.readFileBuffer(g.memPath);
+                }
                 await materializeOne(p);
                 return typeof mem.readFileBytes === 'function'
                     ? mem.readFileBytes(p, opts)
                     : mem.readFileBuffer(p);
             },
             async readFileBuffer(p, opts) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (!gitActive || g.isRoot) throw makeFsError(g.isRoot ? 'EISDIR' : 'ENOENT', `cannot read '${p}'`);
+                    if (isGitHooksRel(g.rel)) throw makeFsError('EACCES', 'access to .git/hooks is blocked');
+                    await materializeGitOne(g.rel);
+                    return gitMem.readFileBuffer(g.memPath, opts);
+                }
                 await materializeOne(p);
                 return mem.readFileBuffer(p, opts);
             },
             async stat(p) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (!gitActive) throw makeFsError('ENOENT', `no such file or directory, stat '${p}'`);
+                    if (g.isRoot) return gitMem.stat('/');
+                    if (isGitHooksRel(g.rel)) throw makeFsError('ENOENT', `no such file or directory, stat '${p}'`);
+                    const st = await gitMem.stat(g.memPath);
+                    if (!gitLazySet.has(g.rel)) return st;
+                    return applyStatMeta(st, gitStatCache.get(g.rel) || gitKnown.get(g.rel));
+                }
                 const np = await resolveLazyKey(p);
                 const st = await mem.stat(p);
                 if (!np) return st;
@@ -1014,13 +1716,18 @@ function __bashWorkerMain() {
                         }
                     } catch (_) { meta = null; }
                 }
-                if (!meta) return st;
-                const copy = Object.assign(Object.create(Object.getPrototypeOf(st)), st);
-                if (typeof meta.size === 'number') copy.size = meta.size;
-                if (typeof meta.mtime === 'number') copy.mtime = new Date(meta.mtime * 1000);
-                return copy;
+                return applyStatMeta(st, meta);
             },
             async lstat(p) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (!gitActive) throw makeFsError('ENOENT', `no such file or directory, lstat '${p}'`);
+                    if (g.isRoot) return gitMem.lstat('/');
+                    if (isGitHooksRel(g.rel)) throw makeFsError('ENOENT', `no such file or directory, lstat '${p}'`);
+                    const st = await gitMem.lstat(g.memPath);
+                    if (!gitLazySet.has(g.rel)) return st;
+                    return applyStatMeta(st, gitStatCache.get(g.rel) || gitKnown.get(g.rel));
+                }
                 const np = lazySet.has(norm(p)) ? norm(p) : null;
                 const st = await mem.lstat(p);
                 if (!np) return st;
@@ -1034,37 +1741,101 @@ function __bashWorkerMain() {
                         }
                     } catch (_) { meta = null; }
                 }
-                if (!meta) return st;
-                const copy = Object.assign(Object.create(Object.getPrototypeOf(st)), st);
-                if (typeof meta.size === 'number') copy.size = meta.size;
-                if (typeof meta.mtime === 'number') copy.mtime = new Date(meta.mtime * 1000);
-                return copy;
+                return applyStatMeta(st, meta);
             },
             async writeFile(p, content, opts) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (g.isRoot) throw makeFsError('EISDIR', `illegal operation on a directory '${p}'`);
+                    if (isGitHooksRel(g.rel)) {
+                        throw makeFsError('EACCES', 'Writing to .git/hooks is blocked for security.');
+                    }
+                    if (isGitConfigRel(g.rel) && runtimeMeta.gitBacking === 'workspace' && gitKnown.has('config')) {
+                        throw makeFsError('EACCES', 'Modifying existing .git/config is blocked for security.');
+                    }
+                    gitActive = true;
+                    gitLazySet.delete(g.rel);
+                    gitMaterialized.delete(g.rel);
+                    await ensureDir(gitMem, parentDir(g.memPath));
+                    const r = await gitMem.writeFile(g.memPath, content, opts);
+                    const len = content instanceof Uint8Array
+                        ? content.byteLength
+                        : new TextEncoder().encode(String(content == null ? '' : content)).byteLength;
+                    gitStatCache.set(g.rel, { size: len, mtime: Date.now() / 1000 });
+                    gitDirtySet.add(g.rel);
+                    gitDeletedSet.delete(g.rel);
+                    return r;
+                }
                 const np = norm(p);
                 lazySet.delete(np);
                 materialized.delete(np);
                 statCache.delete(np);
                 const r = await mem.writeFile(p, content, opts);
+                everKnown.add(np);
                 dirtySet.add(np);
                 deletedSet.delete(np);
                 pendingSync.add(np);
                 return r;
             },
             async appendFile(p, content, opts) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (g.isRoot) throw makeFsError('EISDIR', `illegal operation on a directory '${p}'`);
+                    if (isGitHooksRel(g.rel)) {
+                        throw makeFsError('EACCES', 'Writing to .git/hooks is blocked for security.');
+                    }
+                    if (isGitConfigRel(g.rel) && runtimeMeta.gitBacking === 'workspace' && gitKnown.has('config')) {
+                        throw makeFsError('EACCES', 'Modifying existing .git/config is blocked for security.');
+                    }
+                    gitActive = true;
+                    if (gitLazySet.has(g.rel)) await materializeGitOne(g.rel);
+                    await ensureDir(gitMem, parentDir(g.memPath));
+                    const r = await gitMem.appendFile(g.memPath, content, opts);
+                    gitMaterialized.delete(g.rel);
+                    gitStatCache.delete(g.rel);
+                    gitDirtySet.add(g.rel);
+                    gitDeletedSet.delete(g.rel);
+                    return r;
+                }
                 const np = norm(p);
                 if (lazySet.has(np)) await materializeOne(np);
                 const r = await mem.appendFile(p, content, opts);
                 materialized.delete(np);
                 statCache.delete(np);
+                everKnown.add(np);
                 dirtySet.add(np);
                 deletedSet.delete(np);
                 pendingSync.add(np);
                 return r;
             },
             async rm(p, opts) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (g.isRoot) {
+                        throw makeFsError('EACCES', 'Removing the .git directory is blocked.');
+                    }
+                    if (isGitHooksRel(g.rel)) {
+                        throw makeFsError('EACCES', 'Modifying .git/hooks is blocked for security.');
+                    }
+                    if (isGitConfigRel(g.rel) && runtimeMeta.gitBacking === 'workspace') {
+                        throw makeFsError('EACCES', 'Deleting .git/config is blocked for security.');
+                    }
+                    const beforeFiles = await filterFilesOnlyFs(gitMem, listFilesUnderFs(gitMem, g.memPath));
+                    const r = await gitMem.rm(g.memPath, opts);
+                    for (const fp of beforeFiles) {
+                        const rel = fp.startsWith('/') ? fp.slice(1) : fp;
+                        gitLazySet.delete(rel);
+                        gitMaterialized.delete(rel);
+                        gitStatCache.delete(rel);
+                        gitDirtySet.delete(rel);
+                        if (gitKnown.has(rel)) {
+                            gitDeletedSet.add(rel);
+                        }
+                    }
+                    return r;
+                }
                 const np = norm(p);
-                const beforeFiles = await filterFilesOnly(listMemFilesUnder(np));
+                const beforeFiles = await filterFilesOnlyFs(mem, listFilesUnderFs(mem, np));
                 const r = await mem.rm(p, opts);
                 for (const fp of beforeFiles) {
                     lazySet.delete(fp);
@@ -1081,10 +1852,45 @@ function __bashWorkerMain() {
                 return r;
             },
             async mv(src, dest) {
+                const gs = parseGitPath(src);
+                const gd = parseGitPath(dest);
+                if (gs.isGit !== gd.isGit) {
+                    throw makeFsError('EXDEV', 'Cannot move files across the .git boundary.');
+                }
+                if (gs.isGit && gd.isGit) {
+                    if (gs.isRoot || gd.isRoot) throw makeFsError('EACCES', 'Cannot move .git root directory.');
+                    if (isGitHooksRel(gs.rel) || isGitHooksRel(gd.rel)) {
+                        throw makeFsError('EACCES', 'Modifying .git/hooks is blocked for security.');
+                    }
+                    if ((isGitConfigRel(gs.rel) || isGitConfigRel(gd.rel)) && runtimeMeta.gitBacking === 'workspace' && gitKnown.has('config')) {
+                        throw makeFsError('EACCES', 'Modifying existing .git/config is blocked for security.');
+                    }
+                    await materializeGitSubtree(gs.rel);
+                    const beforeFiles = await filterFilesOnlyFs(gitMem, listFilesUnderFs(gitMem, gs.memPath));
+                    await ensureDir(gitMem, parentDir(gd.memPath));
+                    const r = await gitMem.mv(gs.memPath, gd.memPath);
+                    for (const oldP of beforeFiles) {
+                        const oldRel = oldP.startsWith('/') ? oldP.slice(1) : oldP;
+                        const newP = oldP === gs.memPath ? gd.memPath : norm(gd.memPath + oldP.slice(gs.memPath.length));
+                        const newRel = newP.startsWith('/') ? newP.slice(1) : newP;
+                        gitLazySet.delete(oldRel);
+                        gitMaterialized.delete(oldRel);
+                        gitStatCache.delete(oldRel);
+                        gitDirtySet.delete(oldRel);
+                        if (gitKnown.has(oldRel)) gitDeletedSet.add(oldRel);
+
+                        gitLazySet.delete(newRel);
+                        gitMaterialized.delete(newRel);
+                        gitStatCache.delete(newRel);
+                        gitDeletedSet.delete(newRel);
+                        gitDirtySet.add(newRel);
+                    }
+                    return r;
+                }
                 const ns = norm(src);
                 const nd = norm(dest);
                 await materializeSubtree(ns);
-                const beforeFiles = await filterFilesOnly(listMemFilesUnder(ns));
+                const beforeFiles = await filterFilesOnlyFs(mem, listFilesUnderFs(mem, ns));
                 const r = await mem.mv(src, dest);
                 for (const oldP of beforeFiles) {
                     const newP = oldP === ns ? nd : norm(nd + oldP.slice(ns.length));
@@ -1103,37 +1909,113 @@ function __bashWorkerMain() {
                     materialized.delete(newP);
                     statCache.delete(newP);
                     deletedSet.delete(newP);
+                    everKnown.add(newP);
                     dirtySet.add(newP);
                     pendingSync.add(newP);
                 }
                 return r;
             },
             async cp(src, dest, opts) {
+                const gs = parseGitPath(src);
+                const gd = parseGitPath(dest);
+                if (gd.isGit) {
+                    if (isGitHooksRel(gd.rel)) throw makeFsError('EACCES', 'Writing to .git/hooks is blocked for security.');
+                    if (isGitConfigRel(gd.rel) && runtimeMeta.gitBacking === 'workspace' && gitKnown.has('config')) {
+                        throw makeFsError('EACCES', 'Modifying existing .git/config is blocked for security.');
+                    }
+                    if (!gs.isGit) {
+                        const ns = norm(src);
+                        await materializeOne(ns);
+                        const bytes = await readBytesFromFs(mem, ns);
+                        return explicit.writeFile(dest, bytes);
+                    }
+                    await materializeGitSubtree(gs.rel);
+                    await ensureDir(gitMem, parentDir(gd.memPath));
+                    const r = await gitMem.cp(gs.memPath, gd.memPath, opts);
+                    const afterFiles = await filterFilesOnlyFs(gitMem, listFilesUnderFs(gitMem, gd.memPath));
+                    for (const fp of afterFiles) {
+                        const rel = fp.startsWith('/') ? fp.slice(1) : fp;
+                        gitLazySet.delete(rel);
+                        gitMaterialized.delete(rel);
+                        gitStatCache.delete(rel);
+                        gitDeletedSet.delete(rel);
+                        gitDirtySet.add(rel);
+                    }
+                    return r;
+                }
+                if (gs.isGit) {
+                    if (isGitHooksRel(gs.rel)) throw makeFsError('EACCES', 'Access to .git/hooks is blocked.');
+                    await materializeGitOne(gs.rel);
+                    const bytes = await readBytesFromFs(gitMem, gs.memPath);
+                    return explicit.writeFile(dest, bytes);
+                }
                 const ns = norm(src);
                 const nd = norm(dest);
                 await materializeSubtree(ns);
                 const r = await mem.cp(src, dest, opts);
-                const afterFiles = await filterFilesOnly(listMemFilesUnder(nd));
+                const afterFiles = await filterFilesOnlyFs(mem, listFilesUnderFs(mem, nd));
                 for (const fp of afterFiles) {
                     lazySet.delete(fp);
                     materialized.delete(fp);
                     statCache.delete(fp);
                     deletedSet.delete(fp);
+                    everKnown.add(fp);
                     dirtySet.add(fp);
                     pendingSync.add(fp);
                 }
                 return r;
             },
             async link(existingPath, newPath) {
+                const ge = parseGitPath(existingPath);
+                const gn = parseGitPath(newPath);
+                if (ge.isGit || gn.isGit) {
+                    throw makeFsError('EXDEV', 'Hard links across or inside .git are not supported.');
+                }
                 const ne = norm(existingPath);
                 const nn = norm(newPath);
                 if (lazySet.has(ne)) await materializeOne(ne);
                 const r = await mem.link(existingPath, newPath);
                 lazySet.delete(nn);
                 deletedSet.delete(nn);
+                everKnown.add(nn);
                 dirtySet.add(nn);
                 pendingSync.add(nn);
                 return r;
+            },
+            async chmod(p, mode) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (isGitHooksRel(g.rel)) throw makeFsError('EACCES', 'Modifying .git/hooks is blocked.');
+                    return typeof gitMem.chmod === 'function' ? gitMem.chmod(g.memPath, mode) : undefined;
+                }
+                return typeof mem.chmod === 'function' ? mem.chmod(p, mode) : undefined;
+            },
+            async utimes(p, atime, mtime) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    return typeof gitMem.utimes === 'function' ? gitMem.utimes(g.memPath, atime, mtime) : undefined;
+                }
+                return typeof mem.utimes === 'function' ? mem.utimes(p, atime, mtime) : undefined;
+            },
+            async symlink(target, linkPath) {
+                const g = parseGitPath(linkPath);
+                if (g.isGit) throw makeFsError('EACCES', 'Creating symlinks inside .git is blocked.');
+                return typeof mem.symlink === 'function' ? mem.symlink(target, linkPath) : undefined;
+            },
+            async readlink(p) {
+                const g = parseGitPath(p);
+                if (g.isGit) return gitMem.readlink(g.memPath);
+                return mem.readlink(p);
+            },
+            async realpath(p) {
+                const g = parseGitPath(p);
+                if (g.isGit) {
+                    if (!gitActive) throw makeFsError('ENOENT', `no such file or directory, realpath '${p}'`);
+                    if (g.isRoot) return '/.git';
+                    const rp = typeof gitMem.realpath === 'function' ? await gitMem.realpath(g.memPath) : g.memPath;
+                    return rp === '/' ? '/.git' : '/.git' + rp;
+                }
+                return typeof mem.realpath === 'function' ? mem.realpath(p) : norm(p);
             }
         };
 
@@ -1154,10 +2036,15 @@ function __bashWorkerMain() {
                     if (PASSTHROUGH_METHODS.has(prop)) {
                         return val.bind(mem);
                     }
-                    // Guard any future async read/open/stream/bytes method added in just-bash
                     if (READ_LIKE_RE.test(prop)) {
                         return async (...args) => {
                             if (typeof args[0] === 'string') {
+                                const g = parseGitPath(args[0]);
+                                if (g.isGit) {
+                                    if (isGitHooksRel(g.rel)) throw makeFsError('EACCES', 'Access to .git/hooks is blocked.');
+                                    await materializeGitOne(g.rel);
+                                    return val.apply(gitMem, [g.memPath, ...args.slice(1)]);
+                                }
                                 await materializeOne(args[0]);
                             }
                             return val.apply(mem, args);
@@ -1171,10 +2058,18 @@ function __bashWorkerMain() {
         return {
             fs: proxy,
             syncManifest,
+            syncGitManifest,
+            hydrateGitVirtual,
             exportDirty,
+            exportGitDirty,
+            exportGitSnapshot,
             markSynced,
+            markGitSynced,
             discardDirty,
+            discardGitDirty,
             getStatus,
+            getGitStatus,
+            wasEverKnown,
             resetExecCounters
         };
     }
@@ -1194,7 +2089,119 @@ function __bashWorkerMain() {
         return { dangerouslyAllowFullInternetAccess: true };
     }
 
-    async function createSandbox(cfg, initialManifest) {
+    function buildGitHooks(cfg) {
+        const CONVENTIONAL_RE = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: .+/;
+
+        return {
+            beforeCommand: async ({ command, args }) => {
+                if (runtimeMeta.gitBacking === 'blocked') {
+                    return {
+                        reject: true,
+                        message: runtimeMeta.gitBlockedReason || 'Git repository binding is blocked for this workspace.'
+                    };
+                }
+
+                const mutating = isMutatingGitInvocation(command, args);
+                if (mutating && (activeMode === 'ask' || activeMode === 'plan')) {
+                    return {
+                        reject: true,
+                        message: `Git command "${command}" is blocked in ${activeMode} mode (read-only). Switch to Code mode to modify repository state.`
+                    };
+                }
+                if (mutating && runtimeMeta.gitBacking === 'workspace' && runtimeMeta.gitReadOnly) {
+                    return {
+                        reject: true,
+                        message: `Workspace is read-only; mutating git command "${command}" is blocked.`
+                    };
+                }
+
+                if (String(command || '').toLowerCase() === 'config' && mutating) {
+                    if (runtimeMeta.gitBacking === 'workspace') {
+                        return {
+                            reject: true,
+                            message: 'Modifying .git/config is blocked in workspace mode for security.'
+                        };
+                    }
+                    const positional = (Array.isArray(args) ? args : []).filter(a => !String(a).startsWith('-'));
+                    if (positional.length > 0 && isDangerousConfigKey(positional[0])) {
+                        return {
+                            reject: true,
+                            message: `Setting git config key "${positional[0]}" is blocked for security.`
+                        };
+                    }
+                }
+            },
+
+            preCommit: async ({ repo, index, treeHash }) => {
+                const blockedSecrets = [];
+                const phantomDeletes = [];
+
+                let headHash = null;
+                if (gitRepoApi && typeof gitRepoApi.resolveRef === 'function') {
+                    try { headHash = await gitRepoApi.resolveRef(repo, 'HEAD'); } catch (_) { headHash = null; }
+                }
+
+                if (headHash && gitRepoApi && typeof gitRepoApi.readCommit === 'function' && typeof gitRepoApi.diffTrees === 'function') {
+                    try {
+                        const headCommit = await gitRepoApi.readCommit(repo, headHash);
+                        const diffs = await gitRepoApi.diffTrees(repo, headCommit.tree, treeHash);
+                        for (const d of diffs) {
+                            if (d.status === 'added' || d.status === 'modified') {
+                                if (isSecretGitPath(d.path)) blockedSecrets.push(d.path);
+                            } else if (d.status === 'deleted') {
+                                const hidden = isIonHiddenOrIgnoredPath(d.path);
+                                const everSeen = wsMount ? wsMount.wasEverKnown(d.path) : true;
+                                if (hidden || !everSeen) {
+                                    phantomDeletes.push(d.path);
+                                }
+                            }
+                        }
+                    } catch (_) {
+                        // Fall back to index inspection below if tree diff fails
+                        for (const entry of (index && index.entries ? index.entries : [])) {
+                            if (isSecretGitPath(entry.path)) blockedSecrets.push(entry.path);
+                        }
+                    }
+                } else {
+                    // Initial (unborn HEAD) commit: check all staged paths for secrets
+                    for (const entry of (index && index.entries ? index.entries : [])) {
+                        if (isSecretGitPath(entry.path)) blockedSecrets.push(entry.path);
+                    }
+                }
+
+                if (blockedSecrets.length > 0) {
+                    const sample = [...new Set(blockedSecrets)].slice(0, 8).join(', ');
+                    return {
+                        reject: true,
+                        message: `Blocked commit staging protected/secret file(s): ${sample}. Unstage them with \`git restore --staged <path>\` before committing.`
+                    };
+                }
+
+                if (phantomDeletes.length > 0) {
+                    const unique = [...new Set(phantomDeletes)];
+                    const sample = unique.slice(0, 8).join(', ');
+                    const more = unique.length > 8 ? ` (+${unique.length - 8} more)` : '';
+                    return {
+                        reject: true,
+                        message: `Blocked phantom deletion of hidden/unmounted tracked file(s): ${sample}${more}. These paths are hidden from /workspace by Ion and were not deleted on disk. Run \`git restore --staged <path>\` (or \`git reset\`) and stage only the specific files you modified.`
+                    };
+                }
+            },
+
+            commitMsg: async (event) => {
+                if (!cfg.gitRequireConventionalCommits) return;
+                const firstLine = String(event && event.message ? event.message : '').trim().split(/\r?\n/)[0] || '';
+                if (!CONVENTIONAL_RE.test(firstLine)) {
+                    return {
+                        reject: true,
+                        message: `Commit message "${firstLine}" does not follow Conventional Commits format (expected e.g. "feat: ..." or "fix(scope): ...").`
+                    };
+                }
+            }
+        };
+    }
+
+    async function createSandbox(cfg, initialManifest, gitInitData) {
         const { Bash, InMemoryFs, MountableFs, defineCommand } = modApi;
         currentCwd = '/workspace';
 
@@ -1222,7 +2229,42 @@ function __bashWorkerMain() {
             await wsMount.syncManifest(initialManifest);
         }
 
+        // Hydrate .git partition based on host-resolved backing
+        gitCmd = null;
+        if (gitInitData && typeof gitInitData === 'object') {
+            runtimeMeta.gitBacking = gitInitData.backing || 'disabled';
+            runtimeMeta.gitBlockedReason = gitInitData.blockedReason || null;
+            runtimeMeta.gitReadOnly = !!gitInitData.readOnly;
+            if (gitInitData.backing === 'workspace' && gitInitData.manifest) {
+                await wsMount.syncGitManifest(gitInitData.manifest);
+            } else if (gitInitData.backing === 'virtual' && gitInitData.snapshot) {
+                await wsMount.hydrateGitVirtual(gitInitData.snapshot);
+            }
+        }
+
         const customCommands = [];
+
+        // Register just-git command when enabled and loaded
+        if (cfg.enableGit !== false && gitApi && typeof gitApi.createGit === 'function') {
+            const disabledList = String(cfg.gitDisabledCommands ?? 'push,pull,fetch,clone,remote')
+                .split(/[,\s]+/)
+                .map(s => s.trim())
+                .filter(Boolean);
+            gitCmd = gitApi.createGit({
+                fs: rootFs,
+                cwd: '/workspace',
+                identity: {
+                    name: cfg.gitAuthorName || 'Ion Agent',
+                    email: cfg.gitAuthorEmail || 'agent@ion.local',
+                    locked: false
+                },
+                disabled: disabledList,
+                network: false,
+                hooks: buildGitHooks(cfg)
+            });
+            customCommands.push(gitCmd);
+        }
+
         if (typeof defineCommand === 'function') {
             customCommands.push(defineCommand('__ion_track_cwd', async (args, ctx) => {
                 if (ctx && typeof ctx.cwd === 'string') trackedCwd = ctx.cwd;
@@ -1232,10 +2274,12 @@ function __bashWorkerMain() {
 
             customCommands.push(defineCommand('ion-info', async (_args, ctx) => {
                 const st = wsMount ? wsMount.getStatus() : null;
+                const gst = wsMount ? wsMount.getGitStatus() : null;
                 const lines = [
                     `runtime: just-bash@${runtimeMeta.version}`,
                     `source: ${runtimeMeta.loadedVia}`,
                     `cwd: ${ctx && ctx.cwd ? ctx.cwd : currentCwd}`,
+                    `mode: ${activeMode}`,
                     `profile: ${runtimeMeta.limitProfile}`,
                     `network: ${runtimeMeta.allowNetwork ? 'enabled' : 'disabled'}`,
                     `mount: ${runtimeMeta.mountMode}`,
@@ -1246,6 +2290,25 @@ function __bashWorkerMain() {
                         `workspace: ${st.hostKnownCount} host files (${st.lazyCount} lazy, ${st.materializedCount} cached)`,
                         `dirty: ${st.created.length} created, ${st.modified.length} modified, ${st.deleted.length} deleted`
                     );
+                }
+                if (!runtimeMeta.gitEnabled) {
+                    lines.push('git: disabled in settings');
+                } else if (runtimeMeta.gitError) {
+                    lines.push(`git: unavailable (${runtimeMeta.gitError})`);
+                } else {
+                    const backingLabel = runtimeMeta.gitBacking === 'workspace'
+                        ? 'workspace (.git)'
+                        : runtimeMeta.gitBacking === 'virtual'
+                            ? 'virtual (IndexedDB)'
+                            : runtimeMeta.gitBacking === 'memory'
+                                ? 'memory (ephemeral)'
+                                : runtimeMeta.gitBacking;
+                    lines.push(`git: just-git@${runtimeMeta.gitVersion} | storage: ${runtimeMeta.gitStorage} | backing: ${backingLabel}`);
+                    if (runtimeMeta.gitBlockedReason) {
+                        lines.push(`git warning: ${runtimeMeta.gitBlockedReason}`);
+                    } else if (gst) {
+                        lines.push(`git state: ${gst.active ? 'repo active' : 'no repo yet'} (${gst.knownCount} known, ${gst.lazyCount} lazy, ${gst.dirtyTotal} dirty)`);
+                    }
                 }
                 return { stdout: lines.join('\n') + '\n', stderr: '', exitCode: 0 };
             }));
@@ -1308,6 +2371,7 @@ function __bashWorkerMain() {
             if (out.length >= maxEntries) break;
             const name = typeof entry === 'string' ? entry : (entry && entry.name);
             if (!name || name === '.' || name === '..') continue;
+            if (name === '.git' && (dirPath === '/workspace' || dirPath === '/')) continue;
             const full = dirPath === '/' ? `/${name}` : `${dirPath}/${name}`;
             let isDir = false;
             let size = 0;
@@ -1328,9 +2392,45 @@ function __bashWorkerMain() {
         }
     }
 
+    function makeGitCommandContext() {
+        return {
+            fs: rootFs,
+            cwd: '/workspace',
+            env: new Map([
+                ['HOME', '/home/user'],
+                ['PWD', '/workspace']
+            ]),
+            stdin: ''
+        };
+    }
+
+    async function runGitArgs(rawArgs) {
+        if (!gitCmd) {
+            throw new Error(runtimeMeta.gitError || 'just-git is disabled or unavailable in this sandbox.');
+        }
+        return await gitCmd.execute(rawArgs, makeGitCommandContext());
+    }
+
     async function handleInit(m) {
+        if (m.mode) activeMode = m.mode;
         const loaded = await loadJustBash(m.cfg);
         modApi = loaded.mod;
+
+        gitApi = null;
+        gitRepoApi = null;
+        let gitLoadedVia = '';
+        let gitError = null;
+        if (m.cfg.enableGit !== false) {
+            try {
+                const gLoaded = await loadJustGit(m.cfg);
+                gitApi = gLoaded.mod;
+                gitRepoApi = gLoaded.repoMod;
+                gitLoadedVia = gLoaded.loadedVia;
+            } catch (gErr) {
+                gitError = gErr && gErr.message ? gErr.message : String(gErr);
+            }
+        }
+
         runtimeMeta = {
             version: m.cfg.version || '3.6.0',
             loadedVia: loaded.loadedVia,
@@ -1338,21 +2438,40 @@ function __bashWorkerMain() {
             allowNetwork: !!m.cfg.allowNetwork,
             mountWorkspace: m.cfg.mountWorkspace !== false,
             mountMode: 'initializing',
-            syncMode: m.cfg.syncMode || 'auto'
+            syncMode: m.cfg.syncMode || 'auto',
+            gitEnabled: m.cfg.enableGit !== false,
+            gitVersion: m.cfg.gitVersion || '1.10.0',
+            gitLoadedVia,
+            gitStorage: m.cfg.gitStorage || 'auto',
+            gitBacking: m.gitInit ? m.gitInit.backing : 'disabled',
+            gitBlockedReason: m.gitInit ? m.gitInit.blockedReason : null,
+            gitReadOnly: !!(m.gitInit && m.gitInit.readOnly),
+            gitError,
+            wsKey: m.cfg.wsKey || ''
         };
+
         post({ type: 'status', text: 'Mounting lazy workspace (/workspace) via MountableFs...' });
-        await createSandbox(m.cfg, m.manifest);
+        await createSandbox(m.cfg, m.manifest, m.gitInit);
         return { ...runtimeMeta, cwd: currentCwd };
     }
 
     async function handleExec(m) {
+        if (m.mode) activeMode = m.mode;
         runtimeMeta.syncMode = (m.cfg && m.cfg.syncMode) || runtimeMeta.syncMode;
+        if (m.gitInit && typeof m.gitInit.readOnly === 'boolean') {
+            runtimeMeta.gitReadOnly = m.gitInit.readOnly;
+        }
 
         if (m.reset) {
             post({ type: 'status', text: 'Resetting virtual sandbox and remounting /workspace...' });
-            await createSandbox(m.cfg, m.manifest);
-        } else if (wsMount && Array.isArray(m.manifest)) {
-            await wsMount.syncManifest(m.manifest);
+            await createSandbox(m.cfg, m.manifest, m.gitInit);
+        } else {
+            if (wsMount && Array.isArray(m.manifest)) {
+                await wsMount.syncManifest(m.manifest);
+            }
+            if (wsMount && m.gitManifest) {
+                await wsMount.syncGitManifest(m.gitManifest);
+            }
         }
 
         if (wsMount) wsMount.resetExecCounters();
@@ -1417,6 +2536,7 @@ function __bashWorkerMain() {
         }
 
         const wsStatus = wsMount ? wsMount.getStatus() : null;
+        const gitStatus = wsMount ? wsMount.getGitStatus() : null;
         return {
             stdout,
             stderr,
@@ -1426,8 +2546,435 @@ function __bashWorkerMain() {
             timedOut,
             seeded: m.files ? Object.keys(m.files).length : 0,
             wasReset: !!m.reset,
-            wsStatus
+            wsStatus,
+            gitStatus
         };
+    }
+
+    async function handleGitOp(m) {
+        if (m.mode) activeMode = m.mode;
+        if (typeof m.readOnly === 'boolean') runtimeMeta.gitReadOnly = m.readOnly;
+        if (wsMount && Array.isArray(m.manifest)) {
+            await wsMount.syncManifest(m.manifest);
+        }
+        if (wsMount && m.gitManifest) {
+            await wsMount.syncGitManifest(m.gitManifest);
+        }
+        if (wsMount) wsMount.resetExecCounters();
+
+        const action = String(m.action || 'status').toLowerCase();
+        if (!runtimeMeta.gitEnabled) {
+            throw new Error('Git is disabled in bash_run settings (enableGit: false).');
+        }
+        if (runtimeMeta.gitBacking === 'blocked') {
+            return {
+                ok: false,
+                action,
+                exitCode: 1,
+                stdout: '',
+                stderr: runtimeMeta.gitBlockedReason || 'Git repository binding is blocked.',
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+        if (!gitCmd) {
+            throw new Error(runtimeMeta.gitError || 'just-git failed to load.');
+        }
+
+        const getHeadInfo = async () => {
+            try {
+                const repo = await gitCmd.findRepo({ fs: rootFs, cwd: '/workspace' });
+                if (!repo) return { hasRepo: false, head: null, repo: null };
+                let head = null;
+                if (gitRepoApi && typeof gitRepoApi.readHead === 'function') {
+                    head = await gitRepoApi.readHead(repo);
+                }
+                return { hasRepo: true, head, repo };
+            } catch (_) {
+                return { hasRepo: false, head: null, repo: null };
+            }
+        };
+
+        if (action === 'init') {
+            const res = await runGitArgs(['init']);
+            const info = await getHeadInfo();
+            return {
+                ok: res.exitCode === 0,
+                action,
+                hasRepo: info.hasRepo,
+                head: info.head,
+                stdout: res.stdout,
+                stderr: res.stderr,
+                exitCode: res.exitCode,
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+
+        const infoBefore = await getHeadInfo();
+        if (!infoBefore.hasRepo) {
+            return {
+                ok: false,
+                action,
+                hasRepo: false,
+                head: null,
+                stdout: '',
+                stderr: `No git repository found in /workspace (backing: ${runtimeMeta.gitBacking}). Run init first.`,
+                exitCode: 128,
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+
+        if (action === 'status') {
+            const por = await runGitArgs(['status', '--porcelain=v1', '-b']);
+            const full = await runGitArgs(['status']);
+            return {
+                ok: por.exitCode === 0,
+                action,
+                hasRepo: true,
+                head: infoBefore.head,
+                porcelain: por.stdout,
+                stdout: full.stdout || por.stdout,
+                stderr: full.stderr || por.stderr,
+                exitCode: por.exitCode,
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+
+        if (action === 'commit') {
+            const message = String(m.message || '').trim();
+            if (!message) {
+                return {
+                    ok: false,
+                    action,
+                    hasRepo: true,
+                    head: infoBefore.head,
+                    stdout: '',
+                    stderr: 'Commit message is required.',
+                    exitCode: 1,
+                    gitMeta: { ...runtimeMeta },
+                    gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                    wsStatus: wsMount ? wsMount.getStatus() : null
+                };
+            }
+
+            const explicitPaths = Array.isArray(m.paths)
+                ? m.paths.map(p => String(p || '').replace(/\\/g, '/').replace(/^\/workspace\//, '').replace(/^\/+/, '')).filter(Boolean)
+                : [];
+            const stagedPaths = [];
+            const skippedHidden = [];
+
+            if (explicitPaths.length > 0) {
+                const addRes = await runGitArgs(['add', '--', ...explicitPaths]);
+                if (addRes.exitCode !== 0) {
+                    return {
+                        ok: false,
+                        action,
+                        hasRepo: true,
+                        head: infoBefore.head,
+                        stdout: addRes.stdout,
+                        stderr: addRes.stderr || 'Failed to stage specified paths.',
+                        exitCode: addRes.exitCode,
+                        gitMeta: { ...runtimeMeta },
+                        gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                        wsStatus: wsMount ? wsMount.getStatus() : null
+                    };
+                }
+                stagedPaths.push(...explicitPaths);
+            } else {
+                // Safe auto-stage: stage only visible, non-secret modified/untracked files or legitimate workspace deletions
+                const por = await runGitArgs(['status', '--porcelain=v1']);
+                const toAdd = [];
+                const alreadyStaged = [];
+                for (const rawLine of String(por.stdout || '').split(/\r?\n/)) {
+                    if (rawLine.length < 4) continue;
+                    const x = rawLine[0];
+                    const y = rawLine[1];
+                    let fp = rawLine.slice(3).trim();
+                    const arrowIdx = fp.indexOf(' -> ');
+                    if (arrowIdx !== -1) fp = fp.slice(arrowIdx + 4).trim();
+                    if ((fp.startsWith('"') && fp.endsWith('"'))) {
+                        fp = fp.slice(1, -1);
+                    }
+                    if (!fp) continue;
+                    if (x !== ' ' && x !== '?') alreadyStaged.push(fp);
+
+                    if (y === 'M' || y === 'A' || y === '?' || (x === '?' && y === '?')) {
+                        if (isSecretGitPath(fp) || isIonHiddenOrIgnoredPath(fp)) {
+                            skippedHidden.push(fp);
+                        } else {
+                            toAdd.push(fp);
+                        }
+                    } else if (y === 'D') {
+                        const everSeen = wsMount ? wsMount.wasEverKnown(fp) : false;
+                        if (everSeen && !isIonHiddenOrIgnoredPath(fp)) {
+                            toAdd.push(fp);
+                        } else {
+                            skippedHidden.push(fp);
+                        }
+                    }
+                }
+
+                if (toAdd.length > 0) {
+                    const addRes = await runGitArgs(['add', '--', ...toAdd]);
+                    if (addRes.exitCode !== 0) {
+                        return {
+                            ok: false,
+                            action,
+                            hasRepo: true,
+                            head: infoBefore.head,
+                            stdout: addRes.stdout,
+                            stderr: addRes.stderr || 'Failed to stage workspace changes.',
+                            exitCode: addRes.exitCode,
+                            gitMeta: { ...runtimeMeta },
+                            gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                            wsStatus: wsMount ? wsMount.getStatus() : null
+                        };
+                    }
+                    stagedPaths.push(...toAdd);
+                } else if (alreadyStaged.length === 0) {
+                    return {
+                        ok: false,
+                        action,
+                        hasRepo: true,
+                        head: infoBefore.head,
+                        skippedHidden,
+                        stdout: '',
+                        stderr: 'Nothing to commit (working tree clean or only hidden/protected files differ).',
+                        exitCode: 1,
+                        gitMeta: { ...runtimeMeta },
+                        gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                        wsStatus: wsMount ? wsMount.getStatus() : null
+                    };
+                } else {
+                    stagedPaths.push(...alreadyStaged);
+                }
+            }
+
+            const commitRes = await runGitArgs(['commit', '-m', message]);
+            const infoAfter = await getHeadInfo();
+            return {
+                ok: commitRes.exitCode === 0,
+                action,
+                hasRepo: true,
+                head: infoAfter.head,
+                stagedPaths,
+                skippedHidden,
+                stdout: commitRes.stdout,
+                stderr: commitRes.stderr,
+                exitCode: commitRes.exitCode,
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+
+        if (action === 'log') {
+            const limit = Math.min(Math.max(1, Number(m.limit) || 15), 100);
+            const targetRef = m.ref || m.target || 'HEAD';
+            const paths = Array.isArray(m.paths) ? m.paths.filter(Boolean).map(String) : [];
+            const commits = [];
+
+            if (gitRepoApi && typeof gitRepoApi.walkCommitHistory === 'function' && infoBefore.repo) {
+                try {
+                    const startHash = typeof gitRepoApi.revParse === 'function'
+                        ? await gitRepoApi.revParse(infoBefore.repo, String(targetRef))
+                        : (infoBefore.head ? infoBefore.head.hash : null);
+                    if (startHash) {
+                        const walkOpts = { limit };
+                        if (paths.length) walkOpts.paths = paths;
+                        for await (const c of gitRepoApi.walkCommitHistory(infoBefore.repo, startHash, walkOpts)) {
+                            const subject = String(c.message || '').split(/\r?\n/)[0] || '';
+                            commits.push({
+                                hash: c.hash,
+                                shortHash: c.hash.slice(0, 7),
+                                subject,
+                                message: c.message,
+                                authorName: c.author ? c.author.name : '',
+                                authorEmail: c.author ? c.author.email : '',
+                                timestamp: c.author ? c.author.timestamp : 0,
+                                parents: c.parents || []
+                            });
+                        }
+                    }
+                } catch (_) { /* fall back to CLI log */ }
+            }
+
+            const args = ['log', '-n', String(limit), '--oneline'];
+            if (m.ref || m.target) args.push(String(m.ref || m.target));
+            if (paths.length) args.push('--', ...paths);
+            const res = await runGitArgs(args);
+
+            return {
+                ok: res.exitCode === 0,
+                action,
+                hasRepo: true,
+                head: infoBefore.head,
+                commits,
+                stdout: res.stdout,
+                stderr: res.stderr,
+                exitCode: res.exitCode,
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+
+        if (action === 'diff') {
+            const args = ['diff'];
+            if (m.staged) args.push('--staged');
+            if (m.ref) args.push(String(m.ref));
+            if (m.target) args.push(String(m.target));
+            const paths = Array.isArray(m.paths) ? m.paths.filter(Boolean).map(String) : [];
+            if (paths.length) args.push('--', ...paths);
+            const res = await runGitArgs(args);
+            return {
+                ok: res.exitCode === 0,
+                action,
+                hasRepo: true,
+                head: infoBefore.head,
+                staged: !!m.staged,
+                stdout: res.stdout,
+                stderr: res.stderr,
+                exitCode: res.exitCode,
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+
+        if (action === 'show') {
+            const ref = String(m.ref || m.target || 'HEAD');
+            const res = await runGitArgs(['show', ref]);
+            return {
+                ok: res.exitCode === 0,
+                action,
+                hasRepo: true,
+                head: infoBefore.head,
+                ref,
+                stdout: res.stdout,
+                stderr: res.stderr,
+                exitCode: res.exitCode,
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+
+        if (action === 'branch') {
+            const name = String(m.target || m.ref || '').trim();
+            let res;
+            if (m.create && name) {
+                res = m.checkout
+                    ? await runGitArgs(['checkout', '-b', name])
+                    : await runGitArgs(['branch', name]);
+            } else if (m.checkout && name) {
+                res = await runGitArgs(['checkout', name]);
+            } else {
+                res = await runGitArgs(['branch', '-v']);
+            }
+            const infoAfter = await getHeadInfo();
+            let branches = [];
+            if (gitRepoApi && typeof gitRepoApi.listBranches === 'function' && infoAfter.repo) {
+                try {
+                    const refs = await gitRepoApi.listBranches(infoAfter.repo);
+                    branches = refs.map(r => ({
+                        name: r.name.replace(/^refs\/heads\//, ''),
+                        ref: r.name,
+                        hash: r.hash,
+                        current: !!(infoAfter.head && infoAfter.head.ref === r.name)
+                    }));
+                } catch (_) { /* ignore */ }
+            }
+            return {
+                ok: res.exitCode === 0,
+                action,
+                hasRepo: true,
+                head: infoAfter.head,
+                branches,
+                stdout: res.stdout,
+                stderr: res.stderr,
+                exitCode: res.exitCode,
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+
+        if (action === 'restore') {
+            const paths = Array.isArray(m.paths) ? m.paths.filter(Boolean).map(String) : [];
+            if (!paths.length && !m.staged) {
+                return {
+                    ok: false,
+                    action,
+                    hasRepo: true,
+                    head: infoBefore.head,
+                    stdout: '',
+                    stderr: 'Explicit paths are required for working-tree restore (pass staged: true to unstage).',
+                    exitCode: 1,
+                    gitMeta: { ...runtimeMeta },
+                    gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                    wsStatus: wsMount ? wsMount.getStatus() : null
+                };
+            }
+            const args = ['restore'];
+            if (m.staged) args.push('--staged');
+            if (m.ref || m.target) args.push(`--source=${String(m.ref || m.target)}`);
+            args.push('--', ...(paths.length ? paths : ['.']));
+            const res = await runGitArgs(args);
+            return {
+                ok: res.exitCode === 0,
+                action,
+                hasRepo: true,
+                head: infoBefore.head,
+                stdout: res.stdout,
+                stderr: res.stderr,
+                exitCode: res.exitCode,
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+
+        if (action === 'revert') {
+            const ref = String(m.ref || m.target || '').trim();
+            if (!ref) {
+                return {
+                    ok: false,
+                    action,
+                    hasRepo: true,
+                    head: infoBefore.head,
+                    stdout: '',
+                    stderr: 'Target commit ref is required for revert.',
+                    exitCode: 1,
+                    gitMeta: { ...runtimeMeta },
+                    gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                    wsStatus: wsMount ? wsMount.getStatus() : null
+                };
+            }
+            const res = await runGitArgs(['revert', ref]);
+            const infoAfter = await getHeadInfo();
+            return {
+                ok: res.exitCode === 0,
+                action,
+                hasRepo: true,
+                head: infoAfter.head,
+                stdout: res.stdout,
+                stderr: res.stderr,
+                exitCode: res.exitCode,
+                gitMeta: { ...runtimeMeta },
+                gitStatus: wsMount ? wsMount.getGitStatus() : null,
+                wsStatus: wsMount ? wsMount.getStatus() : null
+            };
+        }
+
+        throw new Error(`Unknown gitOp action: ${action}`);
     }
 
     async function handleFsOp(m) {
@@ -1439,19 +2986,26 @@ function __bashWorkerMain() {
                 ok: true,
                 cwd: currentCwd,
                 runtime: { ...runtimeMeta },
-                workspace: wsMount ? wsMount.getStatus() : null
+                workspace: wsMount ? wsMount.getStatus() : null,
+                git: wsMount ? wsMount.getGitStatus() : null
             };
         }
 
         if (op === 'refresh') {
             if (!wsMount) return { ok: true, added: 0, removed: 0, invalidated: 0, workspace: null };
             const diff = await wsMount.syncManifest(m.manifest || []);
-            return { ok: true, ...diff, cwd: currentCwd, workspace: wsMount.getStatus() };
+            if (m.gitManifest) await wsMount.syncGitManifest(m.gitManifest);
+            return { ok: true, ...diff, cwd: currentCwd, workspace: wsMount.getStatus(), git: wsMount.getGitStatus() };
         }
 
         if (op === 'reset') {
-            await createSandbox(m.cfg, m.manifest);
-            return { ok: true, cwd: currentCwd, workspace: wsMount ? wsMount.getStatus() : null };
+            await createSandbox(m.cfg, m.manifest, m.gitInit);
+            return {
+                ok: true,
+                cwd: currentCwd,
+                workspace: wsMount ? wsMount.getStatus() : null,
+                git: wsMount ? wsMount.getGitStatus() : null
+            };
         }
 
         if (op === 'exportDirty') {
@@ -1468,7 +3022,34 @@ function __bashWorkerMain() {
         if (op === 'discard') {
             if (!wsMount) return { ok: true, reverted: [], removedNew: [] };
             const res = await wsMount.discardDirty(m.paths);
-            return { ok: true, ...res, workspace: wsMount.getStatus() };
+            return { ok: true, ...res, workspace: wsMount ? wsMount.getStatus() : null };
+        }
+
+        if (op === 'exportGitDirty') {
+            if (!wsMount) return { ok: true, writes: [], deletes: [] };
+            const exported = await wsMount.exportGitDirty();
+            return { ok: true, ...exported };
+        }
+
+        if (op === 'exportGitSnapshot') {
+            if (!wsMount) return { ok: true, files: [] };
+            const snap = await wsMount.exportGitSnapshot();
+            return { ok: true, ...snap };
+        }
+
+        if (op === 'markGitSynced') {
+            if (wsMount) {
+                wsMount.markGitSynced(m.writtenPaths, m.deletedPaths, {
+                    clearAllDirty: !!m.clearAllDirty,
+                    invalidateConfig: !!m.invalidateConfig
+                });
+            }
+            return { ok: true, git: wsMount ? wsMount.getGitStatus() : null };
+        }
+
+        if (op === 'discardGitDirty') {
+            const reverted = wsMount ? await wsMount.discardGitDirty() : [];
+            return { ok: true, reverted, git: wsMount ? wsMount.getGitStatus() : null };
         }
 
         if (op === 'list') {
@@ -1524,7 +3105,6 @@ function __bashWorkerMain() {
         const m = e.data;
         if (!m) return;
 
-        // Resolve host_rpc responses synchronously so suspended bash/FS calls resume immediately.
         if (m.type === 'host_rpc_res') {
             const p = pendingRpcs.get(m.rpcId);
             if (p) {
@@ -1540,11 +3120,16 @@ function __bashWorkerMain() {
                 post({ id: m.id, type: 'ready', info: await handleInit(m) });
             } else if (m.type === 'exec') {
                 post({ id: m.id, type: 'result', data: await handleExec(m) });
+            } else if (m.type === 'gitOp') {
+                post({ id: m.id, type: 'result', data: await handleGitOp(m) });
             } else if (m.type === 'fsOp') {
                 const data = await handleFsOp(m);
-                const transfer = (m.op === 'exportDirty' && Array.isArray(data.writes))
-                    ? data.writes.filter(w => w.bytes instanceof Uint8Array).map(w => w.bytes.buffer)
-                    : [];
+                let transfer = [];
+                if ((m.op === 'exportDirty' || m.op === 'exportGitDirty') && Array.isArray(data.writes)) {
+                    transfer = data.writes.filter(w => w.bytes instanceof Uint8Array).map(w => w.bytes.buffer);
+                } else if (m.op === 'exportGitSnapshot' && Array.isArray(data.files)) {
+                    transfer = data.files.filter(f => f.bytes instanceof Uint8Array).map(f => f.bytes.buffer);
+                }
                 post({ id: m.id, type: 'result', data }, transfer);
             }
         } catch (err) {
@@ -1558,7 +3143,7 @@ function __bashWorkerMain() {
     };
 }
 
-// --- Host-side workspace helpers (Tool Worker) -------------------------------
+// --- Host-side workspace & git helpers (Tool Worker) -------------------------
 async function listWorkspaceManifest(api) {
     if (typeof api?.listFiles !== 'function') return [];
     const all = await api.listFiles();
@@ -1568,6 +3153,208 @@ async function listWorkspaceManifest(api) {
         const dirs = p.split('/').slice(0, -1);
         return !dirs.some(seg => BASH_IGNORED_DIRS.has(seg));
     });
+}
+
+async function resolveGitInitState(cfg, api) {
+    if (cfg.enableGit === false) {
+        return { backing: 'disabled', blockedReason: null, readOnly: false, manifest: null, snapshot: null };
+    }
+    const mode = cfg.gitStorage || 'auto';
+    if (mode === 'memory') {
+        return { backing: 'memory', blockedReason: null, readOnly: false, manifest: null, snapshot: null };
+    }
+    if (typeof api?.gitStore !== 'function') {
+        return {
+            backing: 'memory',
+            blockedReason: null,
+            readOnly: false,
+            manifest: null,
+            snapshot: null
+        };
+    }
+
+    const probe = await api.gitStore('probe');
+    if (!probe || probe.error) {
+        return { backing: 'memory', blockedReason: null, readOnly: false, manifest: null, snapshot: null };
+    }
+
+    if (mode === 'virtual') {
+        const loaded = await api.gitStore('virtualLoad');
+        return {
+            backing: 'virtual',
+            blockedReason: null,
+            readOnly: !!probe.readOnly,
+            manifest: null,
+            snapshot: loaded && loaded.snapshot ? loaded.snapshot : null
+        };
+    }
+
+    if (probe.exists && !probe.isDir) {
+        return {
+            backing: 'blocked',
+            blockedReason: 'Workspace .git is a pointer file (worktree/submodule), which is not supported in auto/workspace mode to avoid split-brain state. Switch gitStorage to "virtual" in bash_run settings if you want an isolated IndexedDB repository.',
+            readOnly: !!probe.readOnly,
+            manifest: null,
+            snapshot: null
+        };
+    }
+
+    if (mode === 'workspace') {
+        const manifest = probe.exists && probe.isDir ? await api.gitStore('manifest') : null;
+        return {
+            backing: 'workspace',
+            blockedReason: null,
+            readOnly: !!probe.readOnly,
+            manifest: (manifest && !manifest.error) ? manifest : null,
+            snapshot: null
+        };
+    }
+
+    // auto mode: bind real .git/ directory if present; otherwise persist in IndexedDB (virtual)
+    if (probe.exists && probe.isDir) {
+        const manifest = await api.gitStore('manifest');
+        return {
+            backing: 'workspace',
+            blockedReason: null,
+            readOnly: !!probe.readOnly,
+            manifest: (manifest && !manifest.error) ? manifest : null,
+            snapshot: null
+        };
+    }
+
+    const loaded = await api.gitStore('virtualLoad');
+    return {
+        backing: 'virtual',
+        blockedReason: null,
+        readOnly: !!probe.readOnly,
+        manifest: null,
+        snapshot: loaded && loaded.snapshot ? loaded.snapshot : null
+    };
+}
+
+async function fetchWorkspaceGitManifestIfNeeded(st, api) {
+    if (!st || !st.info || st.info.gitBacking !== 'workspace') return null;
+    if (typeof api?.gitStore !== 'function') return null;
+    try {
+        const m = await api.gitStore('manifest');
+        return (m && !m.error) ? m : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function syncGitToHost(st, api, gitStatus) {
+    if (!st || !st.info) return { flushed: false, written: 0, deleted: 0, errors: [] };
+    const backing = (gitStatus && gitStatus.backing) || st.info.gitBacking;
+    if (backing !== 'workspace' && backing !== 'virtual') {
+        return { flushed: false, written: 0, deleted: 0, errors: [] };
+    }
+    if (!gitStatus || !gitStatus.dirtyTotal) {
+        return { flushed: false, written: 0, deleted: 0, errors: [] };
+    }
+    if (typeof api?.gitStore !== 'function') {
+        return { flushed: false, written: 0, deleted: 0, errors: ['Host api.gitStore is unavailable.'] };
+    }
+
+    const errors = [];
+    if (backing === 'workspace') {
+        const expRes = await bashCall(
+            st,
+            { type: 'fsOp', cfg: st.cfg, op: 'exportGitDirty' },
+            [],
+            null,
+            30000,
+            'Exporting dirty .git files timed out.',
+            api
+        );
+        const { writes = [], deletes = [] } = expRes.data || {};
+        let writtenCount = 0;
+        let deletedCount = 0;
+        let configCreatedFromTemplate = false;
+
+        if (writes.length > 0) {
+            const wRes = await api.gitStore('writeBatch', { entries: writes });
+            if (!wRes || wRes.error) {
+                errors.push((wRes && wRes.error) || 'Failed to flush .git writes to workspace.');
+                // Revert failed dirty .git entries so in-worker state stays aligned with disk
+                try {
+                    await bashCall(st, { type: 'fsOp', cfg: st.cfg, op: 'discardGitDirty' }, [], null, 15000, 'Reverting .git state timed out.', api);
+                } catch (_) { /* ignore */ }
+                return { flushed: false, written: 0, deleted: 0, errors };
+            }
+            writtenCount = typeof wRes.written === 'number' ? wRes.written : writes.length;
+            configCreatedFromTemplate = !!wRes.configCreatedFromTemplate;
+        }
+
+        // Only delete removed .git entries after all object/ref writes succeeded
+        if (deletes.length > 0) {
+            const dRes = await api.gitStore('deleteBatch', { paths: deletes });
+            if (!dRes || dRes.error) {
+                errors.push((dRes && dRes.error) || 'Failed to delete removed .git entries.');
+            } else {
+                deletedCount = typeof dRes.deleted === 'number' ? dRes.deleted : deletes.length;
+            }
+        }
+
+        const markRes = await bashCall(
+            st,
+            {
+                type: 'fsOp',
+                cfg: st.cfg,
+                op: 'markGitSynced',
+                writtenPaths: writes.map(w => w.path),
+                deletedPaths: errors.length ? [] : deletes,
+                invalidateConfig: configCreatedFromTemplate
+            },
+            [],
+            null,
+            15000,
+            'Marking .git synced timed out.',
+            api
+        );
+        return {
+            flushed: true,
+            backing: 'workspace',
+            written: writtenCount,
+            deleted: deletedCount,
+            errors,
+            gitStatus: markRes.data ? markRes.data.git : null
+        };
+    }
+
+    // virtual mode -> save full snapshot to IndexedDB
+    const snapRes = await bashCall(
+        st,
+        { type: 'fsOp', cfg: st.cfg, op: 'exportGitSnapshot' },
+        [],
+        null,
+        30000,
+        'Exporting virtual .git snapshot timed out.',
+        api
+    );
+    const files = (snapRes.data && Array.isArray(snapRes.data.files)) ? snapRes.data.files : [];
+    const saveRes = await api.gitStore('virtualSave', { files });
+    if (!saveRes || saveRes.error) {
+        errors.push((saveRes && saveRes.error) || 'Failed to persist virtual .git to IndexedDB.');
+        return { flushed: false, backing: 'virtual', written: 0, deleted: 0, errors };
+    }
+    const markRes = await bashCall(
+        st,
+        { type: 'fsOp', cfg: st.cfg, op: 'markGitSynced', clearAllDirty: true },
+        [],
+        null,
+        15000,
+        'Marking virtual .git synced timed out.',
+        api
+    );
+    return {
+        flushed: true,
+        backing: 'virtual',
+        written: files.length,
+        deleted: 0,
+        errors,
+        gitStatus: markRes.data ? markRes.data.git : null
+    };
 }
 
 async function handleHostRpc(st, req) {
@@ -1590,6 +3377,22 @@ async function handleHostRpc(st, req) {
     try {
         const method = req.method;
         const params = req.params || {};
+
+        if (method === 'gitReadBytes') {
+            if (typeof api.gitStore !== 'function') {
+                return reply(false, 'Host api.gitStore is unavailable.');
+            }
+            const res = await api.gitStore('readBytes', { path: String(params.path || '') });
+            if (!res || res.error || res.ok === false) {
+                return reply(false, (res && res.error) || `Failed to read .git/${params.path}`);
+            }
+            const copy = new Uint8Array(res.bytes || []);
+            return reply(
+                true,
+                { data: copy, size: typeof res.size === 'number' ? res.size : copy.byteLength, mtime: res.mtime ?? null },
+                [copy.buffer]
+            );
+        }
 
         if (method === 'statFile') {
             const fp = String(params.path || '');
@@ -1648,7 +3451,6 @@ async function handleHostRpc(st, req) {
 
             const text = await api.readFile(fp);
             if (typeof text !== 'string' || text.startsWith('ERROR:')) {
-                // Retry as binary if readFile refused a binary file
                 if (typeof api.readFileBytes === 'function') {
                     const bytes = await api.readFileBytes(fp);
                     if (bytes instanceof Uint8Array) {
@@ -1814,16 +3616,47 @@ async function syncDirtyWorkspaceToHost(st, api, { filterPaths = null, syncDelet
     };
 }
 
-// --- Worker lifecycle & shared bridge (reused by bash_fs) --------------------
+// --- Worker lifecycle & shared bridge (reused by bash_fs & bash_git) ---------
+function defaultBashCfg(api) {
+    return {
+        version: '3.6.0',
+        cdnProvider: 'auto',
+        customModuleUrl: '',
+        mountWorkspace: true,
+        syncMode: 'auto',
+        syncDeletions: true,
+        enableGit: true,
+        gitVersion: '1.10.0',
+        gitStorage: 'auto',
+        gitAuthorName: 'Ion Agent',
+        gitAuthorEmail: 'agent@ion.local',
+        gitDisabledCommands: 'push,pull,fetch,clone,remote',
+        gitRequireConventionalCommits: false,
+        limitProfile: 'normal',
+        timeoutSec: 30,
+        allowNetwork: false,
+        allowedUrlPrefixes: '',
+        wsKey: (api && typeof api.wsKey === 'string') ? api.wsKey : ''
+    };
+}
+
 function bashRuntimeSig(cfg) {
     const raw = JSON.stringify({
+        ws: cfg.wsKey || '',
         v: cfg.version,
         p: cfg.cdnProvider,
         u: cfg.customModuleUrl,
         mw: cfg.mountWorkspace,
         lp: cfg.limitProfile,
         n: cfg.allowNetwork,
-        ap: cfg.allowedUrlPrefixes
+        ap: cfg.allowedUrlPrefixes,
+        eg: cfg.enableGit !== false,
+        gv: cfg.gitVersion || '1.10.0',
+        gs: cfg.gitStorage || 'auto',
+        gan: cfg.gitAuthorName || 'Ion Agent',
+        gae: cfg.gitAuthorEmail || 'agent@ion.local',
+        gdc: cfg.gitDisabledCommands ?? 'push,pull,fetch,clone,remote',
+        gcc: !!cfg.gitRequireConventionalCommits
     }) + __bashWorkerMain.toString();
     let h = 2166136261;
     for (let i = 0; i < raw.length; i++) {
@@ -1914,13 +3747,14 @@ function bashExclusive(fn) {
 async function ensureBashReady(cfg, manifest, onEvent, activeApi) {
     const st = bashGet(cfg);
     if (!st.ready) {
+        const gitInit = await resolveGitInitState(cfg, activeApi);
         st.ready = bashCall(
             st,
-            { type: 'init', cfg, manifest },
+            { type: 'init', cfg, manifest, gitInit, mode: activeApi && activeApi.mode ? activeApi.mode : 'code' },
             [],
             onEvent,
             BASH_INIT_TIMEOUT_MS,
-            'Timed out while loading just-bash from CDN. Check your network connection or try another CDN provider in Settings.',
+            'Timed out while loading just-bash/just-git from CDN. Check your network connection or try another CDN provider in Settings.',
             activeApi
         ).then((r) => {
             st.info = r.info || null;
@@ -1937,7 +3771,7 @@ async function ensureBashReady(cfg, manifest, onEvent, activeApi) {
     return st;
 }
 
-// Shared bridge on Tool Worker global so bash_fs shares the exact same MountableFs + lazy workspace.
+// Shared bridge on Tool Worker global so bash_fs and bash_git share the exact same MountableFs + lazy workspace + git runtime.
 self.__ionBashMeta = self.__ionBashMeta || { lastCfg: null, lastError: null };
 self.__ionBashBridge = {
     isReady: () => !!(self.__ionBash && self.__ionBash.alive && self.__ionBash.info),
@@ -1947,9 +3781,12 @@ self.__ionBashBridge = {
     listWorkspaceManifest,
     fsOp: (payload, api, transfer, onEvent) => bashExclusive(async () => {
         let st = self.__ionBash;
-        if ((!st || !st.alive || !st.ready) && self.__ionBashMeta.lastCfg) {
-            const manifest = self.__ionBashMeta.lastCfg.mountWorkspace !== false ? await listWorkspaceManifest(api) : [];
-            st = await ensureBashReady(self.__ionBashMeta.lastCfg, manifest, onEvent, api);
+        const wsKey = (api && typeof api.wsKey === 'string') ? api.wsKey : '';
+        const wsChanged = !!(st && st.cfg && wsKey && st.cfg.wsKey && st.cfg.wsKey !== wsKey);
+        if ((!st || !st.alive || !st.ready || wsChanged) && self.__ionBashMeta.lastCfg) {
+            const bootCfg = { ...self.__ionBashMeta.lastCfg, wsKey };
+            const manifest = bootCfg.mountWorkspace !== false ? await listWorkspaceManifest(api) : [];
+            st = await ensureBashReady(bootCfg, manifest, onEvent, api);
             self.__ionBashMeta.lastError = null;
         }
         if (!st || !st.alive || !st.ready) {
@@ -1959,6 +3796,11 @@ self.__ionBashBridge = {
         const extra = {};
         if ((payload.op === 'refresh' || payload.op === 'reset') && st.cfg && st.cfg.mountWorkspace !== false) {
             extra.manifest = await listWorkspaceManifest(api);
+        }
+        if (payload.op === 'reset') {
+            extra.gitInit = await resolveGitInitState(st.cfg, api);
+        } else if (payload.op === 'refresh') {
+            extra.gitManifest = await fetchWorkspaceGitManifestIfNeeded(st, api);
         }
         const res = await bashCall(
             st,
@@ -1970,6 +3812,64 @@ self.__ionBashBridge = {
             api
         );
         return res.data;
+    }),
+    gitOp: (payload, api, onEvent) => bashExclusive(async () => {
+        const wsKey = (api && typeof api.wsKey === 'string') ? api.wsKey : '';
+        const baseCfg = self.__ionBashMeta.lastCfg
+            ? { ...self.__ionBashMeta.lastCfg, wsKey }
+            : defaultBashCfg(api);
+        const manifest = baseCfg.mountWorkspace !== false ? await listWorkspaceManifest(api) : [];
+        const st = await ensureBashReady(baseCfg, manifest, onEvent, api);
+        self.__ionBashMeta.lastError = null;
+
+        const gitManifest = await fetchWorkspaceGitManifestIfNeeded(st, api);
+        let readOnly = !!(st.info && st.info.gitReadOnly);
+        if (typeof api?.gitStore === 'function') {
+            try {
+                const p = await api.gitStore('probe');
+                if (p && !p.error) readOnly = !!p.readOnly;
+            } catch (_) { /* ignore */ }
+        }
+
+        const res = await bashCall(
+            st,
+            {
+                type: 'gitOp',
+                cfg: st.cfg,
+                mode: (api && api.mode) ? api.mode : 'code',
+                readOnly,
+                manifest,
+                gitManifest,
+                ...payload
+            },
+            [],
+            onEvent,
+            Math.max(30000, ((st.cfg && st.cfg.timeoutSec) || 30) * 1000),
+            'Git operation timed out.',
+            api
+        );
+        const data = res.data || {};
+
+        // Flush dirty .git state back to workspace or IndexedDB
+        let gitSyncReport = null;
+        if (data.gitStatus && data.gitStatus.dirtyTotal > 0) {
+            gitSyncReport = await syncGitToHost(st, api, data.gitStatus);
+            if (gitSyncReport.gitStatus) data.gitStatus = gitSyncReport.gitStatus;
+        }
+
+        // Flush any working-tree changes produced by checkout/restore/revert back to Ion workspace
+        let wsSyncReport = null;
+        const syncMode = (st.cfg && st.cfg.syncMode) || 'auto';
+        if (st.cfg && st.cfg.mountWorkspace !== false && syncMode === 'auto' && data.wsStatus && data.wsStatus.pendingSyncTotal > 0) {
+            wsSyncReport = await syncDirtyWorkspaceToHost(st, api, {
+                syncDeletions: st.cfg.syncDeletions !== false,
+                pendingOnly: true,
+                revertOnError: true
+            });
+            if (wsSyncReport.wsStatus) data.wsStatus = wsSyncReport.wsStatus;
+        }
+
+        return { ...data, gitSyncReport, wsSyncReport };
     }),
     syncToHost: (api, opts) => bashExclusive(async () => {
         const st = self.__ionBash;
@@ -2149,6 +4049,14 @@ async function handler(args, api) {
     const mountWorkspace = (await api?.getSetting?.('mountWorkspace')) !== false;
     const syncMode = String((await api?.getSetting?.('syncMode')) || 'auto').trim();
     const syncDeletions = (await api?.getSetting?.('syncDeletions')) !== false;
+    const enableGit = (await api?.getSetting?.('enableGit')) !== false;
+    const gitVersion = String((await api?.getSetting?.('gitVersion')) || '1.10.0').trim();
+    const gitStorage = String((await api?.getSetting?.('gitStorage')) || 'auto').trim();
+    const gitAuthorName = String((await api?.getSetting?.('gitAuthorName')) || 'Ion Agent').trim();
+    const gitAuthorEmail = String((await api?.getSetting?.('gitAuthorEmail')) || 'agent@ion.local').trim();
+    const rawDisabled = await api?.getSetting?.('gitDisabledCommands');
+    const gitDisabledCommands = rawDisabled == null ? 'push,pull,fetch,clone,remote' : String(rawDisabled).trim();
+    const gitRequireConventionalCommits = !!(await api?.getSetting?.('gitRequireConventionalCommits'));
     const limitProfile = String((await api?.getSetting?.('limitProfile')) || 'normal').trim();
     const timeoutSec = Math.min(300, Math.max(1, Number(await api?.getSetting?.('timeoutSec')) || 30));
     const persistCwd = (await api?.getSetting?.('persistCwd')) !== false;
@@ -2158,17 +4066,28 @@ async function handler(args, api) {
     if (!customModuleUrl && version !== 'latest' && !/^\d+\.\d+\.\d+([-.][A-Za-z0-9.]+)?$/.test(version)) {
         return { output: `ERROR: Invalid just-bash version '${version}'.` };
     }
+    if (enableGit && gitVersion !== 'latest' && !/^\d+\.\d+\.\d+([-.][A-Za-z0-9.]+)?$/.test(gitVersion)) {
+        return { output: `ERROR: Invalid just-git version '${gitVersion}'.` };
+    }
     if (customModuleUrl && !/^https?:\/\//i.test(customModuleUrl)) {
         return { output: "ERROR: 'Custom browser bundle URL' must start with http:// or https://." };
     }
 
     const cfg = {
+        wsKey: (api && typeof api.wsKey === 'string') ? api.wsKey : '',
         version,
         cdnProvider,
         customModuleUrl,
         mountWorkspace,
         syncMode,
         syncDeletions,
+        enableGit,
+        gitVersion,
+        gitStorage,
+        gitAuthorName,
+        gitAuthorEmail,
+        gitDisabledCommands,
+        gitRequireConventionalCommits,
         limitProfile,
         timeoutSec,
         allowNetwork,
@@ -2197,6 +4116,7 @@ async function handler(args, api) {
 
     let result;
     let syncReport = null;
+    let gitSyncReport = null;
     try {
         const manifest = mountWorkspace ? await listWorkspaceManifest(api) : [];
 
@@ -2210,6 +4130,15 @@ async function handler(args, api) {
             const st = await ensureBashReady(cfg, manifest, onEvent, api);
             self.__ionBashMeta.lastError = null;
 
+            let gitInit = null;
+            let gitManifest = null;
+            if (reset) {
+                gitInit = await resolveGitInitState(cfg, api);
+            } else if (enableGit && /\b(git|ion-info)\b/.test(command)) {
+                // Lightweight host manifest sync so external terminal git commits are visible before running git
+                gitManifest = await fetchWorkspaceGitManifestIfNeeded(st, api);
+            }
+
             const hardTimeoutMs = (timeoutSec + 5) * 1000;
             let execData;
             try {
@@ -2218,7 +4147,10 @@ async function handler(args, api) {
                     {
                         type: 'exec',
                         cfg,
+                        mode: (api && api.mode) ? api.mode : 'code',
                         manifest,
+                        gitInit,
+                        gitManifest,
                         command,
                         cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
                         env: (args.env && typeof args.env === 'object') ? args.env : undefined,
@@ -2238,6 +4170,14 @@ async function handler(args, api) {
             } catch (err) {
                 if (err && err.timedOut) bashKill();
                 throw err;
+            }
+
+            // Flush .git changes through dedicated host gitStore bridge (never through workspace writeFile)
+            if (execData.gitStatus && execData.gitStatus.dirtyTotal > 0) {
+                setStatus('Syncing .git state...');
+                live.push();
+                gitSyncReport = await syncGitToHost(st, api, execData.gitStatus);
+                if (gitSyncReport.gitStatus) execData.gitStatus = gitSyncReport.gitStatus;
             }
 
             const shouldSync = mountWorkspace && (forceSync || syncMode === 'auto');
@@ -2288,12 +4228,13 @@ async function handler(args, api) {
     const exitCode = typeof result.exitCode === 'number' ? result.exitCode : 0;
     const cwd = result.cwd || '/workspace';
     const ws = result.wsStatus || null;
+    const gs = result.gitStatus || null;
 
     const badge = result.timedOut
         ? ['TIMED OUT', '#e5c07b', 'rgba(229,192,123,0.18)']
-        : exitCode === 0
+        : (exitCode === 0 && (!gitSyncReport || !gitSyncReport.errors.length))
             ? ['EXIT 0', '#98c379', 'rgba(152,195,121,0.18)']
-            : [`EXIT ${exitCode}`, '#e06c75', 'rgba(224,108,117,0.18)'];
+            : [`EXIT ${exitCode || 1}`, '#e06c75', 'rgba(224,108,117,0.18)'];
 
     const footer = [];
     if (result.wasReset) footer.push('sandbox reset');
@@ -2341,6 +4282,25 @@ async function handler(args, api) {
         }
     }
 
+    if (gs && gs.execGitLazyReads > 0) {
+        footer.push(`git-lazy-read: ${gs.execGitLazyReads}`);
+    }
+    if (gitSyncReport) {
+        if (gitSyncReport.flushed) {
+            const target = gitSyncReport.backing === 'virtual' ? 'IndexedDB' : '.git/';
+            footer.push(`git-synced (${target}): ${gitSyncReport.written}w/${gitSyncReport.deleted}d`);
+            cardNotes.push(`flushed git state to ${target}`);
+        }
+        if (gitSyncReport.errors.length) {
+            footer.push(`git-sync errors: ${gitSyncReport.errors.join('; ')}`);
+            cardNotes.push(`git sync error: ${gitSyncReport.errors[0]}`);
+        }
+    }
+
+    const extraStderr = (gitSyncReport && gitSyncReport.errors.length)
+        ? (stderr ? `${stderr.trimEnd()}\n[git-sync] ${gitSyncReport.errors.join('; ')}` : `[git-sync] ${gitSyncReport.errors.join('; ')}`)
+        : stderr;
+
     try {
         await api.showUI(buildBashCard({
             label: `$ ${shortLabel}`,
@@ -2348,7 +4308,7 @@ async function handler(args, api) {
             secs,
             cwd,
             stdout,
-            stderr,
+            stderr: extraStderr,
             command,
             note: cardNotes.join(' · ')
         }));
@@ -2356,7 +4316,7 @@ async function handler(args, api) {
 
     const parts = [];
     if (stdout.trimEnd()) parts.push(clip(stdout.trimEnd()));
-    if (stderr.trimEnd()) parts.push(`[stderr]\n${clip(stderr.trimEnd())}`);
+    if (extraStderr.trimEnd()) parts.push(`[stderr]\n${clip(extraStderr.trimEnd())}`);
     if (!parts.length) parts.push('(no output)');
 
     const output = `${parts.join('\n\n')}\n\n[${footer.join(' | ')}]`;
