@@ -1332,6 +1332,53 @@ function __bashWorkerMain() {
             return reverted;
         }
 
+        async function exportGitStateForReset() {
+            const files = [];
+            if (gitActive) {
+                const allPaths = await filterFilesOnlyFs(gitMem, listFilesUnderFs(gitMem, '/'));
+                for (const p of allPaths) {
+                    const rel = p.startsWith('/') ? p.slice(1) : p;
+                    if (!rel || isGitHooksRel(rel)) continue;
+                    if (gitLazySet.has(rel)) {
+                        files.push({ rel, lazy: true, bytes: null });
+                    } else {
+                        const bytes = await readBytesFromFs(gitMem, p);
+                        files.push({ rel, lazy: false, bytes });
+                    }
+                }
+            }
+            return {
+                gitActive,
+                files,
+                gitKnown: [...gitKnown.entries()],
+                gitLazySet: [...gitLazySet],
+                gitMaterialized: [...gitMaterialized.entries()],
+                gitStatCache: [...gitStatCache.entries()],
+                gitDirtySet: [...gitDirtySet],
+                gitDeletedSet: [...gitDeletedSet]
+            };
+        }
+
+        async function restoreGitStateFromReset(saved) {
+            if (!saved) return;
+            gitActive = !!saved.gitActive;
+            for (const [k, v] of (saved.gitKnown || [])) gitKnown.set(k, v);
+            for (const [k, v] of (saved.gitMaterialized || [])) gitMaterialized.set(k, v);
+            for (const [k, v] of (saved.gitStatCache || [])) gitStatCache.set(k, v);
+            for (const k of (saved.gitDirtySet || [])) gitDirtySet.add(k);
+            for (const k of (saved.gitDeletedSet || [])) gitDeletedSet.add(k);
+            for (const f of (saved.files || [])) {
+                const memPath = '/' + f.rel;
+                await ensureDir(gitMem, parentDir(memPath));
+                if (f.lazy) {
+                    await gitMem.writeFile(memPath, new Uint8Array(0));
+                    gitLazySet.add(f.rel);
+                } else {
+                    await gitMem.writeFile(memPath, f.bytes || new Uint8Array(0));
+                }
+            }
+        }
+
         function getGitStatus() {
             return {
                 active: gitActive,
@@ -2063,6 +2110,8 @@ function __bashWorkerMain() {
             exportDirty,
             exportGitDirty,
             exportGitSnapshot,
+            exportGitStateForReset,
+            restoreGitStateFromReset,
             markSynced,
             markGitSynced,
             discardDirty,
@@ -2212,9 +2261,13 @@ function __bashWorkerMain() {
         };
     }
 
-    async function createSandbox(cfg, initialManifest, gitInitData) {
+    async function createSandbox(cfg, initialManifest, gitInitData, opts = {}) {
         const { Bash, InMemoryFs, MountableFs, defineCommand } = modApi;
         currentCwd = '/workspace';
+
+        const savedGitState = (opts && opts.preserveGit && wsMount && typeof wsMount.exportGitStateForReset === 'function')
+            ? await wsMount.exportGitStateForReset()
+            : null;
 
         const wantMount = cfg.mountWorkspace !== false;
         let baseFs = null;
@@ -2242,9 +2295,11 @@ function __bashWorkerMain() {
             await wsMount.syncManifest(initialManifest);
         }
 
-        // Hydrate .git partition based on host-resolved backing
+        // Hydrate or preserve .git partition
         gitCmd = null;
-        if (gitInitData && typeof gitInitData === 'object') {
+        if (savedGitState) {
+            await wsMount.restoreGitStateFromReset(savedGitState);
+        } else if (gitInitData && typeof gitInitData === 'object') {
             runtimeMeta.gitBacking = gitInitData.backing || 'disabled';
             runtimeMeta.gitBlockedReason = gitInitData.blockedReason || null;
             runtimeMeta.gitReadOnly = !!gitInitData.readOnly;
@@ -2643,7 +2698,7 @@ function __bashWorkerMain() {
         }
 
         if (action === 'status') {
-            const por = await runGitArgs(['status', '--porcelain=v1', '-b']);
+            const por = await runGitArgs(['status', '--porcelain=v1', '-b', '-uall']);
             const full = await runGitArgs(['status']);
             return {
                 ok: por.exitCode === 0,
@@ -2677,6 +2732,39 @@ function __bashWorkerMain() {
                 };
             }
 
+            const sanitizeCliPath = (p) => {
+                const rel = String(p || '').replace(/\\/g, '/').replace(/^\/workspace\//, '').replace(/^\/+/, '');
+                if (!rel) return '';
+                return rel.startsWith('-') ? `./${rel}` : rel;
+            };
+
+            const stagePathsSafely = async (pathsToStage) => {
+                const existing = [];
+                const deleted = [];
+                for (const rawP of pathsToStage) {
+                    const clean = sanitizeCliPath(rawP);
+                    if (!clean) continue;
+                    const abs = normalizePath(clean, '/workspace');
+                    let exists = false;
+                    try { exists = await rootFs.exists(abs); } catch (_) { exists = false; }
+                    if (exists) existing.push(clean);
+                    else deleted.push(clean);
+                }
+                if (existing.length > 0) {
+                    // Omit '--' because just-git's `git add` only consumes positional path arguments.
+                    const addRes = await runGitArgs(['add', ...existing]);
+                    if (addRes.exitCode !== 0) return addRes;
+                }
+                if (deleted.length > 0) {
+                    const rmRes = await runGitArgs(['rm', '--cached', ...deleted]);
+                    if (rmRes.exitCode !== 0) {
+                        const addDelRes = await runGitArgs(['add', ...deleted]);
+                        if (addDelRes.exitCode !== 0) return addDelRes;
+                    }
+                }
+                return { exitCode: 0, stdout: '', stderr: '' };
+            };
+
             const explicitPaths = Array.isArray(m.paths)
                 ? m.paths.map(p => String(p || '').replace(/\\/g, '/').replace(/^\/workspace\//, '').replace(/^\/+/, '')).filter(Boolean)
                 : [];
@@ -2684,7 +2772,7 @@ function __bashWorkerMain() {
             const skippedHidden = [];
 
             if (explicitPaths.length > 0) {
-                const addRes = await runGitArgs(['add', '--', ...explicitPaths]);
+                const addRes = await stagePathsSafely(explicitPaths);
                 if (addRes.exitCode !== 0) {
                     return {
                         ok: false,
@@ -2701,8 +2789,8 @@ function __bashWorkerMain() {
                 }
                 stagedPaths.push(...explicitPaths);
             } else {
-                // Safe auto-stage: stage only visible, non-secret modified/untracked files or legitimate workspace deletions
-                const por = await runGitArgs(['status', '--porcelain=v1']);
+                // Safe auto-stage: list individual files (-uall) and stage only visible, non-secret changes
+                const por = await runGitArgs(['status', '--porcelain=v1', '-uall']);
                 const toAdd = [];
                 const alreadyStaged = [];
                 for (const rawLine of String(por.stdout || '').split(/\r?\n/)) {
@@ -2735,7 +2823,7 @@ function __bashWorkerMain() {
                 }
 
                 if (toAdd.length > 0) {
-                    const addRes = await runGitArgs(['add', '--', ...toAdd]);
+                    const addRes = await stagePathsSafely(toAdd);
                     if (addRes.exitCode !== 0) {
                         return {
                             ok: false,
@@ -3012,13 +3100,31 @@ function __bashWorkerMain() {
         }
 
         if (op === 'reset') {
-            await createSandbox(m.cfg, m.manifest, m.gitInit);
+            await createSandbox(m.cfg, m.manifest, m.gitInit, { preserveGit: !!m.preserveGit });
             return {
                 ok: true,
                 cwd: currentCwd,
                 workspace: wsMount ? wsMount.getStatus() : null,
                 git: wsMount ? wsMount.getGitStatus() : null
             };
+        }
+
+        if (op === 'unstagePaths') {
+            const paths = Array.isArray(m.paths)
+                ? m.paths.map(p => String(p || '').replace(/\\/g, '/').replace(/^\/workspace\//, '').replace(/^\/+/, '')).filter(Boolean)
+                : [];
+            if (gitCmd && wsMount && wsMount.getGitStatus().active && paths.length > 0) {
+                for (const fp of paths) {
+                    const cliPath = fp.startsWith('-') ? `./${fp}` : fp;
+                    try {
+                        const r1 = await runGitArgs(['restore', '--staged', '--', cliPath]);
+                        if (r1.exitCode !== 0) {
+                            await runGitArgs(['rm', '--cached', cliPath]);
+                        }
+                    } catch (_) { /* best-effort cleanup */ }
+                }
+            }
+            return { ok: true, git: wsMount ? wsMount.getGitStatus() : null };
         }
 
         if (op === 'exportDirty') {
@@ -3188,7 +3294,13 @@ async function resolveGitInitState(cfg, api) {
 
     const probe = await api.gitStore('probe');
     if (!probe || probe.error) {
-        return { backing: 'memory', blockedReason: null, readOnly: false, manifest: null, snapshot: null };
+        return {
+            backing: 'blocked',
+            blockedReason: (probe && probe.error) || 'Failed to probe host gitStore.',
+            readOnly: false,
+            manifest: null,
+            snapshot: null
+        };
     }
 
     if (mode === 'virtual') {
@@ -3810,10 +3922,9 @@ self.__ionBashBridge = {
         if ((payload.op === 'refresh' || payload.op === 'reset') && st.cfg && st.cfg.mountWorkspace !== false) {
             extra.manifest = await listWorkspaceManifest(api);
         }
+        // bash_fs is intentionally outside the host gitStore allowlist; preserve the active .git partition across bash_fs reset.
         if (payload.op === 'reset') {
-            extra.gitInit = await resolveGitInitState(st.cfg, api);
-        } else if (payload.op === 'refresh') {
-            extra.gitManifest = await fetchWorkspaceGitManifestIfNeeded(st, api);
+            extra.preserveGit = true;
         }
         const res = await bashCall(
             st,
@@ -4185,14 +4296,6 @@ async function handler(args, api) {
                 throw err;
             }
 
-            // Flush .git changes through dedicated host gitStore bridge (never through workspace writeFile)
-            if (execData.gitStatus && execData.gitStatus.dirtyTotal > 0) {
-                setStatus('Syncing .git state...');
-                live.push();
-                gitSyncReport = await syncGitToHost(st, api, execData.gitStatus);
-                if (gitSyncReport.gitStatus) execData.gitStatus = gitSyncReport.gitStatus;
-            }
-
             const shouldSync = mountWorkspace && (forceSync || syncMode === 'auto');
             const pendingCount = execData.wsStatus
                 ? (forceSync ? execData.wsStatus.dirtyTotal : execData.wsStatus.pendingSyncTotal)
@@ -4206,6 +4309,30 @@ async function handler(args, api) {
                     revertOnError: syncMode === 'auto'
                 });
                 if (syncReport.wsStatus) execData.wsStatus = syncReport.wsStatus;
+            }
+
+            // If host auto-sync rejected & reverted protected files (e.g. .env), also unstage them so no phantom index entry lingers
+            if (syncReport && Array.isArray(syncReport.reverted) && syncReport.reverted.length > 0 && execData.gitStatus && execData.gitStatus.active) {
+                try {
+                    const unRes = await bashCall(
+                        st,
+                        { type: 'fsOp', cfg: st.cfg, op: 'unstagePaths', paths: syncReport.reverted },
+                        [],
+                        null,
+                        15000,
+                        'Unstaging host-rejected paths timed out.',
+                        api
+                    );
+                    if (unRes.data && unRes.data.git) execData.gitStatus = unRes.data.git;
+                } catch (_) { /* best-effort cleanup */ }
+            }
+
+            // Flush .git changes through dedicated host gitStore bridge (never through workspace writeFile)
+            if (execData.gitStatus && execData.gitStatus.dirtyTotal > 0) {
+                setStatus('Syncing .git state...');
+                live.push();
+                gitSyncReport = await syncGitToHost(st, api, execData.gitStatus);
+                if (gitSyncReport.gitStatus) execData.gitStatus = gitSyncReport.gitStatus;
             }
 
             return execData;
