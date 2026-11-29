@@ -350,6 +350,13 @@ function updateDocumentControlBar(tabId, metaCtx) {
     const saveBtn = typeof btnDocSave !== 'undefined' && btnDocSave ? btnDocSave : document.getElementById('btn-doc-save');
 
     let kind = resolvedMeta.kind || 'text';
+    // Robustness: treat media paths as kind 'media' even if the meta cache missed.
+    if (!resolvedMeta.kind || resolvedMeta.kind === 'binary') {
+        const mv = (typeof window.mediaViewer !== 'undefined') ? window.mediaViewer : null;
+        if (mv && !tabId.startsWith('attachment:') && (mv.isAudioPath(tabId) || mv.isVideoPath(tabId))) {
+            kind = 'media';
+        }
+    }
     let renderer = null;
     let displayPath = tabId;
     let iconName = 'description';
@@ -357,6 +364,7 @@ function updateDocumentControlBar(tabId, metaCtx) {
     let badgeText = '';
     let isDirty = false;
     let showImageControls = false;
+    let showMediaControls = false;
     let showSave = false;
 
     const isPdfTab = !tabId.startsWith('attachment:') && /\.(pdf)$/i.test(tabId);
@@ -386,6 +394,14 @@ function updateDocumentControlBar(tabId, metaCtx) {
             iconColor = 'var(--red, #f85149)';
             badgeText = att.size != null ? `PDF · ${formatFileSize(att.size)}` : 'PDF';
             kind = 'pdf';
+        } else if (att.type === 'media') {
+            const mv2 = (typeof window.mediaViewer !== 'undefined') ? window.mediaViewer : null;
+            const isVid2 = !!(mv2 && mv2.isVideoPath((att.materializedPath || att.name || '')));
+            iconName = isVid2 ? 'movie' : 'music_note';
+            iconColor = isVid2 ? 'var(--primary, #39c5cf)' : 'var(--purple, #a855f7)';
+            badgeText = att.size != null ? `Media · ${formatFileSize(att.size)}` : 'Media';
+            kind = 'media';
+            showMediaControls = true;
         } else {
             iconName = 'description';
             iconColor = 'var(--yellow)';
@@ -398,6 +414,15 @@ function updateDocumentControlBar(tabId, metaCtx) {
         iconColor = vInfo.color;
         badgeText = resolvedMeta.size != null ? `Image · ${formatFileSize(resolvedMeta.size)}` : 'Image';
         showImageControls = true;
+    } else if (kind === 'media') {
+        const mv = (typeof window.mediaViewer !== 'undefined') ? window.mediaViewer : null;
+        const isVid = !!(mv && mv.isVideoPath(tabId));
+        iconName = isVid ? 'movie' : 'music_note';
+        iconColor = isVid ? 'var(--primary, #39c5cf)' : 'var(--purple, #a855f7)';
+        const meta2 = (typeof registry !== 'undefined' && registry && registry.meta) ? registry.meta[tabId] : null;
+        const size = resolvedMeta.size != null ? resolvedMeta.size : (meta2?.size || 0);
+        badgeText = size ? `Media · ${formatFileSize(size)}` : 'Media';
+        showMediaControls = true;
     } else if (kind !== 'pdf' && resolvedMeta.kind === 'binary') {
         kind = 'binary';
         const vInfo = typeof getFileVisualInfo === 'function' ? getFileVisualInfo(tabId) : { icon: 'draft', color: 'var(--dim)' };
@@ -464,6 +489,10 @@ function updateDocumentControlBar(tabId, metaCtx) {
     }
     if (pdfCtrlEl) {
         pdfCtrlEl.style.display = kind === 'pdf' ? 'inline-flex' : 'none';
+    }
+    const mediaCtrlEl = document.getElementById('doc-bar-media-controls');
+    if (mediaCtrlEl) {
+        mediaCtrlEl.style.display = showMediaControls ? 'inline-flex' : 'none';
     }
     if (saveBtn) {
         saveBtn.style.display = showSave ? 'inline-flex' : 'none';
@@ -574,6 +603,9 @@ async function closeTab(tabId) {
     if (typeof isPdfTab === 'function' && isPdfTab(tabId) && typeof window.pdfViewer?.close === 'function') {
         window.pdfViewer.close(tabId);
     }
+    if (typeof isMediaTab === 'function' && isMediaTab(tabId) && typeof window.mediaViewer?.close === 'function') {
+        try { window.mediaViewer.close(tabId); } catch (_) {}
+    }
     if (state.activeTab === tabId) {
         switchTab(state.openTabs[state.openTabs.length - 1] || 'chat');
     } else {
@@ -594,6 +626,9 @@ function closeTabNoConfirm(tabId) {
     _tabDocMetaCache.delete(tabId);
     if (typeof isPdfTab === 'function' && isPdfTab(tabId) && typeof window.pdfViewer?.close === 'function') {
         window.pdfViewer.close(tabId);
+    }
+    if (typeof isMediaTab === 'function' && isMediaTab(tabId) && typeof window.mediaViewer?.close === 'function') {
+        try { window.mediaViewer.close(tabId); } catch (_) {}
     }
     if (state.activeTab === tabId) {
         const prevTab = state.openTabs[state.openTabs.length - 1] || 'chat';
@@ -642,6 +677,11 @@ function disposeWorkspaceModels({ keepDirty = false } = {}) {
     }
     if (typeof window.pdfHost !== 'undefined' && window.pdfHost) {
         try { window.pdfHost.clearCache(); } catch (e) {}
+    }
+    // Release in-tab media players and their blob URLs.
+    if (typeof window.mediaViewer !== 'undefined' && window.mediaViewer) {
+        try { window.mediaViewer.pauseAll(); } catch (e) {}
+        try { window.mediaViewer.closeAll(); } catch (e) {}
     }
 }
 
@@ -1769,6 +1809,36 @@ function isPdfTab(tabId) {
     return /\.(pdf)$/i.test(tabId);
 }
 
+// Hide the in-tab media (audio/video) viewer surface and save the current
+// media tab's playback position without losing it.
+function hideMediaSurface() {
+    if (typeof window.mediaViewer !== 'undefined' && window.mediaViewer && window.mediaViewer.hide) {
+        try { window.mediaViewer.hide(); } catch (_) {}
+    }
+    const mediaCtrl = document.getElementById('doc-bar-media-controls');
+    if (mediaCtrl) mediaCtrl.style.display = 'none';
+    const mediaContainer = document.getElementById('media-viewer-container');
+    if (mediaContainer) mediaContainer.style.display = 'none';
+}
+
+// True for any tab displayed by the in-tab media viewer: a workspace
+// audio/video file tab, or an attachment: tab whose payload is media.
+function isMediaTab(tabId) {
+    if (typeof tabId !== 'string' || !tabId) return false;
+    const mv = (typeof window.mediaViewer !== 'undefined') ? window.mediaViewer : null;
+    if (!mv) return false;
+    if (tabId.startsWith('attachment:')) {
+        const att = state.attachmentStore[tabId.replace('attachment:', '')];
+        return !!att && att.type === 'media';
+    }
+    return mv.isMediaPath ? mv.isMediaPath(tabId) : false;
+}
+
+// --- AST_EXPORTS_START ---
+window.hideMediaSurface = hideMediaSurface;
+window.isMediaTab = isMediaTab;
+// --- AST_EXPORTS_END ---
+
 // --- switchTab.js ---
 async function switchTab(tabId, opts = {}) {
     if (typeof tabId === 'string' && tabId.startsWith('render:')) {
@@ -1804,6 +1874,10 @@ async function switchTab(tabId, opts = {}) {
         && typeof window.pdfViewer !== 'undefined' && window.pdfViewer && window.pdfViewer.hide) {
         try { window.pdfViewer.hide(); } catch (_) {}
     }
+    if (prevActive !== tabId && typeof isMediaTab === 'function' && isMediaTab(prevActive)
+        && typeof window.mediaViewer !== 'undefined' && window.mediaViewer && window.mediaViewer.saveActiveState) {
+        try { window.mediaViewer.saveActiveState(); } catch (_) {}
+    }
     state.activeTab = tabId;
     // Any tab switch that did not come from an explorer click re-syncs the explorer highlight to the active tab.
     if (!opts.keepFocus) { explorerSelection.clear(); explorerAnchor = null; explorerSelectionCleared = false; }
@@ -1816,12 +1890,14 @@ async function switchTab(tabId, opts = {}) {
         diffView.style.display = 'none';
         chatView.style.display = 'flex';
         hidePdfSurface();
+        hideMediaSurface();
         if (!opts.keepFocus) focusPrompt();
     } else if (tabId.startsWith('filediff:')) {
         chatView.style.display = 'none';
         editorView.style.display = 'none';
         diffView.style.display = 'flex';
         hidePdfSurface();
+        hideMediaSurface();
         const rest = tabId.replace('filediff:', '');
         const parts = rest.split('::');
         const fp = parts[0];
@@ -1834,6 +1910,7 @@ async function switchTab(tabId, opts = {}) {
         state.currentEditorPath = null;
         hideEditorSaveError();
         hidePdfSurface();
+        hideMediaSurface();
 
         let att = state.attachmentStore[tabId.replace('attachment:', '')];
         monacoContainer.style.display = 'none';
@@ -1889,6 +1966,27 @@ async function switchTab(tabId, opts = {}) {
                 editorBinaryNotice.style.display = 'flex';
                 editorBinaryMsg.innerText = 'This PDF attachment is no longer available.';
             }
+        } else if (att.type === 'media') {
+            editorBinaryNotice.style.display = 'none';
+            editorImagePreview.style.display = 'none';
+            showImgZoomBar(false);
+            attachmentTextPreview.style.display = 'none';
+            const mediaPath = (typeof materializeAttachment === 'function')
+                ? materializeAttachment(att)
+                : (att.materializedPath || null);
+            const mediaCtrl = document.getElementById('doc-bar-media-controls');
+            const mediaContainer = document.getElementById('media-viewer-container');
+            const mediaMetaCtx = { kind: 'media', attachment: att };
+            _tabDocMetaCache.set(tabId, mediaMetaCtx);
+            updateDocumentControlBar(tabId, mediaMetaCtx);
+            if (mediaPath && typeof window.mediaViewer !== 'undefined' && window.mediaViewer && window.mediaViewer.open) {
+                if (mediaContainer) mediaContainer.style.display = 'flex';
+                if (mediaCtrl) mediaCtrl.style.display = 'inline-flex';
+                window.mediaViewer.open(mediaPath, opts);
+            } else {
+                editorBinaryNotice.style.display = 'flex';
+                editorBinaryMsg.innerText = 'This media attachment is no longer available.';
+            }
         } else {
             editorBinaryNotice.style.display = 'none';
             editorImagePreview.style.display = 'none';
@@ -1930,6 +2028,7 @@ async function switchTab(tabId, opts = {}) {
 
         // Not a PDF: make sure the viewer surface is hidden.
         hidePdfSurface();
+        hideMediaSurface();
 
         const activateTextOrRenderedView = () => {
             editorBinaryNotice.style.display = 'none';
@@ -1963,6 +2062,29 @@ async function switchTab(tabId, opts = {}) {
 
             if (focusChat && !opts.keepFocus && window.focusPrompt) {
                 window.focusPrompt();
+            }
+            return;
+        }
+
+        // ---- Media routing (in-tab audio/video player) ----
+        const mv = (typeof window.mediaViewer !== 'undefined') ? window.mediaViewer : null;
+        if (mv && (mv.isAudioPath(tabId) || mv.isVideoPath(tabId))) {
+            monacoContainer.style.display = 'none';
+            htmlPreviewFrame.style.display = 'none';
+            const mdContainer = document.getElementById('markdown-preview-container');
+            if (mdContainer) mdContainer.style.display = 'none';
+            editorBinaryNotice.style.display = 'none';
+            editorImagePreview.style.display = 'none';
+            showImgZoomBar(false);
+            const mediaContainer = document.getElementById('media-viewer-container');
+            if (mediaContainer) mediaContainer.style.display = 'flex';
+            const mediaCtrl = document.getElementById('doc-bar-media-controls');
+            if (mediaCtrl) mediaCtrl.style.display = 'inline-flex';
+            const metaCtx = { kind: 'media' };
+            _tabDocMetaCache.set(tabId, metaCtx);
+            updateDocumentControlBar(tabId, metaCtx);
+            if (mv.open) {
+                mv.open(tabId, opts);
             }
             return;
         }

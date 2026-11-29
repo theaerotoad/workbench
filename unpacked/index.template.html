@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- CSP: scripts limited to self/jsdelivr/blob/data (Monaco and the tool worker need unsafe-inline/eval); connect-src is broad for user-configured LLM endpoints. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net blob: data: 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com data: https://cdn.jsdelivr.net; img-src 'self' data: blob: https: http:; connect-src 'self' https: http: data: blob:; object-src 'none'; base-uri 'self';">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net blob: data: 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com data: https://cdn.jsdelivr.net; img-src 'self' data: blob: https: http:; media-src 'self' blob: data: https: http:; connect-src 'self' https: http: data: blob:; object-src 'none'; base-uri 'self';">
     <title>workbench spaces</title>
     <link id="ion-favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'%3E%3Cpolygon points='100,30 160,65 160,135 100,170 40,135 40,65' fill='none' stroke='%23334155' stroke-width='8' stroke-linejoin='round'/%3E%3Cpath d='M68 82 L84 120 L100 94 L116 120 L132 82' fill='none' stroke='%2338BDF8' stroke-width='9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
@@ -1103,6 +1103,14 @@
                                 <span class="icon" style="font-size:13px;">search</span>
                             </button>
                         </div>
+                        <div id="doc-bar-media-controls" class="doc-bar-media-controls" style="display:none;">
+                            <span id="media-time-label" class="doc-bar-zoom-label" title="Current / total time">0:00 / 0:00</span>
+                            <span class="doc-bar-sep"></span>
+                            <button type="button" id="media-rate-btn" class="doc-bar-btn" title="Playback speed">1&times;</button>
+                            <button type="button" id="media-loop-btn" class="doc-bar-btn" title="Loop">
+                                <span class="icon" style="font-size:13px;">repeat</span>
+                            </button>
+                        </div>
                         <div id="doc-bar-extra-actions" class="doc-bar-extra-actions"></div>
                         <button type="button" id="btn-doc-save" class="doc-bar-btn" title="Save file [Ctrl+S] · Save As [Ctrl+Shift+S]" style="display:none;">
                             <span class="icon" style="font-size: 14px;">save</span>
@@ -1162,6 +1170,19 @@
                             <div class="pdf-viewer-status-inner">
                                 <span class="pdf-spinner" aria-hidden="true"></span>
                                 <span id="pdf-status-text">Loading…</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div id="media-viewer-container" style="display:none;">
+                    <div class="media-viewer-body">
+                        <div id="media-stage" class="media-stage">
+                            <div id="media-unsupported-msg" class="media-unsupported-msg" style="display:none;"></div>
+                        </div>
+                        <div class="media-viewer-status pdf-viewer-status">
+                            <div class="pdf-viewer-status-inner">
+                                <span class="pdf-spinner" aria-hidden="true"></span>
+                                <span id="media-status-text">Loading…</span>
                             </div>
                         </div>
                     </div>
@@ -1343,6 +1364,7 @@
 
 <script type="module" src="./js/modules/pdf_host.js"></script>
 <script type="module" src="./js/modules/pdf_viewer.js"></script>
+<script type="module" src="./js/modules/media_viewer.js"></script>
 <script type="module" src="./js/modules/skills_core.js"></script>
 <script type="module" src="./js/modules/settings_modal.js"></script>
 <script type="module" src="./js/ui_editor.js"></script>

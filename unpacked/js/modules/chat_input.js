@@ -416,6 +416,23 @@ async function handleAttachFile(file) {
                 blob: file,
                 size: file.size
             });
+        } else if (file.type && (/^audio\//i.test(file.type) || /^video\//i.test(file.type)
+            || ((typeof window.mediaViewer !== 'undefined' && window.mediaViewer)
+                && (window.mediaViewer.isAudioPath(file.name) || window.mediaViewer.isVideoPath(file.name))))) {
+            // Audio/video: store as a Blob so the in-tab media player can open
+            // it. The model cannot perceive its content.
+            if (file.size > 512 * 1024 * 1024) {
+                showToast(`Cannot attach ${file.name}: exceeds the 512 MB media limit`, 'error');
+                return;
+            }
+            pastedTextCounter++;
+            attachReference({
+                type: 'media',
+                name: file.name || `attached-media-${pastedTextCounter}.${ext || 'bin'}`,
+                blob: file,
+                size: file.size,
+                mime: file.type || ''
+            });
         } else {
             // No extension whitelist: decide from the file's bytes, so any text file
             // (.c, .sql, Dockerfile, extensionless, unknown formats) can be attached.
@@ -485,15 +502,17 @@ function materializeAttachment(ref) {
     }
 
     const isPdf = ref.type === 'pdf';
-    const content = isPdf ? ref.blob
+    const isMedia = ref.type === 'media';
+    const isBlobAtt = isPdf || isMedia;
+    const content = isBlobAtt ? ref.blob
         : (ref.type === 'image' ? ref.dataUrl : (ref.content || ''));
     registry.files[candidate] = content;
     registry.meta[ATTACHMENTS_DIR] = { kind: 'directory' };
     registry.meta[candidate] = {
         kind: 'file',
-        size: isPdf ? (ref.size || (ref.blob ? ref.blob.size : 0))
+        size: isBlobAtt ? (ref.size || (ref.blob ? ref.blob.size : 0))
             : (ref.type === 'image' ? dataUrlByteSize(content) : content.length),
-        isBinary: isPdf || ref.type === 'image',
+        isBinary: isBlobAtt || ref.type === 'image',
         virtual: true,
         readOnly: true,
         attachment: true
@@ -627,6 +646,19 @@ function renderAttachmentChips() {
             chip.title = 'Click to open in a tab';
             chip.innerHTML = `
                 <span class="icon" style="font-size:12px; color:var(--red, #f85149);">picture_as_pdf</span>
+                <span>${escapeHTML(ref.name)}</span>
+                <span class="prompt-chip-remove icon">close</span>
+            `;
+            chip.addEventListener('click', (e) => {
+                if (e.target.closest('.prompt-chip-remove')) return;
+                window.openAttachmentTab(ref.attachmentId);
+            });
+        } else if (ref.type === 'media') {
+            const isVid = !!(ref.mime && ref.mime.startsWith('video'));
+            chip.classList.add('attachment-media');
+            chip.title = 'Click to open in a tab';
+            chip.innerHTML = `
+                <span class="icon" style="font-size:12px; color:${isVid ? 'var(--primary, #39c5cf)' : 'var(--purple, #a855f7)'};">${isVid ? 'movie' : 'music_note'}</span>
                 <span>${escapeHTML(ref.name)}</span>
                 <span class="prompt-chip-remove icon">close</span>
             `;
@@ -1127,6 +1159,16 @@ async function submitPrompt() {
                     chatAttachmentsHTML += `
                         <div class="prompt-chip attachment-pdf" title="Click to open in a tab" data-attachment-id="${ref.attachmentId}">
                             <span class="icon" style="font-size:12px; color:var(--red, #f85149);">picture_as_pdf</span>
+                            <span>${escapeHTML(ref.name)}</span>
+                        </div>
+                    `;
+                } else if (ref.type === 'media') {
+                    const attPath = materializeAttachment(ref);
+                    const isVid = !!(ref.mime && ref.mime.startsWith('video'));
+                    fullPromptForLLM += `${isVid ? 'Video' : 'Audio'} attached: ${attPath} (${ref.size != null ? Math.round(ref.size / 1024) + ' KB' : 'unknown size'}). I cannot perceive its content; treat it as an opaque binary.\n\n`;
+                    chatAttachmentsHTML += `
+                        <div class="prompt-chip attachment-media" title="Click to open in a tab" data-attachment-id="${ref.attachmentId}">
+                            <span class="icon" style="font-size:12px; color:${isVid ? 'var(--primary, #39c5cf)' : 'var(--purple, #a855f7)'};">${isVid ? 'movie' : 'music_note'}</span>
                             <span>${escapeHTML(ref.name)}</span>
                         </div>
                     `;

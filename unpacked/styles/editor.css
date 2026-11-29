@@ -745,3 +745,30 @@ body.workspace-readonly #cmd:disabled {
 @keyframes pdf-spin {
     to { transform: rotate(360deg); }
 }
+/* ===== In-tab media (audio/video) viewer ===== */
+#media-viewer-container {
+    display: none; width: 100%; flex: 1 1 auto; min-height: 0;
+    flex-direction: column; overflow: hidden;
+    background: #1b1b1f;
+}
+.media-viewer-body { display: flex; flex: 1 1 auto; min-height: 0; position: relative; }
+.media-stage {
+    display: flex; align-items: center; justify-content: center;
+    width: 100%; flex: 1 1 auto; min-height: 0; padding: 16px;
+    overflow: hidden;
+}
+.media-stage video.media-video-el {
+    max-width: 100%; max-height: 100%; width: auto; height: auto;
+    background: #000; border-radius: 4px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.media-stage audio.media-audio-el { width: min(560px, 90%); }
+.media-unsupported-msg {
+    align-items: center; justify-content: center;
+    color: var(--dim); font-size: 13px; text-align: center; padding: 24px;
+}
+.media-viewer-status { background: rgba(27, 27, 31, 0.85); }
+.doc-bar-media-controls { display: inline-flex; align-items: center; gap: 4px; }
+.doc-bar-media-controls .doc-bar-btn.active {
+    color: var(--primary); border-color: var(--primary);
+    background: rgba(var(--primary-rgb, 80, 130, 255), 0.1);
+}

@@ -183,6 +183,11 @@ body.has-custom-bg #pdf-outline-sidebar {
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
 }
+body.has-custom-bg #media-viewer-container {
+    background-color: rgba(14, 15, 18, 0.60) !important;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
 body.has-custom-bg #pdf-find-bar,
 body.has-custom-bg #pdf-password-bar {
     background-color: rgba(24, 26, 34, 0.72) !important;
@@ -548,6 +553,11 @@ html.theme-light body.has-custom-bg #markdown-preview-container {
     -webkit-backdrop-filter: blur(12px);
 }
 html.theme-light body.has-custom-bg #pdf-viewer-container {
+    background-color: rgba(247, 247, 249, 0.88) !important;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+}
+html.theme-light body.has-custom-bg #media-viewer-container {
     background-color: rgba(247, 247, 249, 0.88) !important;
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);

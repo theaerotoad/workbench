@@ -209,6 +209,21 @@ const FILE_ICON_MAP = {
     cpp: { icon: 'code', color: 'var(--blue)' },
     h: { icon: 'code', color: 'var(--magenta)' },
     ico: { icon: 'star', color: 'var(--yellow)' },
+    mp3: { icon: 'music_note', color: 'var(--purple)' },
+    ogg: { icon: 'music_note', color: 'var(--purple)' },
+    oga: { icon: 'music_note', color: 'var(--purple)' },
+    opus: { icon: 'music_note', color: 'var(--purple)' },
+    m4a: { icon: 'music_note', color: 'var(--purple)' },
+    aac: { icon: 'music_note', color: 'var(--purple)' },
+    wav: { icon: 'graphic_eq', color: 'var(--purple)' },
+    flac: { icon: 'graphic_eq', color: 'var(--purple)' },
+    mp4: { icon: 'movie', color: 'var(--primary)' },
+    m4v: { icon: 'movie', color: 'var(--primary)' },
+    webm: { icon: 'movie', color: 'var(--primary)' },
+    ogv: { icon: 'movie', color: 'var(--primary)' },
+    mov: { icon: 'movie', color: 'var(--primary)' },
+    avi: { icon: 'movie', color: 'var(--primary)' },
+    mkv: { icon: 'movie', color: 'var(--primary)' },
     png: { icon: 'image', color: 'var(--green)' },
     jpg: { icon: 'image', color: 'var(--green)' },
     jpeg: { icon: 'image', color: 'var(--green)' },
@@ -236,6 +251,9 @@ const IGNORED_DIRS = new Set([
     'target', 'build', 'dist'
 ]);
 const IMAGE_FILE_EXT_RE = /\.(png|jpg|jpeg|gif|bmp|webp|svg|ico)$/i;
+const AUDIO_FILE_EXT_RE = /\.(mp3|ogg|oga|opus|m4a|aac|wav|flac|wma)$/i;
+const VIDEO_FILE_EXT_RE = /\.(mp4|m4v|webm|ogv|mov|avi|mkv)$/i;
+const MEDIA_FILE_EXT_RE = /\.(mp3|ogg|oga|opus|m4a|aac|wav|flac|wma|mp4|m4v|webm|ogv|mov|avi|mkv)$/i;
 const IMG_ZOOM_MAX = 8;
 const IMG_ZOOM_MIN = 0.2;
 const IMG_ZOOM_STEP_PCT = 20;
@@ -1620,12 +1638,13 @@ const TOOLS_DIR = '.agent/tools';
 const TOOL_SETTING_TYPES = ['number', 'text', 'boolean', 'select', 'model'];
 const TOOL_TIMEOUT_DEFAULT_MS = 120000;
 const TRANSIENT_LIVE_SELECTOR = '[data-live-spinner], .retry-status, [data-pending-tool], .tool-ui-wait';
-const VFS_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon', pdf: 'application/pdf' };
+const VFS_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon', pdf: 'application/pdf', mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', flac: 'audio/flac', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime', avi: 'video/x-msvideo', mkv: 'video/x-matroska' };
 const VIRTUAL_AGENT_FILES = [MODELS_FILE, CONFIG_FILE, TOOLS_FILE];
 
 window.ACCENT_PRESETS = ACCENT_PRESETS;
 window.AppConfig = AppConfig;
 window.ATTACHMENTS_DIR = ATTACHMENTS_DIR;
+window.AUDIO_FILE_EXT_RE = AUDIO_FILE_EXT_RE;
 window.BINARY_EXT_AMBIGUOUS = BINARY_EXT_AMBIGUOUS;
 window.BINARY_EXT_DEFINITE = BINARY_EXT_DEFINITE;
 window.BINARY_MAGIC = BINARY_MAGIC;
@@ -1650,6 +1669,7 @@ window.IMAGE_FILE_EXT_RE = IMAGE_FILE_EXT_RE;
 window.IMG_ZOOM_MAX = IMG_ZOOM_MAX;
 window.IMG_ZOOM_MIN = IMG_ZOOM_MIN;
 window.IMG_ZOOM_STEP_PCT = IMG_ZOOM_STEP_PCT;
+window.MEDIA_FILE_EXT_RE = MEDIA_FILE_EXT_RE;
 window.IMPLICIT_DIR_PATTERNS = IMPLICIT_DIR_PATTERNS;
 window.INTERACTIVE_TOOL_TIMEOUT_MS = INTERACTIVE_TOOL_TIMEOUT_MS;
 window.LANG_MAP = LANG_MAP;
@@ -1700,8 +1720,9 @@ window.TOOL_SETTING_TYPES = TOOL_SETTING_TYPES;
 window.TOOL_TIMEOUT_DEFAULT_MS = TOOL_TIMEOUT_DEFAULT_MS;
 window.TRANSIENT_LIVE_SELECTOR = TRANSIENT_LIVE_SELECTOR;
 window.VFS_MIME = VFS_MIME;
+window.VIDEO_FILE_EXT_RE = VIDEO_FILE_EXT_RE;
 window.VIRTUAL_AGENT_FILES = VIRTUAL_AGENT_FILES;
 
 export {
-    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, toolsDefaults, AppConfig, ATTACHMENTS_DIR, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, TOOLS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIRTUAL_AGENT_FILES
+    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, toolsDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, TOOLS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
 };
