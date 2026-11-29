@@ -285,6 +285,119 @@ def create_app(
 
     routes.append(Route("/api/webdav/tree", webdav_tree, methods=["GET"]))
 
+    # 2.1.1 WebDAV Fast .git Tree Scan Endpoint
+    async def webdav_git_tree(request: Request):
+        try:
+            base_dir = os.path.abspath(webdav_dir)
+            if not os.path.exists(base_dir) or not os.path.isdir(base_dir):
+                return JSONResponse({"error": f"WebDAV directory does not exist: {base_dir}"}, status_code=500)
+
+            raw_path = request.query_params.get("path", "").replace("\\", "/").strip("/")
+            parts = [p for p in raw_path.split("/") if p and p != "."]
+            if any(p == ".." for p in parts):
+                return JSONResponse({"error": "Forbidden: Path traversal not allowed"}, status_code=403)
+
+            clean_subpath = os.path.sep.join(parts) if parts else ""
+            target_dir = os.path.abspath(os.path.join(base_dir, clean_subpath)) if clean_subpath else base_dir
+
+            # Path Traversal & Boundary Guard
+            if os.path.commonpath([base_dir, target_dir]) != base_dir:
+                return JSONResponse({"error": "Forbidden: Path outside WebDAV root"}, status_code=403)
+
+            if not os.path.exists(target_dir):
+                return JSONResponse({"error": f"Path not found: {raw_path}"}, status_code=404)
+
+            if not os.path.isdir(target_dir):
+                return JSONResponse({"error": f"Target is not a directory: {raw_path}"}, status_code=400)
+
+            def _scan_git():
+                git_dir = os.path.join(target_dir, ".git")
+                if not os.path.lexists(git_dir):
+                    return {
+                        "root": raw_path,
+                        "exists": False,
+                        "isDir": False,
+                        "entries": []
+                    }
+
+                # Refuse symlinks and regular .git pointer files (worktrees/submodules)
+                if os.path.islink(git_dir) or not os.path.isdir(git_dir):
+                    return {
+                        "root": raw_path,
+                        "exists": True,
+                        "isDir": False,
+                        "entries": []
+                    }
+
+                entries = []
+
+                def _walk(curr_dir, rel_prefix):
+                    try:
+                        with os.scandir(curr_dir) as it:
+                            dir_entries = []
+                            file_entries = []
+                            for entry in it:
+                                try:
+                                    # Completely exclude top-level .git/hooks to prevent hook exposure/injection
+                                    if not rel_prefix and entry.name == "hooks":
+                                        continue
+                                    if entry.is_symlink():
+                                        continue
+                                    if entry.is_dir(follow_symlinks=False):
+                                        dir_entries.append(entry)
+                                    elif entry.is_file(follow_symlinks=False):
+                                        file_entries.append(entry)
+                                except (OSError, PermissionError):
+                                    continue
+
+                            dir_entries.sort(key=lambda e: e.name)
+                            file_entries.sort(key=lambda e: e.name)
+
+                            for entry in dir_entries:
+                                rel_path = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+                                entries.append({
+                                    "path": rel_path,
+                                    "kind": "directory"
+                                })
+                                _walk(entry.path, rel_path)
+
+                            for entry in file_entries:
+                                rel_path = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+                                try:
+                                    stat = entry.stat(follow_symlinks=False)
+                                    entries.append({
+                                        "path": rel_path,
+                                        "kind": "file",
+                                        "size": stat.st_size,
+                                        "mtime": round(stat.st_mtime, 3)
+                                    })
+                                except (OSError, PermissionError):
+                                    continue
+                    except (OSError, PermissionError):
+                        pass
+
+                _walk(git_dir, "")
+                git_mtime = 0
+                try:
+                    git_mtime = round(os.path.getmtime(git_dir), 3)
+                except Exception:
+                    pass
+                return {
+                    "root": raw_path,
+                    "exists": True,
+                    "isDir": True,
+                    "mtime": git_mtime,
+                    "entries": entries
+                }
+
+            result = await run_in_threadpool(_scan_git)
+            return JSONResponse(result)
+        except Exception as e:
+            logger.error(f"Failed to scan webdav git tree: {e}")
+            return JSONResponse({"error": str(e)}, status_code=500)
+
+    routes.append(Route("/api/webdav/git-tree", webdav_git_tree, methods=["GET"]))
+
     # 2.2 WebDAV SSE Real-Time Change Notification Endpoint
     async def webdav_events(request: Request):
         try:

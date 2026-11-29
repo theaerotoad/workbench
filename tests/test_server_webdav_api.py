@@ -251,5 +251,123 @@ class TestWebDAVTreeAPI(unittest.TestCase):
         self.assertIn(b": connected", res.content)
 
 
+class TestWebDAVGitTreeAPI(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root_path = self.temp_dir.name
+
+        # Root workspace with a standard .git directory
+        git_dir = os.path.join(self.root_path, ".git")
+        os.makedirs(os.path.join(git_dir, "refs", "heads"), exist_ok=True)
+        os.makedirs(os.path.join(git_dir, "objects", "ab"), exist_ok=True)
+        os.makedirs(os.path.join(git_dir, "objects", "pack"), exist_ok=True)
+        os.makedirs(os.path.join(git_dir, "hooks"), exist_ok=True)
+
+        with open(os.path.join(git_dir, "HEAD"), "w") as f:
+            f.write("ref: refs/heads/main\n")
+        with open(os.path.join(git_dir, "config"), "w") as f:
+            f.write("[core]\n\trepositoryformatversion = 0\n")
+        with open(os.path.join(git_dir, "refs", "heads", "main"), "w") as f:
+            f.write("0123456789abcdef0123456789abcdef01234567\n")
+        with open(os.path.join(git_dir, "objects", "ab", "cdef1234"), "wb") as f:
+            f.write(b"fake-object-bytes")
+        with open(os.path.join(git_dir, "hooks", "pre-commit"), "w") as f:
+            f.write("#!/bin/sh\necho secret-hook\n")
+
+        # Subfolder without .git
+        self.no_git_dir = os.path.join(self.root_path, "no_git")
+        os.makedirs(self.no_git_dir, exist_ok=True)
+        with open(os.path.join(self.no_git_dir, "hello.txt"), "w") as f:
+            f.write("hello\n")
+
+        # Subfolder with a .git pointer file (worktree/submodule)
+        self.pointer_dir = os.path.join(self.root_path, "worktree_ws")
+        os.makedirs(self.pointer_dir, exist_ok=True)
+        with open(os.path.join(self.pointer_dir, ".git"), "w") as f:
+            f.write("gitdir: /tmp/main/.git/worktrees/worktree_ws\n")
+
+        # Regular file for 400 check
+        with open(os.path.join(self.root_path, "README.md"), "w") as f:
+            f.write("# Readme\n")
+
+        self.app = create_app(webdav_dir=self.root_path)
+        if TestClient:
+            self.client = TestClient(self.app)
+        else:
+            self.client = None
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _get(self, path):
+        if self.client:
+            return self.client.get(path)
+        parts = path.split("?", 1)
+        url_path = parts[0]
+        query_string = parts[1] if len(parts) > 1 else ""
+        return make_asgi_request(self.app, url_path, query_string=query_string)
+
+    def test_git_tree_existing_dir_excludes_hooks(self):
+        res = self._get("/api/webdav/git-tree")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+
+        self.assertTrue(data["exists"])
+        self.assertTrue(data["isDir"])
+        self.assertEqual(data["root"], "")
+        self.assertIn("mtime", data)
+
+        paths = {e["path"]: e for e in data["entries"]}
+        self.assertIn("HEAD", paths)
+        self.assertEqual(paths["HEAD"]["kind"], "file")
+        self.assertGreater(paths["HEAD"]["size"], 0)
+        self.assertIn("mtime", paths["HEAD"])
+
+        self.assertIn("config", paths)
+        self.assertNotIn("content", paths["config"])
+
+        self.assertIn("refs/heads/main", paths)
+        self.assertIn("objects/ab/cdef1234", paths)
+        self.assertIn("objects/pack", paths)
+        self.assertEqual(paths["objects/pack"]["kind"], "directory")
+
+        # hooks directory and its contents must be excluded
+        self.assertNotIn("hooks", paths)
+        for p in paths:
+            self.assertFalse(p == "hooks" or p.startswith("hooks/"), f"Unexpected hooks entry: {p}")
+
+    def test_git_tree_missing_git_dir(self):
+        res = self._get("/api/webdav/git-tree?path=no_git")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+
+        self.assertFalse(data["exists"])
+        self.assertFalse(data["isDir"])
+        self.assertEqual(data["entries"], [])
+
+    def test_git_tree_pointer_file_reports_not_dir(self):
+        res = self._get("/api/webdav/git-tree?path=worktree_ws")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+
+        self.assertTrue(data["exists"])
+        self.assertFalse(data["isDir"])
+        self.assertEqual(data["entries"], [])
+
+    def test_git_tree_path_traversal_forbidden(self):
+        res1 = self._get("/api/webdav/git-tree?path=../")
+        self.assertEqual(res1.status_code, 403)
+
+        res2 = self._get("/api/webdav/git-tree?path=no_git/../../")
+        self.assertEqual(res2.status_code, 403)
+
+    def test_git_tree_not_found_and_file_target(self):
+        res_missing = self._get("/api/webdav/git-tree?path=does_not_exist")
+        self.assertEqual(res_missing.status_code, 404)
+
+        res_file = self._get("/api/webdav/git-tree?path=README.md")
+        self.assertEqual(res_file.status_code, 400)
+
+
 if __name__ == "__main__":
     unittest.main()
