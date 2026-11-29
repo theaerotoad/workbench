@@ -384,6 +384,7 @@ let SLASH_COMMANDS = [
 const SNIFF_BYTES = 8192;
 const STORE_BASELINES = 'baselines';
 const STORE_CACHE = 'cache';
+const STORE_GIT = 'git_repos';
 const STORE_HANDLES = 'handles';
 const STORE_SESSIONS = 'sessions';
 const STORE_SYNC = 'sync';
@@ -400,6 +401,201 @@ const SYNC_LS_KEYS = {
     ]
 };
 const TOAST_ICONS = { success: 'check_circle', info: 'info', error: 'error' };
+
+const GIT_STORE_ALLOWED_TOOLS = new Set(['bash_run', 'bash_git']);
+const SAFE_MINIMAL_GIT_CONFIG = [
+    '[core]',
+    '\trepositoryformatversion = 0',
+    '\tfilemode = false',
+    '\tbare = false',
+    '\tlogallrefupdates = true',
+    ''
+].join('\n');
+
+function _normalizeGitRelPath(rawPath) {
+    if (typeof rawPath !== 'string' || !rawPath) {
+        return { error: 'ERROR: Git path must be a non-empty relative path.' };
+    }
+    if (rawPath.includes('\0') || rawPath.includes('\\')) {
+        return { error: `ERROR: Invalid git path: ${rawPath}` };
+    }
+    if (rawPath.startsWith('/')) {
+        return { error: `ERROR: Git path must be relative to .git/: ${rawPath}` };
+    }
+    const trimmed = rawPath.replace(/\/+$/, '');
+    if (!trimmed) {
+        return { error: 'ERROR: Git path cannot be empty.' };
+    }
+    const segs = trimmed.split('/');
+    for (const seg of segs) {
+        if (!seg || seg === '.' || seg === '..' || /[\x00-\x1f]/.test(seg)) {
+            return { error: `ERROR: Unsafe git path segment in "${rawPath}".` };
+        }
+    }
+    if (segs[0].toLowerCase() === 'hooks') {
+        return { error: 'ERROR: Access to .git/hooks is blocked for security.' };
+    }
+    return { path: segs.join('/'), segs };
+}
+
+function _isGitConfigPath(relPath) {
+    return typeof relPath === 'string' && relPath.toLowerCase() === 'config';
+}
+
+function _sanitizeGitConfig(text) {
+    const lines = String(text || '').split(/\r?\n/);
+    const out = [];
+    let currentSection = '';
+    let skipSection = false;
+    const dangerousCoreKeys = new Set([
+        'hookspath', 'fsmonitor', 'sshcommand', 'pager', 'editor', 'askpass', 'gitproxy'
+    ]);
+
+    for (const rawLine of lines) {
+        const secMatch = rawLine.match(/^\s*\[([^\s\]"]+)/);
+        if (secMatch) {
+            currentSection = secMatch[1].toLowerCase();
+            skipSection = (currentSection === 'credential' || currentSection === 'http');
+            if (!skipSection) out.push(rawLine);
+            continue;
+        }
+        if (skipSection) continue;
+
+        if (currentSection === 'core') {
+            const keyMatch = rawLine.match(/^\s*([A-Za-z0-9_-]+)\s*=/);
+            if (keyMatch && dangerousCoreKeys.has(keyMatch[1].toLowerCase())) {
+                continue;
+            }
+        }
+
+        // Redact embedded credentials in URLs (e.g. https://user:token@host -> https://host)
+        const redacted = rawLine.replace(/([a-z][a-z0-9+.-]*:\/\/)([^@\s\/"'`]+)@/gi, '$1');
+        out.push(redacted);
+    }
+    return out.join('\n');
+}
+
+function _toUint8Array(data) {
+    if (data instanceof Uint8Array) return data;
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (Array.isArray(data)) return Uint8Array.from(data);
+    if (typeof data === 'string') return new TextEncoder().encode(data);
+    return new Uint8Array(0);
+}
+
+function _gitWritePriority(relPath) {
+    if (relPath.startsWith('objects/pack/') && relPath.endsWith('.pack')) return 0;
+    if (relPath.startsWith('objects/')) return 1;
+    if (relPath === 'HEAD') return 4;
+    if (relPath === 'packed-refs' || relPath.startsWith('refs/')) return 3;
+    return 2;
+}
+
+async function _probeWorkspaceGit(root) {
+    const wsKey = (typeof window.currentWsName === 'function' ? window.currentWsName() : '') || '_default_ws_';
+    const readOnly = !!window.isWorkspaceReadOnly?.();
+    if (!root) {
+        return { exists: false, hasWorkspaceGit: false, isDir: false, wsKey, readOnly, wsKind: 'none' };
+    }
+    const wsKind = root.isWebDAV ? 'webdav' : (root.isVirtual ? 'virtual-fs' : 'local');
+
+    if (root.isWebDAV) {
+        if (typeof root.fetchFastGitTree === 'function') {
+            const fast = await root.fetchFastGitTree();
+            if (fast) {
+                return {
+                    exists: !!fast.exists,
+                    hasWorkspaceGit: !!(fast.exists && fast.isDir),
+                    isDir: !!fast.isDir,
+                    wsKey,
+                    readOnly,
+                    wsKind
+                };
+            }
+        }
+        try {
+            const h = new window.WebDAVHandle(root.url, root.path + '.git', root.auth, '.git', 'directory');
+            const kind = await h._statKind();
+            const exists = kind !== null;
+            const isDir = kind === 'directory';
+            return { exists, hasWorkspaceGit: exists && isDir, isDir, wsKey, readOnly, wsKind };
+        } catch (_) {
+            return { exists: false, hasWorkspaceGit: false, isDir: false, wsKey, readOnly, wsKind };
+        }
+    }
+
+    try {
+        await root.getDirectoryHandle('.git', { create: false });
+        return { exists: true, hasWorkspaceGit: true, isDir: true, wsKey, readOnly, wsKind };
+    } catch (e) {
+        if (e && e.name === 'TypeMismatchError') {
+            return { exists: true, hasWorkspaceGit: false, isDir: false, wsKey, readOnly, wsKind };
+        }
+        if (e && e.name !== 'NotFoundError') {
+            try {
+                await root.getFileHandle('.git', { create: false });
+                return { exists: true, hasWorkspaceGit: false, isDir: false, wsKey, readOnly, wsKind };
+            } catch (_) {}
+        }
+        return { exists: false, hasWorkspaceGit: false, isDir: false, wsKey, readOnly, wsKind };
+    }
+}
+
+async function _gitConfigExistsOnDisk(root) {
+    if (!root) return false;
+    if (root.isWebDAV) {
+        try {
+            const h = new window.WebDAVHandle(root.url, root.path + '.git/config', root.auth, 'config', 'file');
+            return (await h._statKind()) !== null;
+        } catch (_) {
+            return false;
+        }
+    }
+    try {
+        const gitDir = await root.getDirectoryHandle('.git', { create: false });
+        await gitDir.getFileHandle('config', { create: false });
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+async function _walkGitDirHandle(dirHandle, prefix, out, isWebDAV) {
+    const dirEntries = [];
+    const fileEntries = [];
+    for await (const [name, entry] of dirHandle.entries()) {
+        if (!prefix && name.toLowerCase() === 'hooks') continue;
+        if (entry.kind === 'directory') dirEntries.push([name, entry]);
+        else if (entry.kind === 'file') fileEntries.push([name, entry]);
+    }
+    dirEntries.sort((a, b) => a[0].localeCompare(b[0]));
+    fileEntries.sort((a, b) => a[0].localeCompare(b[0]));
+
+    for (const [name, entry] of dirEntries) {
+        const rel = prefix ? `${prefix}/${name}` : name;
+        out.push({ path: rel, kind: 'directory' });
+        await _walkGitDirHandle(entry, rel, out, isWebDAV);
+    }
+    for (const [name, entry] of fileEntries) {
+        const rel = prefix ? `${prefix}/${name}` : name;
+        if (isWebDAV) {
+            out.push({ path: rel, kind: 'file' });
+        } else {
+            try {
+                const f = await entry.getFile();
+                out.push({
+                    path: rel,
+                    kind: 'file',
+                    size: typeof f.size === 'number' ? f.size : 0,
+                    mtime: f.lastModified ? Number((f.lastModified / 1000).toFixed(3)) : 0
+                });
+            } catch (_) {
+                out.push({ path: rel, kind: 'file' });
+            }
+        }
+    }
+}
 
 const TOOL_API_METHODS = {
     listModels: async () => window.getAllModelEntries().map(e => ({ id: e.uuid, provider: e.providerName, name: e.name })),
@@ -1160,6 +1356,261 @@ const TOOL_API_METHODS = {
             if (summaryEl && summaryEl.textContent !== text) summaryEl.textContent = text;
         }
         return null;
+    },
+    gitStore: async (toolName, [op, params]) => {
+        if (!GIT_STORE_ALLOWED_TOOLS.has(toolName)) {
+            return { error: `ERROR: Tool "${toolName}" is not permitted to access gitStore.` };
+        }
+        params = (params && typeof params === 'object') ? params : {};
+        const root = window.rootHandle || null;
+        const wsKey = (typeof window.currentWsName === 'function' ? window.currentWsName() : '') || '_default_ws_';
+
+        if (op === 'probe') {
+            return await _probeWorkspaceGit(root);
+        }
+
+        if (op === 'manifest') {
+            if (!root) return { exists: false, isDir: false, entries: [] };
+            if (root.isWebDAV && typeof root.fetchFastGitTree === 'function') {
+                const fast = await root.fetchFastGitTree();
+                if (fast) {
+                    const filtered = fast.entries.filter(e => {
+                        const p = String(e?.path || '').toLowerCase();
+                        return p && p !== 'hooks' && !p.startsWith('hooks/');
+                    });
+                    return {
+                        exists: !!fast.exists,
+                        isDir: !!fast.isDir,
+                        mtime: fast.mtime ?? null,
+                        entries: filtered
+                    };
+                }
+            }
+            const probed = await _probeWorkspaceGit(root);
+            if (!probed.exists) return { exists: false, isDir: false, entries: [] };
+            if (!probed.isDir) return { exists: true, isDir: false, entries: [] };
+            try {
+                const gitDir = await root.getDirectoryHandle('.git', { create: false });
+                const entries = [];
+                await _walkGitDirHandle(gitDir, '', entries, !!root.isWebDAV);
+                return { exists: true, isDir: true, entries };
+            } catch (e) {
+                return { error: `ERROR: Failed to scan .git manifest: ${e.message || String(e)}` };
+            }
+        }
+
+        if (op === 'readBytes') {
+            if (!root) return { error: 'ERROR: No workspace open.' };
+            const norm = _normalizeGitRelPath(params.path);
+            if (norm.error) return { error: norm.error };
+            try {
+                let curr = await root.getDirectoryHandle('.git', { create: false });
+                for (let i = 0; i < norm.segs.length - 1; i++) {
+                    curr = await curr.getDirectoryHandle(norm.segs[i], { create: false });
+                }
+                const fh = await curr.getFileHandle(norm.segs[norm.segs.length - 1], { create: false });
+                const file = await fh.getFile();
+                let bytes = new Uint8Array(await file.arrayBuffer());
+                if (_isGitConfigPath(norm.path)) {
+                    const text = new TextDecoder('utf-8').decode(bytes);
+                    bytes = new TextEncoder().encode(_sanitizeGitConfig(text));
+                }
+                return {
+                    ok: true,
+                    bytes,
+                    size: bytes.byteLength,
+                    mtime: file.lastModified ? Number((file.lastModified / 1000).toFixed(3)) : null
+                };
+            } catch (e) {
+                if (e && (e.name === 'NotFoundError' || e.name === 'TypeMismatchError')) {
+                    return { ok: false, notFound: true, error: `Not found: .git/${norm.path}` };
+                }
+                return { error: `ERROR: Failed to read .git/${norm.path}: ${e.message || String(e)}` };
+            }
+        }
+
+        if (op === 'writeBatch') {
+            if (window.isWorkspaceReadOnly?.()) {
+                return { error: 'ERROR: Workspace is read-only; cannot write to .git/.' };
+            }
+            if (!root) return { error: 'ERROR: No workspace open.' };
+            const rawEntries = Array.isArray(params.entries) ? params.entries : [];
+            if (!rawEntries.length) return { ok: true, written: 0 };
+
+            // Refuse to write if .git is a pointer file (worktree/submodule)
+            const probed = await _probeWorkspaceGit(root);
+            if (probed.exists && !probed.isDir) {
+                return { error: 'ERROR: .git is a file (worktree/submodule pointer) and cannot be modified.' };
+            }
+
+            // Validate every path and check .git/config policy before writing anything
+            const validated = [];
+            let configRequested = false;
+            for (const item of rawEntries) {
+                const norm = _normalizeGitRelPath(item?.path);
+                if (norm.error) return { error: norm.error };
+                if (_isGitConfigPath(norm.path)) {
+                    configRequested = true;
+                }
+                validated.push({
+                    path: norm.path,
+                    segs: norm.segs,
+                    bytes: _toUint8Array(item?.bytes)
+                });
+            }
+
+            let configCreatedFromTemplate = false;
+            if (configRequested) {
+                const configExists = probed.exists && await _gitConfigExistsOnDisk(root);
+                if (configExists) {
+                    return { error: 'ERROR: Modifying existing .git/config is blocked for security.' };
+                }
+                const templateBytes = new TextEncoder().encode(SAFE_MINIMAL_GIT_CONFIG);
+                for (const entry of validated) {
+                    if (_isGitConfigPath(entry.path)) {
+                        entry.bytes = templateBytes;
+                        configCreatedFromTemplate = true;
+                    }
+                }
+            }
+
+            // Crash-safe Git write ordering: objects -> metadata/index -> refs/packed-refs -> HEAD
+            validated.sort((a, b) => {
+                const pa = _gitWritePriority(a.path);
+                const pb = _gitWritePriority(b.path);
+                return pa !== pb ? pa - pb : a.path.localeCompare(b.path);
+            });
+
+            try {
+                const gitDir = await root.getDirectoryHandle('.git', { create: true });
+                const dirCache = new Map([['', gitDir]]);
+                const getOrCreateDir = async (segs) => {
+                    let key = '';
+                    let curr = gitDir;
+                    for (const seg of segs) {
+                        key = key ? `${key}/${seg}` : seg;
+                        let cached = dirCache.get(key);
+                        if (!cached) {
+                            cached = await curr.getDirectoryHandle(seg, { create: true });
+                            dirCache.set(key, cached);
+                        }
+                        curr = cached;
+                    }
+                    return curr;
+                };
+
+                for (const entry of validated) {
+                    const parentDir = await getOrCreateDir(entry.segs.slice(0, -1));
+                    const fileName = entry.segs[entry.segs.length - 1];
+                    // On WebDAV, create:false avoids redundant PROPFIND + empty PUT before the actual PUT in close().
+                    const fh = await parentDir.getFileHandle(fileName, { create: !root.isWebDAV });
+                    const writable = await fh.createWritable();
+                    try {
+                        await writable.write(entry.bytes);
+                        await writable.close();
+                    } catch (writeErr) {
+                        try { await writable.abort(); } catch (_) {}
+                        throw writeErr;
+                    }
+                }
+
+                if (root.isVirtual && typeof window.vfsFlush === 'function') {
+                    await window.vfsFlush(root);
+                }
+                return { ok: true, written: validated.length, configCreatedFromTemplate };
+            } catch (e) {
+                return { error: `ERROR: Failed to write .git batch: ${e.message || String(e)}` };
+            }
+        }
+
+        if (op === 'deleteBatch') {
+            if (window.isWorkspaceReadOnly?.()) {
+                return { error: 'ERROR: Workspace is read-only; cannot delete from .git/.' };
+            }
+            if (!root) return { error: 'ERROR: No workspace open.' };
+            const rawPaths = Array.isArray(params.paths) ? params.paths : [];
+            if (!rawPaths.length) return { ok: true, deleted: 0 };
+
+            const validated = [];
+            for (const p of rawPaths) {
+                const norm = _normalizeGitRelPath(p);
+                if (norm.error) return { error: norm.error };
+                if (_isGitConfigPath(norm.path)) {
+                    return { error: 'ERROR: Deleting .git/config is blocked for security.' };
+                }
+                validated.push(norm);
+            }
+
+            const probed = await _probeWorkspaceGit(root);
+            if (!probed.exists) return { ok: true, deleted: 0 };
+            if (!probed.isDir) {
+                return { error: 'ERROR: .git is a file (worktree/submodule pointer) and cannot be modified.' };
+            }
+
+            let deleted = 0;
+            try {
+                const gitDir = await root.getDirectoryHandle('.git', { create: false });
+                for (const norm of validated) {
+                    try {
+                        let curr = gitDir;
+                        for (let i = 0; i < norm.segs.length - 1; i++) {
+                            curr = await curr.getDirectoryHandle(norm.segs[i], { create: false });
+                        }
+                        await curr.removeEntry(norm.segs[norm.segs.length - 1]);
+                        deleted++;
+                    } catch (delErr) {
+                        if (delErr && (delErr.name === 'NotFoundError' || delErr.name === 'TypeMismatchError')) {
+                            continue;
+                        }
+                        throw delErr;
+                    }
+                }
+                if (root.isVirtual && typeof window.vfsFlush === 'function') {
+                    await window.vfsFlush(root);
+                }
+                return { ok: true, deleted };
+            } catch (e) {
+                return { error: `ERROR: Failed to delete .git entries: ${e.message || String(e)}` };
+            }
+        }
+
+        if (op === 'virtualLoad') {
+            const snapshot = typeof window.loadGitRepoFromDB === 'function'
+                ? await window.loadGitRepoFromDB(wsKey)
+                : null;
+            return { ok: true, wsKey, snapshot: snapshot || null };
+        }
+
+        if (op === 'virtualSave') {
+            if (window.isWorkspaceReadOnly?.()) {
+                return { error: 'ERROR: Workspace is read-only; cannot save virtual git repository.' };
+            }
+            const rawFiles = Array.isArray(params.files) ? params.files : [];
+            const cleanFiles = [];
+            for (const f of rawFiles) {
+                const norm = _normalizeGitRelPath(f?.path);
+                if (norm.error) return { error: norm.error };
+                cleanFiles.push({ path: norm.path, bytes: _toUint8Array(f?.bytes) });
+            }
+            const snapshot = { files: cleanFiles, updated: Date.now() };
+            const ok = typeof window.saveGitRepoToDB === 'function'
+                ? await window.saveGitRepoToDB(wsKey, snapshot)
+                : false;
+            if (!ok) return { error: 'ERROR: Failed to save virtual git repository to IndexedDB.' };
+            return { ok: true, wsKey, count: cleanFiles.length };
+        }
+
+        if (op === 'virtualClear') {
+            if (window.isWorkspaceReadOnly?.()) {
+                return { error: 'ERROR: Workspace is read-only; cannot clear virtual git repository.' };
+            }
+            const ok = typeof window.deleteGitRepoFromDB === 'function'
+                ? await window.deleteGitRepoFromDB(wsKey)
+                : false;
+            return { ok: !!ok, wsKey };
+        }
+
+        return { error: `ERROR: Unknown gitStore operation: ${String(op)}` };
     }
 };
 
@@ -1233,6 +1684,7 @@ window.SLASH_COMMANDS = SLASH_COMMANDS;
 window.SNIFF_BYTES = SNIFF_BYTES;
 window.STORE_BASELINES = STORE_BASELINES;
 window.STORE_CACHE = STORE_CACHE;
+window.STORE_GIT = STORE_GIT;
 window.STORE_HANDLES = STORE_HANDLES;
 window.STORE_SESSIONS = STORE_SESSIONS;
 window.STORE_SYNC = STORE_SYNC;
@@ -1251,5 +1703,5 @@ window.VFS_MIME = VFS_MIME;
 window.VIRTUAL_AGENT_FILES = VIRTUAL_AGENT_FILES;
 
 export {
-    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, toolsDefaults, AppConfig, ATTACHMENTS_DIR, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, TOOLS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIRTUAL_AGENT_FILES
+    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, toolsDefaults, AppConfig, ATTACHMENTS_DIR, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, TOOLS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIRTUAL_AGENT_FILES
 };
