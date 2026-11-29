@@ -766,6 +766,47 @@ function formatMarkdownSnippet(text, basePath = "") {
 window.formatMarkdownSnippet = formatMarkdownSnippet;
 // --- AST_EXPORTS_END ---
 
+// Split a workspace-file link target into { path, spec }.
+//   "docs/note.md"      -> { path:"docs/note.md", spec:"" }
+//   "docs/note.md:42"   -> { path:"docs/note.md", spec:"42" }   (line)
+//   "docs/note.md:42-80"-> { path:"docs/note.md", spec:"42-80" }(range -> top of range)
+//   "docs/note.md#head" -> { path:"docs/note.md", spec:"#head" }(heading)
+//   "docs/note.md#head:3"-> { path:"docs/note.md", spec:"#head:3" }(heading + line)
+// A colon is treated as a line spec only when its value is numeric; a leading
+// # is a heading. A bare "file:with-colon" (non-numeric) is left as the path.
+function extractFileLinkTarget(url) {
+    if (typeof url !== 'string') return { path: '', spec: '' };
+    let path = url;
+    let heading = '';
+    let line = '';
+    const hashIdx = path.indexOf('#');
+    if (hashIdx !== -1) {
+        heading = path.slice(hashIdx + 1);
+        path = path.slice(0, hashIdx);
+    }
+    const colonIdx = path.lastIndexOf(':');
+    if (colonIdx !== -1) {
+        const after = path.slice(colonIdx + 1);
+        if (/^\d+$/.test(after)) {
+            line = after;
+            path = path.slice(0, colonIdx);
+        } else if (/^\d+-\d+$/.test(after)) {
+            line = after; // range; consumer jumps to the first line
+            path = path.slice(0, colonIdx);
+        }
+    }
+    if (!path) return { path: '', spec: '' };
+    // spec: { type, value } — type is "line" (line or "start-end" range) or
+    // "heading" (text to find in the rendered doc). Ranges carry the full
+    // "start-end" string; the consumer jumps to the first line (no selection).
+    let spec = '';
+    if (line) spec = { type: 'line', value: line };
+    else if (heading) spec = { type: 'heading', value: heading };
+    return { path, spec };
+}
+
+window.extractFileLinkTarget = extractFileLinkTarget;
+
 // --- inlineMarkdown.js ---
 function inlineMarkdown(text, basePath = "") {
     let s = text;
@@ -777,11 +818,23 @@ function inlineMarkdown(text, basePath = "") {
 
         let url = target;
         let title = '';
-        const titleMatch = target.match(/^([^\s]+)(?:\s+(?:"|'|["'])(.*?)(?:"|'|["']))?$/);
-        if (titleMatch) {
-            url = titleMatch[1];
-            title = titleMatch[2] || '';
+        // Markdown allows <...>-wrapped targets (handles literal spaces): ![](<a b.png>).
+        if (url.startsWith('<')) {
+            const full = url;
+            const closeIdx = full.lastIndexOf('>');
+            if (closeIdx > 0) {
+                url = full.slice(1, closeIdx);
+                const tm = full.slice(closeIdx + 1).trim().match(/^(\s*)(?:"|')(.*?)["']\s*$/);
+                if (tm) title = tm[2] || '';
+            }
+        } else {
+            const titleMatch = url.match(/^([^\s]+)(?:\s+(?:"|'|["'])(.*?)(?:"|'|["']))?$/);
+            if (titleMatch) {
+                url = titleMatch[1];
+                title = titleMatch[2] || '';
+            }
         }
+        url = url.trim();
 
         if (/^javascript:/i.test(url.trim())) return escapeHTML(m);
 
@@ -805,8 +858,25 @@ function inlineMarkdown(text, basePath = "") {
     s = s.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, (m, label, target) => {
         let url = (target || '').trim();
         let title = '';
-        const tm = url.match(/^([^\s]+)(?:\s+(?:"|')(.*?)["'])?$/);
-        if (tm) { url = tm[1]; title = tm[2] || ''; }
+        let spec = '';
+        // Markdown allows <...>-wrapped targets (handles literal spaces): [x](<a b.md>).
+        if (url.startsWith('<')) {
+            const full = url;
+            const closeIdx = full.lastIndexOf('>');
+            if (closeIdx > 0) {
+                url = full.slice(1, closeIdx);
+                const tm = full.slice(closeIdx + 1).trim().match(/^(\s*)(?:"|')(.*?)["']\s*$/);
+                if (tm) title = tm[2] || '';
+            }
+        } else {
+            const tm = url.match(/^([^\s]+)(?:\s+(?:"|')(.*?)["'])?$/);
+            if (tm) { url = tm[1]; title = tm[2] || ''; }
+        }
+        // Deep-link target: file:12 / file:12-40 (go to line / top of range) or
+        // file#heading (go to heading in the rendered doc).
+        const ds = extractFileLinkTarget(url);
+        url = ds.path;
+        spec = ds.spec;
         if (!url) return m;
         if (/^javascript:/i.test(url)) return escapeHTML(m);
         const titleAttr = title ? ` title="${title.replace(/"/g, '&quot;')}"` : '';
@@ -823,7 +893,16 @@ function inlineMarkdown(text, basePath = "") {
         const resolved = resolveRelativePath(basePath, url);
         const rawAttr = url.replace(/"/g, '&quot;');
         const resAttr = (resolved || url).replace(/"/g, '&quot;');
-        return `<a href="${rawAttr}" class="md-link md-file-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}"${titleAttr}>${label}</a>`;
+        let specAttr = '';
+        if (spec) {
+            // JSON in a double-quoted attribute — HTML-escape so the inner
+            // quotes don't truncate it. getAttribute() returns the decoded value.
+            const sp = JSON.stringify({ type: spec.type, value: spec.value })
+                .replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+                .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            specAttr = ` data-target="${sp}"`;
+        }
+        return `<a href="${rawAttr}" class="md-link md-file-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}"${specAttr}${titleAttr}>${label}</a>`;
     });
     s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');
     s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
@@ -1037,9 +1116,21 @@ if (typeof document !== 'undefined' && !window._mdFileLinkObserver) {
         if (!a) return;
         e.preventDefault();
         const path = a.getAttribute('data-file-path') || a.getAttribute('data-raw-path');
-        if (path && typeof window.openFileTab === 'function') {
-            window.openFileTab(path);   // switchTab routes to the right viewer by type
+        if (!path || typeof window.openFileTab !== 'function') return;
+        // Optional deep-link target: data-target = JSON { type, value }.
+        let opts = {};
+        const rawTarget = a.getAttribute('data-target');
+        if (rawTarget) {
+            try {
+                const t = JSON.parse(rawTarget);
+                if (t && t.type === 'line') {
+                    opts.line = parseInt(String(t.value), 10);
+                } else if (t && t.type === 'heading' && t.value) {
+                    opts.heading = t.value;
+                }
+            } catch (_) { /* ignore malformed target */ }
         }
+        window.openFileTab(path, opts);   // switchTab routes to the right viewer by type
     }, true);
 }
 

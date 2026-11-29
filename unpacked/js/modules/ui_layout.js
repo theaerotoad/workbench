@@ -2048,6 +2048,55 @@ async function switchTab(tabId, opts = {}) {
             persistTabState();
         };
 
+        // Deep-link from a Markdown file link: file.md:12 (line), file.md:12-40
+        // (jump to the top line of the range — no selection, to avoid accidental
+        // edits), or file.md#Heading (scroll to the heading in the rendered view).
+        const applyFileDeepLink = () => {
+            const line = opts && Number.isFinite(parseInt(opts.line, 10)) ? parseInt(opts.line, 10) : null;
+            const heading = opts && typeof opts.heading === 'string' ? opts.heading : null;
+            if (line != null && line >= 1 && monacoEditor) {
+                // A line target needs the source: force Edit mode if not already there.
+                if (state.editorViewMode === 'render') {
+                    setEditorSubView('edit', { filepath: tabId, focus: false, skipPersist: true });
+                }
+                requestAnimationFrame(() => {
+                    try {
+                        const model = monacoEditor.getModel();
+                        const last = model ? model.getLineCount() : 1;
+                        const ln = Math.max(1, Math.min(line, last));
+                        const col = model ? Math.max(1, model.getLineMaxColumn(ln)) : 1;
+                        monacoEditor.setPosition({ lineNumber: ln, column: col });
+                        monacoEditor.revealLineInCenterIfOutsideViewport(ln);
+                    } catch (_) {}
+                });
+            } else if (heading) {
+                const md = document.getElementById('markdown-preview-container');
+                const slug = String(heading).toLowerCase().trim()
+                    .replace(/^[#.\s]+/, '')
+                    .replace(/[^a-z0-9\s-]/g, '')
+                    .trim().replace(/\s+/g, '-');
+                const findEl = (root) => {
+                    if (!root) return null;
+                    const hs = root.querySelectorAll('h1,h2,h3,h4,h5,h6');
+                    for (const h of hs) {
+                        const t = (h.textContent || '').trim().toLowerCase();
+                        if (t === heading || t.replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-') === slug) return h;
+                    }
+                    return null;
+                };
+                const scrollEl = (el) => { try { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) {} };
+                const elNow = findEl(md);
+                if (elNow) { scrollEl(elNow); return; }
+                // Render view renders asynchronously; poll briefly for the heading.
+                let tries = 0;
+                (function poll() {
+                    const el = findEl(md);
+                    if (el) { scrollEl(el); return; }
+                    if (tries++ < 60) setTimeout(poll, 30);
+                })();
+            }
+        };
+
         // Fast path: if Monaco model already exists and its backing cache is still valid, activate immediately
         if (typeof monacoModels !== 'undefined' && monacoModels.has(tabId) && (isFileDirty(tabId) || registry.files[tabId] !== undefined)) {
             if (monacoEditor) {
@@ -2059,6 +2108,7 @@ async function switchTab(tabId, opts = {}) {
             }
 
             activateTextOrRenderedView();
+            applyFileDeepLink();
 
             if (focusChat && !opts.keepFocus && window.focusPrompt) {
                 window.focusPrompt();
@@ -2159,6 +2209,7 @@ async function switchTab(tabId, opts = {}) {
         }
 
         activateTextOrRenderedView();
+        applyFileDeepLink();
 
         if (focusChat && !opts.keepFocus && window.focusPrompt) {
             window.focusPrompt();
