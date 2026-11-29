@@ -235,6 +235,9 @@ Context & Configuration
 
 - api.mode string Active execution mode: "plan", "ask", or "code".
 - api.planFile string Path to implementation plan file (".agent_plan.md").
+- api.wsKey string Stable identifier for the currently open workspace (useful
+    for isolating per-workspace state or respawning nested workers across
+    workspace switches).
 - api.hasVision boolean True when the session's active model supports vision
     (useful for tools with `require_vision: false` that optionally emit images).
 - api.getSetting(key) -> Promise<any> Retrieves setting value defined in
@@ -279,6 +282,16 @@ Networking & Model Delegation
     string } | { error: string }> Executes a model call via host authorization
     for a model assigned via a "model" setting. opts: { path: string, body:
     string, timeoutMs?: number }.
+
+Restricted Internal Host APIs
+
+- api.gitStore(op, params?) -> Promise<Object> Restricted internal host bridge
+    reserved exclusively for `bash_run` and `bash_git` (all other tools are
+    rejected host-side). Mediates local `.git/` access (`probe`, `manifest`,
+    `readBytes`, `writeBatch`, `deleteBatch`) and IndexedDB virtual Git
+    snapshots (`virtualLoad`, `virtualSave`, `virtualClear`) while enforcing
+    `.git/hooks/**` blocks, `.git/config` sanitization and write protection,
+    read-only lease checks, and crash-safe Git flush ordering.
 
 7. Handler Return Values
 

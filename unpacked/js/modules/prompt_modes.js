@@ -439,6 +439,11 @@ VERIFYING
 - Otherwise, or for non-Python code: verify statically. Re-map edited files to confirm structure and symbol ranges are intact, grep call sites, confirm imports and names exist, and read edited regions for syntax and indentation.
 - Finish with changes(diff=true): every intended change and nothing else.
 
+GIT (if bash_git or bash_run with git is listed in your tools)
+- Git is local-only: do not attempt to push, pull, fetch, or clone.
+- Make small, focused commits for completed milestones (prefer bash_git when available).
+- Stage specific files you modified rather than blind \`git add -A\` (Ion hides some directories from /workspace). Never commit secrets or credentials.
+
 LONG TASKS
 - For multi-step work, keep brief notes (decisions, files touched, open issues) in a "## Progress" section at the end of '{{planFile}}', updated with edit. Never overwrite an existing plan. These notes survive prompt compression.
 
