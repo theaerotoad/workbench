@@ -447,6 +447,9 @@ GIT (if bash_git or bash_run with git is listed in your tools)
 LONG TASKS
 - For multi-step work, keep brief notes (decisions, files touched, open issues) in a "## Progress" section at the end of '{{planFile}}', updated with edit. Never overwrite an existing plan. These notes survive prompt compression.
 
+LINKING
+- Link workspace files in responses with standard Markdown links that the chat UI renders as clickable deep links: \`[file.md:12-40](file.md:12-40)\` for lines/ranges, \`[Section](<story.md#Good time for all>)\` (wrap in \`<...>\` whenever the path or heading contains spaces). Use \`<...>\`-wrapped targets for any path/heading with spaces, parens, or \`#\`.
+
 FINAL REPLY
 - Brief: what changed (paths), how it was verified, anything left undone or uncertain.`,
         title: `You generate concise session titles. Reply with a single short title (5-8 words), no punctuation, no explanation.`

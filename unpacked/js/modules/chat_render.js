@@ -248,6 +248,7 @@ function hashString(str) {
     }
     return Math.abs(hash).toString(36);
 }
+window.hashString = hashString;
 
 function getMermaidTheme() {
     return document.documentElement.classList.contains('theme-light') ? 'default' : 'dark';
@@ -794,16 +795,14 @@ function extractFileLinkTarget(url) {
         heading = _safeDecodeURIComponent(path.slice(hashIdx + 1));
         path = path.slice(0, hashIdx);
     }
-    const colonIdx = path.lastIndexOf(':');
-    if (colonIdx !== -1) {
-        const after = path.slice(colonIdx + 1);
-        if (/^\d+$/.test(after)) {
-            line = after;
-            path = path.slice(0, colonIdx);
-        } else if (/^\d+-\d+$/.test(after)) {
-            line = after; // range; consumer jumps to the first line
-            path = path.slice(0, colonIdx);
-        }
+    if (heading) {
+        heading = heading.replace(/^#+\s*/, '').trim();
+    }
+    // Support :12, :12-40, :12:5 (line:col), and :L12 / :L12-L40 line suffixes.
+    const lineSuffix = path.match(/:L?(\d+)(?:-L?(\d+)|:\d+)?$/i);
+    if (lineSuffix) {
+        line = lineSuffix[2] ? `${lineSuffix[1]}-${lineSuffix[2]}` : lineSuffix[1];
+        path = path.slice(0, lineSuffix.index);
     }
     // Support GitHub-style line fragments like file.js#L42 or file.js#L42-L80.
     if (!line && heading) {
@@ -840,12 +839,19 @@ function _parseMarkdownTarget(rawTarget) {
         url = angleMatch[1] ?? angleMatch[2] ?? '';
         title = angleMatch[3] ?? angleMatch[4] ?? angleMatch[5] ?? angleMatch[6] ?? '';
     } else {
-        const titleMatch = t.match(
-            /^(.+?)\s+(?:"([\s\S]*?)"|'([\s\S]*?)'|"([^"]*)"|'([^']*)')$/
-        );
-        if (titleMatch) {
-            url = titleMatch[1];
-            title = titleMatch[2] ?? titleMatch[3] ?? titleMatch[4] ?? titleMatch[5] ?? '';
+        // Only strip a trailing quoted title when the URL doesn't already contain
+        // a '#' fragment with spaces (e.g. story.md#What is "Good").
+        if (t.includes('#')) {
+            url = t;
+            title = '';
+        } else {
+            const titleMatch = t.match(
+                /^(.+?)\s+(?:"([\s\S]*?)"|'([\s\S]*?)'|"([^"]*)"|'([^']*)')$/
+            );
+            if (titleMatch) {
+                url = titleMatch[1];
+                title = titleMatch[2] ?? titleMatch[3] ?? titleMatch[4] ?? titleMatch[5] ?? '';
+            }
         }
     }
 
@@ -1155,6 +1161,19 @@ if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' &
 if (typeof document !== 'undefined' && !window._mdFileLinkObserver) {
     window._mdFileLinkObserver = true;
     document.addEventListener('click', (e) => {
+        const anchor = e.target && e.target.closest ? e.target.closest('a.md-anchor') : null;
+        if (anchor && anchor.closest('#markdown-preview-container')) {
+            const href = anchor.getAttribute('href') || '';
+            const frag = href.startsWith('#') ? href.slice(1) : '';
+            if (frag) {
+                e.preventDefault();
+                const md = document.getElementById('markdown-preview-container');
+                if (md && typeof window.scrollToMarkdownHeading === 'function') {
+                    window.scrollToMarkdownHeading(md, frag);
+                }
+                return;
+            }
+        }
         const a = e.target && e.target.closest ? e.target.closest('a.md-file-link') : null;
         if (!a) return;
         e.preventDefault();

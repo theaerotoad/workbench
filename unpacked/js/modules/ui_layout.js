@@ -1628,7 +1628,7 @@ function setEditorSubView(mode, opts = {}) {
     if (resolvedMode === 'render' && renderer) {
         const targetContainer = renderer.containerId ? document.getElementById(renderer.containerId) : null;
         if (targetContainer) targetContainer.style.display = 'block';
-        if (typeof renderer.render === 'function') {
+        if (typeof renderer.render === 'function' && !opts.skipInitialRender) {
             requestAnimationFrame(() => renderer.render(filepath));
         }
     } else {
@@ -1841,6 +1841,48 @@ window.isMediaTab = isMediaTab;
 // --- AST_EXPORTS_END ---
 
 // --- switchTab.js ---
+function normalizeHeadingSlug(str) {
+    return String(str || '')
+        .trim()
+        .replace(/^#+\s*/, '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s-]/gu, '')
+        .trim()
+        .replace(/[\s-]+/g, '-');
+}
+
+function findMarkdownHeadingElement(root, rawHeading) {
+    if (!root || !rawHeading) return null;
+    let decoded = String(rawHeading);
+    try { decoded = decodeURIComponent(decoded); } catch (_) {}
+    const targetText = decoded.replace(/^#+\s*/, '').trim().toLowerCase();
+    const targetSlug = normalizeHeadingSlug(decoded);
+    const headings = root.querySelectorAll('h1, h2, h3, h4, h5, h6');
+    for (const h of headings) {
+        const text = (h.textContent || '').trim().toLowerCase();
+        if (targetText && text === targetText) return h;
+        if (targetSlug && normalizeHeadingSlug(text) === targetSlug) return h;
+    }
+    return null;
+}
+
+function scrollToMarkdownHeading(mdContainer, rawHeading) {
+    if (!mdContainer || !rawHeading) return false;
+    const el = findMarkdownHeadingElement(mdContainer, rawHeading);
+    if (!el) return false;
+    const targetTop = Math.max(0, el.offsetTop - 16);
+    mdContainer.scrollTo({ top: targetTop, behavior: 'smooth' });
+    el.classList.remove('md-heading-flash');
+    void el.offsetWidth;
+    el.classList.add('md-heading-flash');
+    setTimeout(() => el.classList.remove('md-heading-flash'), 1400);
+    return true;
+}
+
+window.normalizeHeadingSlug = normalizeHeadingSlug;
+window.findMarkdownHeadingElement = findMarkdownHeadingElement;
+window.scrollToMarkdownHeading = scrollToMarkdownHeading;
+
 async function switchTab(tabId, opts = {}) {
     if (typeof tabId === 'string' && tabId.startsWith('render:')) {
         const targetPath = tabId.slice('render:'.length);
@@ -2035,7 +2077,14 @@ async function switchTab(tabId, opts = {}) {
             editorBinaryNotice.style.display = 'none';
             const renderer = getDocumentRenderer(tabId);
             state.tabViewModes = state.tabViewModes || {};
-            const requestedMode = opts.viewMode === 'preview' ? 'render' : opts.viewMode;
+            let requestedMode = opts.viewMode === 'preview' ? 'render' : opts.viewMode;
+            const lineNum = opts && Number.isFinite(parseInt(opts.line, 10)) ? parseInt(opts.line, 10) : null;
+            const hasHeading = opts && typeof opts.heading === 'string' && opts.heading.trim();
+            if (lineNum != null && lineNum >= 1) {
+                requestedMode = 'edit';
+            } else if (hasHeading && renderer?.id === 'markdown') {
+                requestedMode = 'render';
+            }
             const savedMode = state.tabViewModes[tabId];
             const targetMode = renderer
                 ? (requestedMode || savedMode || renderer.defaultView || 'edit')
@@ -2044,7 +2093,8 @@ async function switchTab(tabId, opts = {}) {
             const metaCtx = { kind: 'text' };
             _tabDocMetaCache.set(tabId, metaCtx);
             updateDocumentControlBar(tabId, metaCtx);
-            setEditorSubView(targetMode, { filepath: tabId, focus: !opts.keepFocus, skipPersist: true });
+            const deferRender = !!opts && ((lineNum != null && lineNum >= 1) || (hasHeading && targetMode === 'render'));
+            setEditorSubView(targetMode, { filepath: tabId, focus: !opts.keepFocus, skipPersist: true, skipInitialRender: deferRender });
             renderTabs();
             persistTabState();
         };
@@ -2052,55 +2102,44 @@ async function switchTab(tabId, opts = {}) {
         // Deep-link from a Markdown file link: file.md:12 (line), file.md:12-40
         // (jump to the top line of the range — no selection, to avoid accidental
         // edits), or file.md#Heading (scroll to the heading in the rendered view).
-        const applyFileDeepLink = () => {
+        const applyFileDeepLink = async () => {
             const line = opts && Number.isFinite(parseInt(opts.line, 10)) ? parseInt(opts.line, 10) : null;
-            const heading = opts && typeof opts.heading === 'string' ? opts.heading : null;
+            const heading = opts && typeof opts.heading === 'string' && opts.heading.trim() ? opts.heading.trim() : null;
+
             if (line != null && line >= 1 && monacoEditor) {
-                // A line target needs the source: force Edit mode if not already there.
-                if (state.editorViewMode === 'render') {
-                    setEditorSubView('edit', { filepath: tabId, focus: false, skipPersist: true });
+                if (state.editorViewMode !== 'edit') {
+                    setEditorSubView('edit', { filepath: tabId, focus: false, skipPersist: true, skipInitialRender: true });
                 }
                 requestAnimationFrame(() => {
+                    if (state.activeTab !== tabId || !monacoEditor) return;
                     try {
+                        monacoEditor.layout();
                         const model = monacoEditor.getModel();
                         const last = model ? model.getLineCount() : 1;
                         const ln = Math.max(1, Math.min(line, last));
-                        const col = model ? Math.max(1, model.getLineMaxColumn(ln)) : 1;
-                        monacoEditor.setPosition({ lineNumber: ln, column: col });
-                        monacoEditor.revealLineInCenterIfOutsideViewport(ln);
+                        monacoEditor.setPosition({ lineNumber: ln, column: 1 });
+                        monacoEditor.revealLineInCenter(ln);
+                        if (!opts.keepFocus) monacoEditor.focus();
+                        const decos = monacoEditor.deltaDecorations([], [{
+                            range: new MONACO.Range(ln, 1, ln, 1),
+                            options: { isWholeLine: true, className: 'editor-deeplink-flash' }
+                        }]);
+                        setTimeout(() => {
+                            try { monacoEditor.deltaDecorations(decos, []); } catch (_) {}
+                        }, 1400);
                     } catch (_) {}
                 });
-            } else if (heading) {
-                if (state.editorViewMode === 'edit' && getDocumentRenderer(tabId)?.id === 'markdown') {
-                    setEditorSubView('render', { filepath: tabId, focus: false, skipPersist: true });
-                }
+                return;
+            }
+
+            if (heading) {
                 const md = document.getElementById('markdown-preview-container');
-                let decodedHeading = heading;
-                try { decodedHeading = decodeURIComponent(heading); } catch (_) {}
-                const headingLower = String(decodedHeading).trim().toLowerCase();
-                const slug = headingLower
-                    .replace(/^[#.\s]+/, '')
-                    .replace(/[^a-z0-9\s-]/g, '')
-                    .trim().replace(/\s+/g, '-');
-                const findEl = (root) => {
-                    if (!root) return null;
-                    const hs = root.querySelectorAll('h1,h2,h3,h4,h5,h6');
-                    for (const h of hs) {
-                        const t = (h.textContent || '').trim().toLowerCase();
-                        if (t === headingLower || t.replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-') === slug) return h;
-                    }
-                    return null;
-                };
-                const scrollEl = (el) => { try { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) {} };
-                const elNow = findEl(md);
-                if (elNow) { scrollEl(elNow); return; }
-                // Render view renders asynchronously; poll briefly for the heading.
-                let tries = 0;
-                (function poll() {
-                    const el = findEl(md);
-                    if (el) { scrollEl(el); return; }
-                    if (tries++ < 60) setTimeout(poll, 30);
-                })();
+                if (!md) return;
+                if (getDocumentRenderer(tabId)?.id === 'markdown') {
+                    await updateMarkdownPreview(tabId);
+                }
+                if (state.activeTab !== tabId || md.dataset.renderedPath !== tabId) return;
+                scrollToMarkdownHeading(md, heading);
             }
         };
 
@@ -2115,7 +2154,7 @@ async function switchTab(tabId, opts = {}) {
             }
 
             activateTextOrRenderedView();
-            applyFileDeepLink();
+            await applyFileDeepLink();
 
             if (focusChat && !opts.keepFocus && window.focusPrompt) {
                 window.focusPrompt();
@@ -2216,7 +2255,7 @@ async function switchTab(tabId, opts = {}) {
         }
 
         activateTextOrRenderedView();
-        applyFileDeepLink();
+        await applyFileDeepLink();
 
         if (focusChat && !opts.keepFocus && window.focusPrompt) {
             window.focusPrompt();
@@ -2345,10 +2384,10 @@ window.updateHtmlPreview = updateHtmlPreview;
 // --- AST_EXPORTS_END ---
 
 // --- updateMarkdownPreview.js ---
-async function updateMarkdownPreview(filepath, content) {
+async function updateMarkdownPreview(filepath, content, opts = {}) {
     const mdContainer = document.getElementById('markdown-preview-container');
     if (!mdContainer) return;
-    
+
     let latestContent = content;
     if (latestContent === undefined) {
         const model = typeof monacoModels !== 'undefined' ? monacoModels.get(filepath) : null;
@@ -2361,9 +2400,16 @@ async function updateMarkdownPreview(filepath, content) {
             latestContent = '';
         }
     }
-    
-    const scrollPos = mdContainer.scrollTop;
+
+    const renderKey = `${filepath}\0${latestContent.length}\0${typeof hashString === 'function' ? hashString(latestContent) : latestContent.slice(0, 128)}`;
+    if (!opts.force && mdContainer.dataset.renderedKey === renderKey && mdContainer.firstElementChild) {
+        return;
+    }
+
+    const scrollPos = mdContainer.dataset.renderedPath === filepath ? mdContainer.scrollTop : 0;
     mdContainer.innerHTML = `<div class="md-content">${window.formatMarkdownSnippet(latestContent, filepath)}</div>`;
+    mdContainer.dataset.renderedPath = filepath || '';
+    mdContainer.dataset.renderedKey = renderKey;
     mdContainer.scrollTop = scrollPos;
     if (window.resolveMarkdownImages) {
         await window.resolveMarkdownImages(mdContainer, filepath);

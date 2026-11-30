@@ -772,3 +772,13 @@ body.workspace-readonly #cmd:disabled {
     color: var(--primary); border-color: var(--primary);
     background: rgba(var(--primary-rgb, 80, 130, 255), 0.1);
 }
+
+.editor-deeplink-flash {
+    background: rgba(var(--primary-rgb, 56, 189, 248), 0.22);
+    transition: background 0.6s ease-out;
+}
+.md-heading-flash {
+    background: rgba(var(--primary-rgb, 56, 189, 248), 0.22);
+    border-radius: 4px;
+    transition: background 0.6s ease-out;
+}
