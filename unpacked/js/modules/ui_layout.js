@@ -1870,7 +1870,12 @@ function scrollToMarkdownHeading(mdContainer, rawHeading) {
     if (!mdContainer || !rawHeading) return false;
     const el = findMarkdownHeadingElement(mdContainer, rawHeading);
     if (!el) return false;
-    const targetTop = Math.max(0, el.offsetTop - 16);
+    // Scroll so the heading sits below the app top bar (not flush under it):
+    // targetTop should place el at ~48px from the container's visible top.
+    const containerRect = mdContainer.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const visibleOffset = elRect.top - containerRect.top;
+    const targetTop = Math.max(0, mdContainer.scrollTop + visibleOffset - 48);
     mdContainer.scrollTo({ top: targetTop, behavior: 'smooth' });
     el.classList.remove('md-heading-flash');
     void el.offsetWidth;
