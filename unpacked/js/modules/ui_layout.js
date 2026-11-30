@@ -72,13 +72,20 @@ async function applyBackgroundImage() {
  layer.style.setProperty('--bg-blur', `${blurPx}px`);
  layer.style.setProperty('--bg-brightness', `${brightnessVal}%`);
 
- if (!enabled || !bgPath) {
-        document.body.classList.remove('has-custom-bg');
-        layer.style.backgroundImage = 'none';
+    const revokeBgBlob = () => {
         if (_currentBgBlobUrl) {
+            if (typeof window.invalidateImageBlobCache === 'function') {
+                window.invalidateImageBlobCache(_currentBgBlobUrl);
+            }
             URL.revokeObjectURL(_currentBgBlobUrl);
             _currentBgBlobUrl = null;
         }
+    };
+
+ if (!enabled || !bgPath) {
+        document.body.classList.remove('has-custom-bg');
+        layer.style.backgroundImage = 'none';
+        revokeBgBlob();
         return;
     }
 
@@ -92,7 +99,7 @@ async function applyBackgroundImage() {
 
         if (src) {
             if (_currentBgBlobUrl && _currentBgBlobUrl !== src && _currentBgBlobUrl.startsWith('blob:')) {
-                URL.revokeObjectURL(_currentBgBlobUrl);
+                revokeBgBlob();
             }
             if (src.startsWith('blob:')) {
                 _currentBgBlobUrl = src;
@@ -102,19 +109,13 @@ async function applyBackgroundImage() {
         } else {
             document.body.classList.remove('has-custom-bg');
             layer.style.backgroundImage = 'none';
-            if (_currentBgBlobUrl) {
-                URL.revokeObjectURL(_currentBgBlobUrl);
-                _currentBgBlobUrl = null;
-            }
+            revokeBgBlob();
         }
     } catch (e) {
         console.warn('Failed to apply background image:', e);
         document.body.classList.remove('has-custom-bg');
         layer.style.backgroundImage = 'none';
-        if (_currentBgBlobUrl) {
-            URL.revokeObjectURL(_currentBgBlobUrl);
-            _currentBgBlobUrl = null;
-        }
+        revokeBgBlob();
     }
 }
 
@@ -2070,8 +2071,14 @@ async function switchTab(tabId, opts = {}) {
                     } catch (_) {}
                 });
             } else if (heading) {
+                if (state.editorViewMode === 'edit' && getDocumentRenderer(tabId)?.id === 'markdown') {
+                    setEditorSubView('render', { filepath: tabId, focus: false, skipPersist: true });
+                }
                 const md = document.getElementById('markdown-preview-container');
-                const slug = String(heading).toLowerCase().trim()
+                let decodedHeading = heading;
+                try { decodedHeading = decodeURIComponent(heading); } catch (_) {}
+                const headingLower = String(decodedHeading).trim().toLowerCase();
+                const slug = headingLower
                     .replace(/^[#.\s]+/, '')
                     .replace(/[^a-z0-9\s-]/g, '')
                     .trim().replace(/\s+/g, '-');
@@ -2080,7 +2087,7 @@ async function switchTab(tabId, opts = {}) {
                     const hs = root.querySelectorAll('h1,h2,h3,h4,h5,h6');
                     for (const h of hs) {
                         const t = (h.textContent || '').trim().toLowerCase();
-                        if (t === heading || t.replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-') === slug) return h;
+                        if (t === headingLower || t.replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-') === slug) return h;
                     }
                     return null;
                 };

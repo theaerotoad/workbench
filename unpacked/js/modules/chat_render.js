@@ -232,11 +232,12 @@ let mermaidProcessTimer = null;
 
 function unescapeHTML(str) {
     return String(str || '')
-        .replace(/</g, '<')
-        .replace(/>/g, '>')
-        .replace(/"/g, '"')
-        .replace(/'/g, "'")
-        .replace(/&/g, '&');
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&apos;/g, "'")
+        .replace(/&amp;/g, '&');
 }
 
 function hashString(str) {
@@ -500,12 +501,15 @@ window.renderSvgBlock = renderSvgBlock;
 // --- AST_EXPORTS_END ---
 
 // --- resolveRelativePath.js ---
-function resolveRelativePath(baseFileOrDir, relPath) {
+function resolveRelativePath(baseFileOrDir, relPath, opts = {}) {
     if (!relPath) return '';
     if (/^(?:https?:|data:|blob:|\/\/)/i.test(relPath)) return relPath;
 
-    let cleanRel = relPath.split('?')[0].split('#')[0];
-    try { cleanRel = decodeURIComponent(cleanRel); } catch (e) {}
+    let cleanRel = relPath;
+    if (!opts || !opts.alreadyCleaned) {
+        cleanRel = cleanRel.split('?')[0].split('#')[0];
+        try { cleanRel = decodeURIComponent(cleanRel); } catch (e) {}
+    }
 
     const isRootRelative = cleanRel.startsWith('/') || cleanRel.startsWith('\\');
     cleanRel = cleanRel.replace(/^[/\\]+/, '');
@@ -768,20 +772,26 @@ window.formatMarkdownSnippet = formatMarkdownSnippet;
 
 // Split a workspace-file link target into { path, spec }.
 //   "docs/note.md"      -> { path:"docs/note.md", spec:"" }
-//   "docs/note.md:42"   -> { path:"docs/note.md", spec:"42" }   (line)
-//   "docs/note.md:42-80"-> { path:"docs/note.md", spec:"42-80" }(range -> top of range)
-//   "docs/note.md#head" -> { path:"docs/note.md", spec:"#head" }(heading)
-//   "docs/note.md#head:3"-> { path:"docs/note.md", spec:"#head:3" }(heading + line)
-// A colon is treated as a line spec only when its value is numeric; a leading
-// # is a heading. A bare "file:with-colon" (non-numeric) is left as the path.
+//   "docs/note.md:42"   -> { path:"docs/note.md", spec:{type:'line',value:'42'} }
+//   "docs/note.md:42-80"-> { path:"docs/note.md", spec:{type:'line',value:'42-80'} }
+//   "docs/note.md#head" -> { path:"docs/note.md", spec:{type:'heading',value:'head'} }
+//   "docs/note.md#L42"  -> { path:"docs/note.md", spec:{type:'line',value:'42'} }
+function _safeDecodeURIComponent(str) {
+    if (typeof str !== 'string' || !str.includes('%')) return str;
+    try { return decodeURIComponent(str); } catch (_) { return str; }
+}
+
 function extractFileLinkTarget(url) {
     if (typeof url !== 'string') return { path: '', spec: '' };
-    let path = url;
+    let path = url.trim();
+    if (path.startsWith('<') && path.endsWith('>') && path.length > 2) {
+        path = path.slice(1, -1).trim();
+    }
     let heading = '';
     let line = '';
     const hashIdx = path.indexOf('#');
     if (hashIdx !== -1) {
-        heading = path.slice(hashIdx + 1);
+        heading = _safeDecodeURIComponent(path.slice(hashIdx + 1));
         path = path.slice(0, hashIdx);
     }
     const colonIdx = path.lastIndexOf(':');
@@ -795,10 +805,16 @@ function extractFileLinkTarget(url) {
             path = path.slice(0, colonIdx);
         }
     }
+    // Support GitHub-style line fragments like file.js#L42 or file.js#L42-L80.
+    if (!line && heading) {
+        const ghLine = heading.match(/^L(\d+)(?:-L?(\d+))?$/i);
+        if (ghLine) {
+            line = ghLine[2] ? `${ghLine[1]}-${ghLine[2]}` : ghLine[1];
+            heading = '';
+        }
+    }
+    path = _safeDecodeURIComponent(path);
     if (!path) return { path: '', spec: '' };
-    // spec: { type, value } — type is "line" (line or "start-end" range) or
-    // "heading" (text to find in the rendered doc). Ranges carry the full
-    // "start-end" string; the consumer jumps to the first line (no selection).
     let spec = '';
     if (line) spec = { type: 'line', value: line };
     else if (heading) spec = { type: 'heading', value: heading };
@@ -807,102 +823,123 @@ function extractFileLinkTarget(url) {
 
 window.extractFileLinkTarget = extractFileLinkTarget;
 
+// Parse the target inside (...) of a Markdown link or image.
+// formatMarkdownSnippet() runs escapeHTML() before inlineMarkdown(), so < > " '
+// arrive as &lt; &gt; &quot; &#39;. Accept both escaped and literal forms.
+function _parseMarkdownTarget(rawTarget) {
+    const t = String(rawTarget || '').trim();
+    if (!t) return { url: '', title: '' };
+
+    let url = t;
+    let title = '';
+
+    const angleMatch = t.match(
+        /^(?:<((?:[^&\n]|&(?!gt;))*?)>|<([^>\n]*?)>)(?:\s+(?:"([\s\S]*?)"|'([\s\S]*?)'|"([^"]*)"|'([^']*)'))?$/
+    );
+    if (angleMatch) {
+        url = angleMatch[1] ?? angleMatch[2] ?? '';
+        title = angleMatch[3] ?? angleMatch[4] ?? angleMatch[5] ?? angleMatch[6] ?? '';
+    } else {
+        const titleMatch = t.match(
+            /^(.+?)\s+(?:"([\s\S]*?)"|'([\s\S]*?)'|"([^"]*)"|'([^']*)')$/
+        );
+        if (titleMatch) {
+            url = titleMatch[1];
+            title = titleMatch[2] ?? titleMatch[3] ?? titleMatch[4] ?? titleMatch[5] ?? '';
+        }
+    }
+
+    url = unescapeHTML(url).trim();
+    title = unescapeHTML(title);
+    return { url, title };
+}
+
+// Target grammar supporting <...>-wrapped paths (with spaces / arbitrary parens)
+// as well as bare paths with spaces and one level of balanced parentheses.
+const _MD_TARGET_PART =
+    '(?:\\s*(?:<(?:[^&\\n]|&(?!gt;))*?>|<[^>\\n]*?>)(?:\\s+(?:"[^\\n]*?"|\'[^\\n]*?\'|"[^"\\n]*"|\'[^\'\\n]*\'))?\\s*|(?:[^()\\n]|\\([^()\\n]*\\))+)';
+const _MD_IMAGE_RE = new RegExp(`!\\[([^\\]\\n]*)\\]\\((${_MD_TARGET_PART})\\)`, 'g');
+const _MD_LINK_RE = new RegExp(`\\[((?:\\[[^\\]\\n]*\\]|[^\\]\\n])+)\\]\\((${_MD_TARGET_PART})\\)`, 'g');
+
 // --- inlineMarkdown.js ---
 function inlineMarkdown(text, basePath = "") {
     let s = text;
+    // Stash generated HTML tags so later emphasis rules (*, _, ~~) never corrupt
+    // href / src / data-file-path attributes containing underscores or tildes.
+    const htmlTags = [];
+    const stashTag = (tagHtml) => {
+        const idx = htmlTags.length;
+        htmlTags.push(tagHtml);
+        return `\u0000MDTAG${idx}\u0000`;
+    };
 
     // Parse images: ![alt](url "title")
-    s = s.replace(/!\[([^\]\n]*)\]\(([\s\S]*?)\)/g, (m, alt, target) => {
-        target = (target || '').trim();
-        if (!target) return m;
-
-        let url = target;
-        let title = '';
-        // Markdown allows <...>-wrapped targets (handles literal spaces): ![](<a b.png>).
-        if (url.startsWith('<')) {
-            const full = url;
-            const closeIdx = full.lastIndexOf('>');
-            if (closeIdx > 0) {
-                url = full.slice(1, closeIdx);
-                const tm = full.slice(closeIdx + 1).trim().match(/^(\s*)(?:"|')(.*?)["']\s*$/);
-                if (tm) title = tm[2] || '';
-            }
-        } else {
-            const titleMatch = url.match(/^([^\s]+)(?:\s+(?:"|'|["'])(.*?)(?:"|'|["']))?$/);
-            if (titleMatch) {
-                url = titleMatch[1];
-                title = titleMatch[2] || '';
-            }
-        }
-        url = url.trim();
-
-        if (/^javascript:/i.test(url.trim())) return escapeHTML(m);
+    s = s.replace(_MD_IMAGE_RE, (m, alt, target) => {
+        const { url, title } = _parseMarkdownTarget(target);
+        if (!url) return m;
+        if (/^[\s\x00-\x1f]*javascript:/i.test(url)) return m;
 
         const isWebOrData = /^(?:https?:|data:image\/|blob:|\/\/)/i.test(url);
-        const titleAttr = title ? ` title="${title.replace(/"/g, '"')}"` : '';
-        const altAttr = alt ? alt.replace(/"/g, '"') : '';
+        const titleAttr = title ? ` title="${escapeHTML(title)}"` : '';
+        const altAttr = escapeHTML(unescapeHTML(alt || ''));
 
         if (isWebOrData) {
-            return `<img class="md-image" src="${url}" alt="${altAttr}"${titleAttr} loading="lazy" referrerpolicy="no-referrer" onerror="this.classList.add('md-image-error');" />`;
+            return stashTag(`<img class="md-image" src="${escapeHTML(url)}" alt="${altAttr}"${titleAttr} loading="lazy" referrerpolicy="no-referrer" onerror="this.classList.add('md-image-error');" />`);
         } else {
             const fileBase = basePath || '';
             const resolvedPath = resolveRelativePath(fileBase, url);
-            const baseAttr = fileBase ? ` data-base-path="${fileBase.replace(/"/g, '"')}"` : '';
-            const resolvedAttr = resolvedPath ? ` data-resolved-path="${resolvedPath.replace(/"/g, '"')}"` : '';
+            const baseAttr = fileBase ? ` data-base-path="${escapeHTML(fileBase)}"` : '';
+            const resolvedAttr = resolvedPath ? ` data-resolved-path="${escapeHTML(resolvedPath)}"` : '';
+            const cachedUrl = (resolvedPath && typeof window.getCachedImageBlobUrl === 'function')
+                ? window.getCachedImageBlobUrl(resolvedPath)
+                : null;
+            if (cachedUrl) {
+                return stashTag(`<img class="md-image" src="${escapeHTML(cachedUrl)}" data-src="${escapeHTML(url)}"${resolvedAttr}${baseAttr} data-resolved="true" alt="${altAttr}"${titleAttr} loading="lazy" onerror="window.onMarkdownImageError && window.onMarkdownImageError(this)" />`);
+            }
             const placeholder = 'data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 1 1\'%3E%3C/svg%3E';
-            return `<img class="md-image md-image-loading" src="${placeholder}" data-src="${url.replace(/"/g, '"')}"${resolvedAttr}${baseAttr} alt="${altAttr}"${titleAttr} loading="lazy" onerror="window.onMarkdownImageError && window.onMarkdownImageError(this)" />`;
+            return stashTag(`<img class="md-image md-image-loading" src="${placeholder}" data-src="${escapeHTML(url)}"${resolvedAttr}${baseAttr} alt="${altAttr}"${titleAttr} loading="lazy" onerror="window.onMarkdownImageError && window.onMarkdownImageError(this)" />`);
         }
     });
 
     // Links: [label](url "title") — external, in-doc anchor, OR workspace file.
-    s = s.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, (m, label, target) => {
-        let url = (target || '').trim();
-        let title = '';
-        let spec = '';
-        // Markdown allows <...>-wrapped targets (handles literal spaces): [x](<a b.md>).
-        if (url.startsWith('<')) {
-            const full = url;
-            const closeIdx = full.lastIndexOf('>');
-            if (closeIdx > 0) {
-                url = full.slice(1, closeIdx);
-                const tm = full.slice(closeIdx + 1).trim().match(/^(\s*)(?:"|')(.*?)["']\s*$/);
-                if (tm) title = tm[2] || '';
-            }
-        } else {
-            const tm = url.match(/^([^\s]+)(?:\s+(?:"|')(.*?)["'])?$/);
-            if (tm) { url = tm[1]; title = tm[2] || ''; }
-        }
-        // Deep-link target: file:12 / file:12-40 (go to line / top of range) or
-        // file#heading (go to heading in the rendered doc).
-        const ds = extractFileLinkTarget(url);
-        url = ds.path;
-        spec = ds.spec;
-        if (!url) return m;
-        if (/^javascript:/i.test(url)) return escapeHTML(m);
-        const titleAttr = title ? ` title="${title.replace(/"/g, '&quot;')}"` : '';
+    s = s.replace(_MD_LINK_RE, (m, label, target) => {
+        const { url: rawUrl, title } = _parseMarkdownTarget(target);
+        if (!rawUrl) return m;
+        if (/^[\s\x00-\x1f]*javascript:/i.test(rawUrl)) return m;
+
+        const titleAttr = title ? ` title="${escapeHTML(title)}"` : '';
 
         // External / protocol links keep the previous behavior (open in new tab).
-        if (/^(?:https?:|mailto:|data:|\/\/)/i.test(url)) {
-            return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="md-link">${label}${titleAttr}</a>`;
+        if (/^(?:https?:|mailto:|data:|\/\/)/i.test(rawUrl)) {
+            const openTag = `<a href="${escapeHTML(rawUrl)}" target="_blank" rel="noopener noreferrer" class="md-link"${titleAttr}>`;
+            return `${stashTag(openTag)}${label}${stashTag('</a>')}`;
         }
         // Pure in-document anchor.
-        if (url.startsWith('#')) {
-            return `<a href="${url}" class="md-link md-anchor">${label}${titleAttr}</a>`;
+        if (rawUrl.startsWith('#')) {
+            const openTag = `<a href="${escapeHTML(rawUrl)}" class="md-link md-anchor"${titleAttr}>`;
+            return `${stashTag(openTag)}${label}${stashTag('</a>')}`;
         }
+
+        // Deep-link target: file:12 / file:12-40 / file#L12 (go to line / top of range)
+        // or file#heading (go to heading in the rendered doc).
+        const ds = extractFileLinkTarget(rawUrl);
+        const url = ds.path;
+        const spec = ds.spec;
+        if (!url) return m;
+
         // Workspace file link (resolve relative to the rendered doc's folder).
-        const resolved = resolveRelativePath(basePath, url);
-        const rawAttr = url.replace(/"/g, '&quot;');
-        const resAttr = (resolved || url).replace(/"/g, '&quot;');
+        const resolved = resolveRelativePath(basePath, url, { alreadyCleaned: true });
+        const filePath = resolved || url;
+        const hrefAttr = escapeHTML(encodeURI(filePath));
+        const rawAttr = escapeHTML(url);
+        const resAttr = escapeHTML(filePath);
         let specAttr = '';
         if (spec) {
-            // JSON in a double-quoted attribute — HTML-escape so the inner
-            // quotes don't truncate it. getAttribute() returns the decoded value.
-            const sp = JSON.stringify({ type: spec.type, value: spec.value })
-                .replace(/&/g, '&amp;').replace(/"/g, '&quot;')
-                .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const sp = escapeHTML(JSON.stringify({ type: spec.type, value: spec.value }));
             specAttr = ` data-target="${sp}"`;
         }
-        return `<a href="${rawAttr}" class="md-link md-file-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}"${specAttr}${titleAttr}>${label}</a>`;
+        const openTag = `<a href="${hrefAttr}" class="md-link md-file-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}"${specAttr}${titleAttr}>`;
+        return `${stashTag(openTag)}${label}${stashTag('</a>')}`;
     });
     s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');
     s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
@@ -910,6 +947,9 @@ function inlineMarkdown(text, basePath = "") {
     s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
     s = s.replace(/(^|[^\w])_([^_\n]+)_(?![\w])/g, (m, pre, inner) => `${pre}<em>${inner}</em>`);
     s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+    if (htmlTags.length) {
+        s = s.replace(/\u0000MDTAG(\d+)\u0000/g, (m, i) => htmlTags[Number(i)]);
+    }
     return s;
 }
 
@@ -922,6 +962,9 @@ function onMarkdownImageError(img) {
     if (!img) return;
     const rawSrc = img.getAttribute('data-src') || img.getAttribute('data-resolved-path');
     if (rawSrc && !/^(?:https?:|data:image\/|\/\/)/i.test(rawSrc)) {
+        if (img.src && img.src.startsWith('blob:') && typeof window.invalidateImageBlobCache === 'function') {
+            window.invalidateImageBlobCache(img.src);
+        }
         img.removeAttribute('data-resolved');
         img.classList.remove('md-image-error');
         img.classList.add('md-image-loading');
@@ -1115,8 +1158,15 @@ if (typeof document !== 'undefined' && !window._mdFileLinkObserver) {
         const a = e.target && e.target.closest ? e.target.closest('a.md-file-link') : null;
         if (!a) return;
         e.preventDefault();
-        const path = a.getAttribute('data-file-path') || a.getAttribute('data-raw-path');
+        let path = a.getAttribute('data-file-path') || a.getAttribute('data-raw-path');
         if (!path || typeof window.openFileTab !== 'function') return;
+        path = path.trim();
+        if (path.startsWith('<') && path.endsWith('>') && path.length > 2) {
+            path = path.slice(1, -1).trim();
+        }
+        if (path.includes('%') && !(typeof registry !== 'undefined' && registry?.meta?.[path])) {
+            try { path = decodeURIComponent(path); } catch (_) {}
+        }
         // Optional deep-link target: data-target = JSON { type, value }.
         let opts = {};
         const rawTarget = a.getAttribute('data-target');
@@ -1163,8 +1213,111 @@ function normalizeBlockHTML(html) {
         .trim();
 }
 
+function _mdImageStableKey(img) {
+    if (!img) return '';
+    return img.getAttribute('data-resolved-path')
+        || img.getAttribute('data-src')
+        || img.getAttribute('src')
+        || '';
+}
+
+// Incrementally reconcile a streaming markdown container so completed top-level
+// blocks stay untouched and already-loaded (or in-flight) <img> elements in a
+// changing block are transplanted instead of recreated, eliminating flicker.
+function patchMarkdownStream(container, html) {
+    if (!container) return;
+    const nextHtml = html || '';
+    if (container._lastStreamHTML === nextHtml) return;
+    container._lastStreamHTML = nextHtml;
+
+    const tpl = document.createElement('template');
+    tpl.innerHTML = nextHtml;
+    const newNodes = Array.from(tpl.content.childNodes);
+    const oldNodes = Array.from(container.childNodes);
+
+    let firstDiff = 0;
+    const minLen = Math.min(oldNodes.length, newNodes.length);
+    while (firstDiff < minLen) {
+        const oldN = oldNodes[firstDiff];
+        const newN = newNodes[firstDiff];
+        if (oldN.nodeType === 1 && newN.nodeType === 1) {
+            if (oldN._rawMdHtml !== undefined && oldN._rawMdHtml === newN.outerHTML) {
+                firstDiff++;
+                continue;
+            }
+        } else if (oldN.nodeType === 3 && newN.nodeType === 3 && oldN.nodeValue === newN.nodeValue) {
+            firstDiff++;
+            continue;
+        }
+        break;
+    }
+
+    const imgPool = new Map();
+    for (let i = firstDiff; i < oldNodes.length; i++) {
+        const oldN = oldNodes[i];
+        if (oldN.nodeType !== 1) continue;
+        const imgs = oldN.tagName === 'IMG' ? [oldN] : Array.from(oldN.querySelectorAll('img'));
+        for (const img of imgs) {
+            const key = _mdImageStableKey(img);
+            if (!key) continue;
+            const res = img.getAttribute('data-resolved');
+            const isReusable = res === 'true' || res === 'pending' || (!img.hasAttribute('data-src') && img.complete);
+            if (!isReusable) continue;
+            if (!imgPool.has(key)) imgPool.set(key, []);
+            imgPool.get(key).push(img);
+        }
+    }
+
+    const toInsert = [];
+    for (let i = firstDiff; i < newNodes.length; i++) {
+        const newN = newNodes[i];
+        if (newN.nodeType === 1) {
+            newN._rawMdHtml = newN.outerHTML;
+            if (imgPool.size > 0) {
+                if (newN.tagName === 'IMG') {
+                    const key = _mdImageStableKey(newN);
+                    const list = key ? imgPool.get(key) : null;
+                    if (list && list.length) {
+                        const existingImg = list.shift();
+                        if (newN.hasAttribute('alt')) existingImg.setAttribute('alt', newN.getAttribute('alt'));
+                        if (newN.hasAttribute('title')) existingImg.setAttribute('title', newN.getAttribute('title'));
+                        existingImg._rawMdHtml = newN._rawMdHtml;
+                        toInsert.push(existingImg);
+                        continue;
+                    }
+                } else {
+                    const newImgs = newN.querySelectorAll('img');
+                    for (const newImg of newImgs) {
+                        const key = _mdImageStableKey(newImg);
+                        const list = key ? imgPool.get(key) : null;
+                        if (list && list.length) {
+                            const existingImg = list.shift();
+                            if (newImg.hasAttribute('alt')) existingImg.setAttribute('alt', newImg.getAttribute('alt'));
+                            if (newImg.hasAttribute('title')) existingImg.setAttribute('title', newImg.getAttribute('title'));
+                            newImg.replaceWith(existingImg);
+                        }
+                    }
+                }
+            }
+        }
+        toInsert.push(newN);
+    }
+
+    for (let i = oldNodes.length - 1; i >= firstDiff; i--) {
+        if (oldNodes[i].parentNode === container) {
+            container.removeChild(oldNodes[i]);
+        }
+    }
+    const frag = document.createDocumentFragment();
+    for (const node of toInsert) {
+        frag.appendChild(node);
+    }
+    container.appendChild(frag);
+}
+
 // --- AST_EXPORTS_START ---
 window.normalizeBlockHTML = normalizeBlockHTML;
+window.patchMarkdownStream = patchMarkdownStream;
 // --- AST_EXPORTS_END ---
 
 // --- print.js ---

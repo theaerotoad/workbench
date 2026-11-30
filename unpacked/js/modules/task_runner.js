@@ -437,7 +437,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                                 runGen.currentAssistantDiv = streamDiv;
                             }
                             if (streamDiv) {
-                                streamDiv.innerHTML = normalizeBlockHTML(formatMarkdownSnippet(assistantText));
+                                patchMarkdownStream(streamDiv, normalizeBlockHTML(formatMarkdownSnippet(assistantText)));
                                 reorderSpinnerToBottom(runSessionId);
                                 smartScroll();
                             }
@@ -460,7 +460,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                             runGen.currentAssistantDiv = streamDiv;
                         }
                         if (streamDiv) {
-                            streamDiv.innerHTML = normalizeBlockHTML(formatMarkdownSnippet(assistantText));
+                            patchMarkdownStream(streamDiv, normalizeBlockHTML(formatMarkdownSnippet(assistantText)));
                         }
                     }
                     reorderSpinnerToBottom(runSessionId);

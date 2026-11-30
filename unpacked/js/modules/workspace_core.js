@@ -100,6 +100,8 @@ function closeWorkspace() {
     if (typeof hideWorkspacePopover === 'function') hideWorkspacePopover();
 
     window._bgBlobCache = null;
+    window._imageBlobCache = new Map();
+    window._imageBlobInflight = new Map();
     if (typeof applyBackgroundImage === 'function') {
         applyBackgroundImage();
     } else {

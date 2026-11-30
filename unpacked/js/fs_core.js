@@ -579,58 +579,116 @@ export async function readFileTextSniffed(file) {
     return { binary: false, text, encoding: s.encoding };
 }
 
+const IMAGE_BLOB_CACHE_MAX = 128;
+
+function _getImageBlobCache() {
+    if (!(window._imageBlobCache instanceof Map)) {
+        window._imageBlobCache = new Map();
+    }
+    return window._imageBlobCache;
+}
+
+function _getImageBlobInflight() {
+    if (!(window._imageBlobInflight instanceof Map)) {
+        window._imageBlobInflight = new Map();
+    }
+    return window._imageBlobInflight;
+}
+
+function _imageBlobCacheKeyAndHint(filepath) {
+    const wsKey = window.wsStorageName && window.rootHandle ? window.wsStorageName(window.rootHandle) : 'none';
+    const meta = registry.meta[filepath];
+    const fileRef = registry.files[filepath];
+    const epoch = window.wsMutationEpoch || 0;
+    const hint = meta
+        ? `${epoch}:${meta.size ?? ''}:${meta.mtime ?? ''}`
+        : `${epoch}:${fileRef ? (fileRef.size || fileRef.length || 0) : 0}`;
+    return { key: `${wsKey}\0${filepath}`, hint };
+}
+
+export function getCachedImageBlobUrl(filepath) {
+    if (!filepath) return null;
+    const fileRef = registry.files[filepath];
+    if (typeof fileRef === 'string' && fileRef.startsWith('data:')) {
+        return fileRef;
+    }
+    const cache = _getImageBlobCache();
+    const { key, hint } = _imageBlobCacheKeyAndHint(filepath);
+    const entry = cache.get(key);
+    if (entry && entry.hint === hint && entry.url) {
+        return entry.url;
+    }
+    return null;
+}
+
+export function invalidateImageBlobCache(urlOrPath) {
+    if (!urlOrPath || !(window._imageBlobCache instanceof Map)) return;
+    const suffix = '\0' + urlOrPath;
+    for (const [k, v] of window._imageBlobCache.entries()) {
+        if ((v && v.url === urlOrPath) || k.endsWith(suffix)) {
+            window._imageBlobCache.delete(k);
+        }
+    }
+}
+
 export async function readImageBlobUrl(filepath) {
- if (!filepath) return null;
+    if (!filepath) return null;
 
- const wsKey = window.wsStorageName && window.rootHandle ? window.wsStorageName(window.rootHandle) : 'none';
- const meta = registry.meta[filepath];
- const fileRef = registry.files[filepath];
- const cacheHint = meta ? meta.size : (fileRef ? (fileRef.size || fileRef.length) : 0);
+    const cached = getCachedImageBlobUrl(filepath);
+    if (cached) return cached;
 
- if (window._bgBlobCache && 
-  window._bgBlobCache.path === filepath && 
-  window._bgBlobCache.ws === wsKey && 
-  window._bgBlobCache.hint === cacheHint && 
-  window._bgBlobCache.url) {
-  return window._bgBlobCache.url;
- }
+    const { key, hint } = _imageBlobCacheKeyAndHint(filepath);
+    const inflightKey = `${key}\0${hint}`;
+    const inflight = _getImageBlobInflight();
+    if (inflight.has(inflightKey)) {
+        return inflight.get(inflightKey);
+    }
 
- if (typeof fileRef === 'string' && fileRef.startsWith('data:')) {
-  return fileRef;
- }
- try {
-  let blob = null;
-        if (window.rootHandle) {
-            try {
-                const handle = await getHandleByPath(filepath);
-                if (handle && typeof handle.getFile === 'function') {
-                    const file = await handle.getFile();
-                    const mime = file.type || (window.guessImageMimeType ? window.guessImageMimeType(filepath) : '') || 'image/png';
-                    blob = file.slice(0, file.size, mime);
-                }
-            } catch (e) {}
-        }
-        if (!blob && registry.files[filepath] !== undefined) {
-            const val = registry.files[filepath];
-            if (val instanceof Blob) {
-                blob = val;
-            } else if (typeof val === 'string' && val.startsWith('data:')) {
-                return val;
-            } else {
-                const mime = (window.guessImageMimeType ? window.guessImageMimeType(filepath) : '') || 'image/png';
-                blob = new Blob([val], { type: mime });
+    const loadPromise = (async () => {
+        try {
+            let blob = null;
+            if (window.rootHandle) {
+                try {
+                    const handle = await getHandleByPath(filepath);
+                    if (handle && typeof handle.getFile === 'function') {
+                        const file = await handle.getFile();
+                        const mime = file.type || (window.guessImageMimeType ? window.guessImageMimeType(filepath) : '') || 'image/png';
+                        blob = file.slice(0, file.size, mime);
+                    }
+                } catch (e) {}
             }
+            if (!blob && registry.files[filepath] !== undefined) {
+                const val = registry.files[filepath];
+                if (val instanceof Blob) {
+                    blob = val;
+                } else if (typeof val === 'string' && val.startsWith('data:')) {
+                    return val;
+                } else {
+                    const mime = (window.guessImageMimeType ? window.guessImageMimeType(filepath) : '') || 'image/png';
+                    blob = new Blob([val], { type: mime });
+                }
+            }
+            if (blob) {
+                const url = URL.createObjectURL(blob);
+                const cache = _getImageBlobCache();
+                if (cache.size >= IMAGE_BLOB_CACHE_MAX) {
+                    const oldestKey = cache.keys().next().value;
+                    if (oldestKey !== undefined) cache.delete(oldestKey);
+                }
+                cache.set(key, { hint, url });
+                return url;
+            }
+        } catch (e) {
+            console.warn('readImageBlobUrl error for', filepath, e);
+        } finally {
+            inflight.delete(inflightKey);
         }
-        if (blob) {
-         const url = URL.createObjectURL(blob);
-         window._bgBlobCache = { path: filepath, ws: wsKey, hint: cacheHint, url };
-         return url;
-        }
-       } catch (e) {
-        console.warn('readImageBlobUrl error for', filepath, e);
-       }
-       return null;
-      }
+        return null;
+    })();
+
+    inflight.set(inflightKey, loadPromise);
+    return loadPromise;
+}
 
 export async function readImageDataUrl(filepath) {
     if (!window.isImageFilePath(filepath)) return null;
@@ -1500,7 +1558,7 @@ Object.entries({
     fs,
     vfsChanged, vfsCheckName, vfsErr, vfsFlushIfDirty, vfsFlush, vfsSnapToken, vfsPutDir, vfsPutFile,
     vfsReadBlob, vfsRoot, vfsWrap, resolveRenamePaths, rawRename, writeAgentFileToDisk, writeDisk,
-    readFileTextSniffed, readImageDataUrl, readImageBlobUrl, sniffBytes, sniffWorkspaceFile,
+    readFileTextSniffed, readImageDataUrl, readImageBlobUrl, getCachedImageBlobUrl, invalidateImageBlobCache, sniffBytes, sniffWorkspaceFile,
     isBinaryByExtension, isBinaryContent, resolveIsBinary, encodeForDisk,
     getDirectoryHandleByPath, getHandleByPath, fileExistsOnDisk, workspaceDirExists,
     BINARY_BACKUP_MAX_FILE_BYTES, BINARY_BACKUP_MAX_SESSION_BYTES,

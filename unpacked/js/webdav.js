@@ -1,3 +1,7 @@
+function _encodeWebDAVPath(p) {
+    return String(p || '/').split('/').map(seg => encodeURIComponent(seg)).join('/');
+}
+
 class WebDAVHandle {
     constructor(url, path, auth, name, kind) {
         this.url = url.replace(/\/$/, '');
@@ -7,6 +11,9 @@ class WebDAVHandle {
         this.kind = kind;
         this.isWebDAV = true;
         this.isVirtual = false;
+    }
+    _requestUrl(suffix = '') {
+        return this.url + _encodeWebDAVPath(this.path + suffix);
     }
     get wsKey() {
         const cleanName = (this.name || 'webdav').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
@@ -36,7 +43,7 @@ class WebDAVHandle {
     async requestPermission() { return 'granted'; }
     async _checkExists(suffix) {
         try {
-            const resp = await fetch(this.url + this.path + suffix, { method: 'PROPFIND', headers: { ...this.getHeaders(), 'Depth': '0' }, cache: 'no-store' });
+            const resp = await fetch(this._requestUrl(suffix), { method: 'PROPFIND', headers: { ...this.getHeaders(), 'Depth': '0' }, cache: 'no-store' });
             if (resp.status === 404) return false;
             if (!resp.ok) throw new Error('WebDAV check failed: ' + resp.status);
             return true;
@@ -45,7 +52,7 @@ class WebDAVHandle {
     // Server-checked kind of this handle's path: 'file', 'directory', or null if missing.
     // Needed because getFileHandle/getDirectoryHandle are lazy and never confirm existence.
     async _statKind() {
-        const resp = await fetch(this.url + this.path, {
+        const resp = await fetch(this._requestUrl(), {
             method: 'PROPFIND',
             headers: { ...this.getHeaders(), 'Depth': '0' },
             cache: 'no-store'
@@ -60,7 +67,7 @@ class WebDAVHandle {
 class WebDAVFileHandle extends WebDAVHandle {
     constructor(url, path, auth, name) { super(url, path, auth, name, 'file'); }
     async getFile() {
-        const resp = await fetch(this.url + this.path, { headers: this.getHeaders(), cache: 'no-store' });
+        const resp = await fetch(this._requestUrl(), { headers: this.getHeaders(), cache: 'no-store' });
         if (resp.status === 404) {
             const err = new Error('WebDAV file not found: ' + this.name);
             err.name = 'NotFoundError';
@@ -72,8 +79,8 @@ class WebDAVFileHandle extends WebDAVHandle {
         return new File([blob], this.name, { type: blob.type, lastModified });
     }
     async move(parentHandle, newName) {
-        const destUrl = new URL(this.url + parentHandle.path + newName).href;
-        const resp = await fetch(this.url + this.path, {
+        const destUrl = new URL(this.url + _encodeWebDAVPath(parentHandle.path + newName)).href;
+        const resp = await fetch(this._requestUrl(), {
             method: 'MOVE',
             headers: { ...this.getHeaders(), 'Destination': destUrl, 'Overwrite': 'T' },
             cache: 'no-store'
@@ -95,7 +102,7 @@ class WebDAVFileHandle extends WebDAVHandle {
             abort: async () => {},
             close: async () => {
                 const blob = new Blob(parts);
-                const resp = await fetch(this.url + this.path, {
+                const resp = await fetch(this._requestUrl(), {
                     method: 'PUT',
                     headers: this.getHeaders(),
                     body: blob,
@@ -182,7 +189,9 @@ class WebDAVDirHandle extends WebDAVHandle {
     static async openOrCreate(url, basePath, rootPathStr, auth, customName, fallbackHost) {
         const normUrl = url.replace(/\/+$/, '');
         let base = (basePath && basePath.startsWith('/') ? basePath : '/' + (basePath || '')).replace(/\/+$/, '');
-        base = base ? base + '/' : '/';
+        base = base
+            ? '/' + base.split('/').filter(Boolean).map(s => { try { return decodeURIComponent(s); } catch (_) { return s; } }).join('/') + '/'
+            : '/';
 
         const segments = (rootPathStr || '')
             .replace(/\\/g, '/')
@@ -207,7 +216,7 @@ class WebDAVDirHandle extends WebDAVHandle {
         }
 
         // 1. Verify or create the base path
-        const baseResp = await fetch(normUrl + base, {
+        const baseResp = await fetch(normUrl + _encodeWebDAVPath(base), {
             method: 'PROPFIND',
             headers: { ...headers, 'Depth': '0' },
             cache: 'no-store'
@@ -220,7 +229,7 @@ class WebDAVDirHandle extends WebDAVHandle {
         }
         if (baseResp.status === 404) {
             if (base !== '/') {
-                const mkBase = await fetch(normUrl + base, {
+                const mkBase = await fetch(normUrl + _encodeWebDAVPath(base), {
                     method: 'MKCOL',
                     headers,
                     cache: 'no-store'
@@ -242,13 +251,13 @@ class WebDAVDirHandle extends WebDAVHandle {
             try { cleanSeg = decodeURIComponent(seg); } catch (_) {}
             currentPath += cleanSeg + '/';
 
-            const checkResp = await fetch(normUrl + currentPath, {
+            const checkResp = await fetch(normUrl + _encodeWebDAVPath(currentPath), {
                 method: 'PROPFIND',
                 headers: { ...headers, 'Depth': '0' },
                 cache: 'no-store'
             });
             if (checkResp.status === 404) {
-                const mkResp = await fetch(normUrl + currentPath, {
+                const mkResp = await fetch(normUrl + _encodeWebDAVPath(currentPath), {
                     method: 'MKCOL',
                     headers,
                     cache: 'no-store'
@@ -267,7 +276,7 @@ class WebDAVDirHandle extends WebDAVHandle {
     }
 
     async *entries() {
-        const resp = await fetch(this.url + this.path, {
+        const resp = await fetch(this._requestUrl(), {
             method: 'PROPFIND',
             headers: { ...this.getHeaders(), 'Depth': '1' },
             cache: 'no-store'
@@ -326,7 +335,7 @@ class WebDAVDirHandle extends WebDAVHandle {
         if (opts?.create) {
             const exists = await this._checkExists(name);
             if (!exists) {
-                const resp = await fetch(this.url + this.path + name, { method: 'PUT', headers: this.getHeaders(), body: '', cache: 'no-store' });
+                const resp = await fetch(this._requestUrl(name), { method: 'PUT', headers: this.getHeaders(), body: '', cache: 'no-store' });
                 if (!resp.ok) throw new Error('WebDAV create file failed: ' + resp.status);
             }
         }
@@ -337,7 +346,7 @@ class WebDAVDirHandle extends WebDAVHandle {
         if (opts?.create) {
             const exists = await this._checkExists(name + '/');
             if (!exists) {
-                const resp = await fetch(this.url + this.path + name + '/', { method: 'MKCOL', headers: this.getHeaders(), cache: 'no-store' });
+                const resp = await fetch(this._requestUrl(name + '/'), { method: 'MKCOL', headers: this.getHeaders(), cache: 'no-store' });
                 if (!resp.ok && resp.status !== 405) throw new Error('WebDAV MKCOL failed: ' + resp.status);
             }
         }
@@ -345,7 +354,7 @@ class WebDAVDirHandle extends WebDAVHandle {
     }
 
     async removeEntry(name, opts) {
-        const resp = await fetch(this.url + this.path + name, { method: 'DELETE', headers: this.getHeaders(), cache: 'no-store' });
+        const resp = await fetch(this._requestUrl(name), { method: 'DELETE', headers: this.getHeaders(), cache: 'no-store' });
         if (!resp.ok && resp.status !== 404) throw new Error('WebDAV DELETE failed: ' + resp.status);
     }
 }
