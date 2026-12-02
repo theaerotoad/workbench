@@ -102,14 +102,14 @@ const STARTER_WORKFLOW = {
 
 const VALID_INPUT_TYPES = new Set(["text", "textarea", "number", "boolean", "select", "file"]);
 
-function esc(str) {
-    return String(str == null ? "" : str).replace(/[&<>"']/g, (ch) => ({
-        "&": "&",
-        "<": "<",
-        ">": ">",
-        '"': """,
-        "'": "'"
-    }[ch]));
+function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[c]));
 }
 
 function formatDurationMs(ms) {
@@ -679,8 +679,11 @@ async function mount(root, api) {
 
     let settings = (await api.getAllSettings()) || {};
     let modelsList = [];
+    let modelsLoaded = false;
+    let historyLoaded = false;
     let initialActiveModel = null;
     let selectedDefaultModelId = "";
+    let userSelectedDefaultModel = false;
     let runStorageMode = ["per-run", "latest", "ephemeral"].includes(settings.defaultRunStorage)
         ? settings.defaultRunStorage
         : "per-run";
@@ -781,23 +784,44 @@ async function mount(root, api) {
         api.setActions(actions);
     }
 
-    async function loadModelsSnapshot() {
+    function applyDefaultModelSelection() {
+        const stillExists = selectedDefaultModelId && modelsList.some((m) => m.id === selectedDefaultModelId);
+        if (stillExists && userSelectedDefaultModel) return;
+
+        const wfModelSpec = workflow?.defaults?.model;
+        if (wfModelSpec && String(wfModelSpec).trim().toLowerCase() !== "active") {
+            const res = findModelMatch(modelsList, wfModelSpec, initialActiveModel);
+            selectedDefaultModelId = res.model ? res.model.id : "";
+            return;
+        }
+        if (stillExists) return;
+        if (initialActiveModel && modelsList.some((m) => m.id === initialActiveModel.id)) {
+            selectedDefaultModelId = initialActiveModel.id;
+        } else if (modelsList.length > 0) {
+            selectedDefaultModelId = modelsList[0].id;
+        } else {
+            selectedDefaultModelId = "";
+        }
+    }
+
+    async function loadModelsSnapshot({ notifyOnError = false } = {}) {
         try {
             const [list, active] = await Promise.all([api.listModels(), api.getActiveModel()]);
             modelsList = Array.isArray(list) ? list : [];
-            initialActiveModel = active || modelsList[0] || null;
-            if (!selectedDefaultModelId) {
-                const wfModelSpec = workflow?.defaults?.model;
-                if (wfModelSpec && String(wfModelSpec).trim().toLowerCase() !== "active") {
-                    const res = findModelMatch(modelsList, wfModelSpec, initialActiveModel);
-                    selectedDefaultModelId = res.model ? res.model.id : "";
-                } else if (initialActiveModel) {
-                    selectedDefaultModelId = initialActiveModel.id;
-                }
+            modelsLoaded = true;
+            if (!initialActiveModel && active) {
+                initialActiveModel = active;
+            } else if (!initialActiveModel && modelsList.length > 0) {
+                initialActiveModel = modelsList[0];
             }
+            applyDefaultModelSelection();
         } catch (err) {
+            console.error("[workflow_viewer] Failed to load models:", err);
             modelsList = [];
-            initialActiveModel = null;
+            modelsLoaded = false;
+            if (notifyOnError) {
+                api.showToast("Could not load models: " + (err?.message || String(err)), "error");
+            }
         }
     }
 
@@ -1690,6 +1714,7 @@ async function mount(root, api) {
                         <div class="wf-ctrl-group">
                             <span class="wf-ctrl-label">Model</span>
                             <select class="wf-select" data-default-model ${isRunning ? "disabled" : ""} title="Default model for steps set to 'active' (★ = active model when opened)">${defaultModelsHtml}</select>
+                            <button type="button" class="wf-btn wf-btn-sm" data-refresh-models ${isRunning ? "disabled" : ""} title="Refresh models list from Settings → Models">↻</button>
                         </div>
                         <div class="wf-ctrl-group">
                             <span class="wf-ctrl-label">Run Storage</span>
@@ -1748,7 +1773,14 @@ async function mount(root, api) {
 
         root.querySelector("[data-default-model]")?.addEventListener("change", (e) => {
             selectedDefaultModelId = e.target.value;
+            userSelectedDefaultModel = true;
             render();
+        });
+
+        root.querySelector("[data-refresh-models]")?.addEventListener("click", async () => {
+            await loadModelsSnapshot({ notifyOnError: true });
+            render();
+            api.showToast(`Loaded ${modelsList.length} model(s)`, "info");
         });
 
         root.querySelector("[data-run-storage]")?.addEventListener("change", (e) => {
@@ -2040,10 +2072,16 @@ async function mount(root, api) {
         initInputsFromWorkflow(initialOpen ? null : inputValues);
         initStepsFromWorkflow(!initialOpen);
 
-        if (initialOpen) {
+        if (!modelsLoaded || modelsList.length === 0) {
             await loadModelsSnapshot();
+        } else {
+            applyDefaultModelSelection();
+        }
+
+        if (initialOpen || !historyLoaded) {
             await loadRunHistoryList();
-            if (settings.autoLoadLatestRun !== false && runHistoryFiles.length > 0) {
+            historyLoaded = true;
+            if (initialOpen && settings.autoLoadLatestRun !== false && runHistoryFiles.length > 0) {
                 await loadSidecarRun(runHistoryFiles[0]);
                 updateDocBarActions();
                 return;
@@ -2091,6 +2129,7 @@ async function mount(root, api) {
         render();
     });
 
+    await loadModelsSnapshot();
     const initialText = await api.readText();
     await loadWorkflowFromText(initialText, { initialOpen: true });
 
