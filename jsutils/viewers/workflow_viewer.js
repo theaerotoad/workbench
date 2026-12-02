@@ -111,14 +111,14 @@ const VALID_INPUT_TYPES = new Set(["text", "textarea", "number", "boolean", "sel
 const DEFAULT_MAX_DYNAMIC_STEPS = 20;
 const HARD_MAX_DYNAMIC_STEPS = 50;
 
-function esc(str) {
-    return String(str == null ? "" : str).replace(/[&<>"']/g, (ch) => ({
-        "&": "&",
-        "<": "<",
-        ">": ">",
-        '"': """,
-        "'": "'"
-    }[ch]));
+function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[c]));
 }
 
 function formatDurationMs(ms) {
