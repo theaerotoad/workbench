@@ -792,3 +792,160 @@ body.workspace-readonly #cmd:disabled {
     border-radius: 4px;
     transition: background 0.6s ease-out;
 }
+
+/* ===== Sandboxed File-Type Viewer Surface ===== */
+#filetype-viewer-container,
+.filetype-viewer-surface {
+    display: none;
+    width: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+    background: var(--bg-main);
+}
+.filetype-viewer-frame {
+    width: 100%;
+    height: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
+    border: none;
+    display: block;
+    background: var(--bg-main);
+}
+.doc-bar-viewer-select {
+    height: 22px;
+    background: var(--bg-input);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 0 6px;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    outline: none;
+}
+.doc-bar-viewer-select:hover,
+.doc-bar-viewer-select:focus {
+    border-color: var(--primary);
+}
+
+/* ===== File Viewers Settings Pane ===== */
+.viewer-source-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+.viewer-subpane.active {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+.viewer-browse-toolbar {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+.viewer-browse-search {
+    flex: 1;
+    min-width: 0;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    color: var(--fg);
+    padding: 5px 8px;
+    border-radius: 4px;
+    font-family: inherit;
+    font-size: 12px;
+}
+.viewer-browse-search:focus {
+    outline: none;
+    border-color: var(--primary);
+}
+.viewer-browse-refresh {
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    color: var(--dim);
+    border-radius: 4px;
+    width: 28px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.viewer-browse-refresh:hover {
+    border-color: var(--border-highlight);
+    color: var(--fg);
+}
+.viewer-browse-refresh.spinning .icon {
+    animation: pdf-spin 0.9s linear infinite;
+}
+.viewer-browse-list {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-input);
+    min-height: 160px;
+    max-height: 320px;
+    overflow-y: auto;
+}
+.viewer-dropzone {
+    border: 1.5px dashed var(--border-highlight);
+    border-radius: 8px;
+    padding: 28px 18px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    text-align: center;
+    color: var(--dim);
+    background: var(--bg-input);
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+.viewer-dropzone:hover,
+.viewer-dropzone.dragover {
+    border-color: var(--primary);
+    color: var(--fg);
+    background: rgba(var(--primary-rgb, 56, 189, 248), 0.06);
+}
+.viewer-dropzone .icon {
+    font-size: 28px;
+    color: var(--primary);
+}
+.viewer-file-picked {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-input);
+}
+.viewer-modal-error {
+    display: none;
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 5px;
+    border: 1px solid rgba(248, 81, 73, 0.45);
+    background: rgba(248, 81, 73, 0.1);
+    color: var(--red, #f85149);
+    font-size: 11.5px;
+}
+.viewer-ext-badge {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--primary);
+    background: rgba(var(--primary-rgb, 56, 189, 248), 0.12);
+    border: 1px solid rgba(var(--primary-rgb, 56, 189, 248), 0.3);
+}
+html.theme-light .viewer-source-tabs,
+html.theme-light .viewer-browse-list,
+html.theme-light .viewer-dropzone,
+html.theme-light .viewer-file-picked {
+    background: var(--bg-panel);
+}
