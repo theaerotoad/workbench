@@ -539,7 +539,7 @@ async function mount(root, api) {
 
         .wf-steps-pane { flex: 1; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
         .wf-step-card {
-            border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel);
+            flex-shrink: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel);
             display: flex; flex-direction: column; overflow: hidden; transition: border-color 0.15s;
         }
         .wf-step-card.status-running { border-color: var(--primary); }
@@ -619,7 +619,9 @@ async function mount(root, api) {
             color: var(--dim); white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto;
         }
 
-        .wf-output-wrap { padding: 12px; min-height: 44px; background: var(--bg-main); }
+        .wf-output-wrap { padding: 12px; min-height: 44px; max-height: 420px; overflow: auto; background: var(--bg-main); }
+        .wf-step-card.status-running .wf-output-wrap { height: 340px; max-height: 340px; }
+        .wf-step-card.output-expanded .wf-output-wrap { height: auto; max-height: none; }
         .wf-output-empty { font-size: 12px; color: var(--dim); font-style: italic; }
         .wf-output-edit {
             width: 100%; min-height: 200px; padding: 10px; font-family: var(--font-mono); font-size: 12px;
@@ -695,6 +697,7 @@ async function mount(root, api) {
     let missingInputIds = new Set();
     let stepStates = {}; // stepId -> state object
     let stepModelOverrides = {}; // stepId -> '' (default) | model.id
+    let stepAutoSaveOverrides = {}; // stepId -> boolean
     let inputsCollapsedMobile = false;
 
     let runId = null;
@@ -733,6 +736,7 @@ async function mount(root, api) {
             inspectError: null,
             inspectPreview: null,
             editMode: false,
+            expanded: false,
             savePromptOpen: false,
             saveDraftPath: ""
         };
@@ -741,6 +745,14 @@ async function mount(root, api) {
     function ensureStepState(stepId) {
         if (!stepStates[stepId]) stepStates[stepId] = createEmptyStepState();
         return stepStates[stepId];
+    }
+
+    function isStepAutoSaveEnabled(step) {
+        if (!step) return false;
+        if (Object.prototype.hasOwnProperty.call(stepAutoSaveOverrides, step.id)) {
+            return !!stepAutoSaveOverrides[step.id];
+        }
+        return !!(step.output && step.output.autoSave);
     }
 
     function effectiveRunStorageMode() {
@@ -1181,6 +1193,8 @@ async function mount(root, api) {
 
         const outWrap = card.querySelector("[data-live-output]");
         if (outWrap && !st.editMode) {
+            const wasNearBottom = (outWrap.scrollHeight - outWrap.scrollTop - outWrap.clientHeight) < 48;
+            const prevScrollTop = outWrap.scrollTop;
             const fmt = (step?.output?.format || "markdown").toLowerCase();
             if (!st.output) {
                 outWrap.innerHTML = `<div class="wf-output-empty">Streaming…</div>`;
@@ -1189,6 +1203,7 @@ async function mount(root, api) {
             } else {
                 outWrap.innerHTML = `<pre class="wf-output-text">${esc(st.output)}</pre>`;
             }
+            outWrap.scrollTop = wasNearBottom ? outWrap.scrollHeight : prevScrollTop;
         }
     }
 
@@ -1282,12 +1297,13 @@ async function mount(root, api) {
             st.status = "done";
 
             // Tier 2 autoSave
-            if (step.output && step.output.autoSave && step.output.saveTo && !api.file.readOnly) {
+            if (isStepAutoSaveEnabled(step) && step.output && step.output.saveTo && !api.file.readOnly) {
                 try {
                     const savePath = resolveSaveToPath(step.output.saveTo);
                     if (savePath) {
                         const res = await api.writeRelatedFile(savePath, st.output, { rootRelative: true, sidecar: false });
                         st.savedTo = (res && res.path) ? res.path : savePath;
+                        api.showToast(`Auto-saved output to ${st.savedTo}`, "success");
                     }
                 } catch (saveErr) {
                     st.error = `Step completed, but autoSave failed: ${saveErr?.message || String(saveErr)}`;
@@ -1522,8 +1538,10 @@ async function mount(root, api) {
             ...modelsList.map((m) => `<option value="${esc(m.id)}" ${overrideVal === m.id ? "selected" : ""}>${esc(formatModelLabel(m))}</option>`)
         ].join("");
 
+        const autoSaveOn = isStepAutoSaveEnabled(step);
+
         return `
-            <div class="wf-step-card status-${esc(st.status)}" data-step-card="${esc(step.id)}">
+            <div class="wf-step-card status-${esc(st.status)}${st.expanded ? " output-expanded" : ""}" data-step-card="${esc(step.id)}">
                 <div class="wf-step-head">
                     <div class="wf-step-title-row">
                         <span class="wf-step-name">${esc(step.name || `Step ${idx + 1}`)}</span>
@@ -1537,6 +1555,7 @@ async function mount(root, api) {
                         <button type="button" class="wf-btn wf-btn-sm" data-run-step="${idx}" ${isRunning ? "disabled" : ""} title="Run only this step">Run Step</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-run-from="${idx}" ${isRunning ? "disabled" : ""} title="Run this step and all following steps">Run From Here</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-inspect-step="${esc(step.id)}" title="Inspect resolved messages & parameters">${st.inspectOpen ? "Hide Prompt" : "Inspect Prompt"}</button>
+                        <button type="button" class="wf-btn wf-btn-sm" data-toggle-expand="${esc(step.id)}" ${!st.output && st.status !== "running" ? "disabled" : ""} title="Toggle full height vs scrollable output">${st.expanded ? "Collapse" : "Expand"}</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-toggle-edit="${esc(step.id)}" ${isRunning ? "disabled" : ""} title="Edit step output manually">${st.editMode ? "Preview" : "Edit"}</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-copy-output="${esc(step.id)}" ${!st.output ? "disabled" : ""}>Copy</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-save-output="${esc(step.id)}" ${!st.output || api.file.readOnly ? "disabled" : ""}>Save</button>
@@ -1545,7 +1564,12 @@ async function mount(root, api) {
                 <div class="wf-step-subbar">
                     <div class="wf-step-meta-left">
                         <select class="wf-select" data-step-model="${esc(step.id)}" ${isRunning ? "disabled" : ""} title="Model for this step">${modelOptionsHtml}</select>
-                        ${saveTargetPreview ? `<span class="wf-stat-text" title="${step.output?.autoSave ? "Auto-saves here on completion" : "Default save path"}">${step.output?.autoSave ? "auto-save → " : "saveTo → "}${esc(saveTargetPreview)}</span>` : ""}
+                        ${saveTargetPreview ? `
+                            <label class="wf-check-label" title="${autoSaveOn ? "Will automatically write output to this file on completion" : "Check to automatically write output on completion, or click Save manually"}">
+                                <input type="checkbox" data-step-autosave="${esc(step.id)}" ${autoSaveOn ? "checked" : ""} ${api.file.readOnly || isRunning ? "disabled" : ""} />
+                                <span class="wf-stat-text">${autoSaveOn ? "Auto-save → " : "Save target → "}${esc(saveTargetPreview)}</span>
+                            </label>
+                        ` : ""}
                         ${st.savedTo ? `<button type="button" class="wf-save-link" data-open-file="${esc(st.savedTo)}" title="Open saved file in tab">Saved: ${esc(st.savedTo)}</button>` : ""}
                     </div>
                     <div class="wf-step-meta-right">
@@ -1683,6 +1707,22 @@ async function mount(root, api) {
             }).join("")
             : `<option value="">No models configured</option>`;
 
+        const prevStepsScroll = root.querySelector(".wf-steps-pane")?.scrollTop ?? 0;
+        const prevInputsScroll = root.querySelector(".wf-inputs-scroll")?.scrollTop ?? 0;
+        const prevCardScrolls = new Map();
+        root.querySelectorAll("[data-step-card]").forEach((card) => {
+            const sid = card.getAttribute("data-step-card");
+            if (!sid) return;
+            const outEl = card.querySelector("[data-live-output]");
+            const detEl = card.querySelector("[data-live-reasoning]");
+            const preEl = detEl?.querySelector(".wf-reasoning-body");
+            prevCardScrolls.set(sid, {
+                outTop: outEl ? outEl.scrollTop : 0,
+                reasoningOpen: detEl ? detEl.open : false,
+                reasoningTop: preEl ? preEl.scrollTop : 0
+            });
+        });
+
         const runHistoryOptions = [
             `<option value="" ${!selectedRunHistoryPath ? "selected" : ""}>Current session${runId ? ` (${runId})` : ""}</option>`,
             ...runHistoryFiles.map((fp) => {
@@ -1755,6 +1795,24 @@ async function mount(root, api) {
         `;
 
         bindDomEvents();
+
+        const nextStepsPane = root.querySelector(".wf-steps-pane");
+        if (nextStepsPane) nextStepsPane.scrollTop = prevStepsScroll;
+        const nextInputsScroll = root.querySelector(".wf-inputs-scroll");
+        if (nextInputsScroll) nextInputsScroll.scrollTop = prevInputsScroll;
+        root.querySelectorAll("[data-step-card]").forEach((card) => {
+            const sid = card.getAttribute("data-step-card");
+            const saved = sid && prevCardScrolls.get(sid);
+            if (!saved) return;
+            const outEl = card.querySelector("[data-live-output]");
+            if (outEl) outEl.scrollTop = saved.outTop;
+            const detEl = card.querySelector("[data-live-reasoning]");
+            if (detEl && saved.reasoningOpen) {
+                detEl.open = true;
+                const preEl = detEl.querySelector(".wf-reasoning-body");
+                if (preEl) preEl.scrollTop = saved.reasoningTop;
+            }
+        });
     }
 
     function bindDomEvents() {
@@ -1920,6 +1978,23 @@ async function mount(root, api) {
             const stepId = sel.getAttribute("data-step-model");
             sel.addEventListener("change", () => {
                 stepModelOverrides[stepId] = sel.value;
+                render();
+            });
+        });
+
+        root.querySelectorAll("[data-step-autosave]").forEach((cb) => {
+            const stepId = cb.getAttribute("data-step-autosave");
+            cb.addEventListener("change", () => {
+                stepAutoSaveOverrides[stepId] = !!cb.checked;
+                render();
+            });
+        });
+
+        root.querySelectorAll("[data-toggle-expand]").forEach((btn) => {
+            const stepId = btn.getAttribute("data-toggle-expand");
+            btn.addEventListener("click", () => {
+                const st = ensureStepState(stepId);
+                st.expanded = !st.expanded;
                 render();
             });
         });
