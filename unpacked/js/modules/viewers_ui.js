@@ -14,8 +14,13 @@
     const $ = (id) => document.getElementById(id);
 
     function esc(s) {
-        if (typeof window.escapeHTML === 'function') return window.escapeHTML(s);
-        return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&', '<': '<', '>': '>', '"': '"', "'": ''' }[c]));
+        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        }[c]));
     }
 
     function getBrowseLocation() {
