@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "title": "Dynamic Multi-Chapter Book Writer",
+  "description": "Generates a story arc and an LLM-defined sequence of chapter tasks with explicit context reuse, then writes each chapter and compiles a final epilogue.",
+  "defaults": {
+    "model": "active",
+    "autoProceed": false,
+    "params": {
+      "temperature": 0.7,
+      "max_completion_tokens": 4096
+    }
+  },
+  "inputs": [
+    {
+      "id": "premise",
+      "label": "Story Premise",
+      "type": "textarea",
+      "required": true,
+      "default": "A lone lighthouse technician on a tidally locked ocean moon intercepts a radio signal coming from beneath the seabed.",
+      "placeholder": "Describe the concept, tone, and protagonist..."
+    },
+    {
+      "id": "chapters",
+      "label": "Number of Chapters",
+      "type": "number",
+      "default": 5,
+      "min": 2,
+      "max": 12,
+      "step": 1
+    },
+    {
+      "id": "style",
+      "label": "Writing Style",
+      "type": "select",
+      "options": ["Cinematic Sci-Fi", "Literary & Atmospheric", "Fast-Paced Thriller", "Cozy Mystery"],
+      "default": "Cinematic Sci-Fi"
+    }
+  ],
+  "steps": [
+    {
+      "id": "outline",
+      "name": "1. Story Arc & Dynamic Chapter Plan",
+      "model": "active",
+      "system": "You are a master fiction architect. Reply with valid raw JSON ONLY—no markdown fences or commentary.",
+      "prompt": "Plan a {{inputs.chapters}}-chapter novella in a {{inputs.style}} style based on this premise:\n{{inputs.premise}}\n\nReturn a single JSON object with:\n- \"title\": string\n- \"story_arc\": string (high-level 3-act arc, central themes, and ending resolution)\n- \"characters\": string (concise dossier of key characters and voices)\n- \"tasks\": array of exactly {{inputs.chapters}} objects, one per chapter, each with:\n  - \"id\": \"ch_1\", \"ch_2\", etc.\n  - \"name\": \"Chapter N: <Title>\"\n  - \"filename\": \"ch-01.md\", \"ch-02.md\", etc.\n  - \"reuse\": array of context keys this chapter needs—always include \"outline.json.story_arc\" and \"outline.json.characters\", plus the summary keys of earlier chapters that matter (e.g. \"ch_1.json.summary\", \"ch_2.json.summary\")\n  - \"prompt\": detailed scene-by-scene writing brief for that chapter (3–5 sentences)",
+      "params": {
+        "temperature": 0.5
+      },
+      "pauseAfter": true,
+      "output": {
+        "format": "json",
+        "retryOnInvalidJson": 2
+      }
+    },
+    {
+      "id": "chapters",
+      "name": "2. Write Chapters (LLM-Spawned)",
+      "dynamicSteps": {
+        "from": "steps.outline.json.tasks",
+        "maxSteps": 15,
+        "system": "You are a novelist writing in a {{inputs.style}} style. Maintain strict continuity with the Reused Context. Reply with valid raw JSON ONLY: {\"prose\": \"full chapter in Markdown\", \"summary\": \"3-sentence continuity summary of key plot developments and character states\"}.",
+        "promptSuffix": "Write this chapter (roughly 600–900 words of rich prose) and return the JSON object with \"prose\" and \"summary\".",
+        "saveDir": "book",
+        "saveField": "prose",
+        "autoSave": true,
+        "pauseAfter": false,
+        "params": {
+          "temperature": 0.8
+        }
+      },
+      "output": {
+        "format": "json",
+        "retryOnInvalidJson": 1
+      }
+    },
+    {
+      "id": "blurbs",
+      "name": "3. Back-Cover Blurb & Editorial Summary",
+      "model": "active",
+      "system": "You are a sharp book editor.",
+      "prompt": "Using the story arc and all finished chapter summaries below, write:\n1. A compelling 150-word back-cover blurb for \"{{steps.outline.json.title}}\".\n2. A concise continuity check noting whether every thread in the story arc paid off.\n\n--- Story Arc ---\n{{steps.outline.json.story_arc}}\n\n--- Chapter JSON Outputs ---\n{{steps.chapters.json}}",
+      "params": {
+        "temperature": 0.5
+      },
+      "output": {
+        "format": "markdown",
+        "saveTo": "book/00-blurb-and-notes.md",
+        "autoSave": true
+      }
+    }
+  ]
+}

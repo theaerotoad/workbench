@@ -1,7 +1,7 @@
 const VIEWER_META = {
     id: "workflow_viewer",
     name: "Workflow",
-    description: "Clean-room multi-step LLM workflow runner for *.wf.json files with inputs, live streaming, human-in-the-loop editing, and run sidecars.",
+    description: "Clean-room multi-step LLM workflow runner for *.wf.json files with inputs, JSON field extraction, dynamic/forEach step spawning, auto-proceed, live streaming, and run sidecars.",
     icon: "account_tree",
     color: "var(--magenta)",
     extensions: [".wf.json"],
@@ -30,6 +30,13 @@ const VIEWER_META = {
             type: "boolean",
             default: false,
             description: "Store verbatim {{file:...}} contents in .wf.run.json sidecars instead of compact path/size references."
+        },
+        {
+            key: "defaultAutoProceed",
+            label: "Auto-proceed by default",
+            type: "boolean",
+            default: false,
+            description: "Skip pauseAfter checkpoints automatically unless overridden by the workflow or header toggle."
         }
     ]
 };
@@ -101,15 +108,17 @@ const STARTER_WORKFLOW = {
 };
 
 const VALID_INPUT_TYPES = new Set(["text", "textarea", "number", "boolean", "select", "file"]);
+const DEFAULT_MAX_DYNAMIC_STEPS = 20;
+const HARD_MAX_DYNAMIC_STEPS = 50;
 
-function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;'
-    }[c]));
+function esc(str) {
+    return String(str == null ? "" : str).replace(/[&<>"']/g, (ch) => ({
+        "&": "&",
+        "<": "<",
+        ">": ">",
+        '"': """,
+        "'": "'"
+    }[ch]));
 }
 
 function formatDurationMs(ms) {
@@ -138,6 +147,16 @@ function formatTokens(usage) {
     return `${total.toLocaleString()} tok (${p.toLocaleString()} in / ${c.toLocaleString()} out)`;
 }
 
+function addUsage(a, b) {
+    if (!a) return b ? { ...b } : null;
+    if (!b) return { ...a };
+    const p = (a.prompt_tokens || 0) + (b.prompt_tokens || 0);
+    const c = (a.completion_tokens || 0) + (b.completion_tokens || 0);
+    const t = (a.total_tokens || ((a.prompt_tokens || 0) + (a.completion_tokens || 0)))
+        + (b.total_tokens || ((b.prompt_tokens || 0) + (b.completion_tokens || 0)));
+    return { prompt_tokens: p, completion_tokens: c, total_tokens: t || (p + c) };
+}
+
 function makeRunId() {
     const d = new Date();
     const pad = (n) => String(n).padStart(2, "0");
@@ -164,6 +183,138 @@ function sanitizePathSegmentValue(val) {
         .replace(/\s+/g, "-")
         .replace(/-+/g, "-")
         .replace(/^-+|-+$/g, "");
+}
+
+function sanitizeFilenameSegment(seg) {
+    return String(seg == null ? "" : seg)
+        .replace(/\.\.+/g, ".")
+        .replace(/[^a-zA-Z0-9._-]/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^[.-]+|[.-]+$/g, "");
+}
+
+function sanitizeIdentifier(raw, fallback) {
+    let s = String(raw || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_").replace(/_+/g, "_");
+    if (!s || !/^[a-zA-Z_]/.test(s)) s = fallback;
+    return s;
+}
+
+function extractJsonFromText(rawText) {
+    const src = String(rawText || "").trim();
+    if (!src) return { ok: false, error: "Output is empty." };
+
+    try {
+        return { ok: true, value: JSON.parse(src), rawJson: src };
+    } catch (_) {}
+
+    // Try fenced ```json ... ``` or ``` ... ``` block
+    const fenceRe = /```(?:json)?\s*\n?([\s\S]*?)\n?```/gi;
+    let fenceMatch;
+    while ((fenceMatch = fenceRe.exec(src)) !== null) {
+        const inner = fenceMatch[1].trim();
+        if (!inner) continue;
+        try {
+            return { ok: true, value: JSON.parse(inner), rawJson: inner };
+        } catch (_) {}
+    }
+
+    // Scan for outermost balanced JSON object or array
+    const firstObj = src.indexOf("{");
+    const firstArr = src.indexOf("[");
+    const starts = [firstObj, firstArr].filter((i) => i >= 0).sort((a, b) => a - b);
+
+    for (const start of starts) {
+        const openCh = src[start];
+        const closeCh = openCh === "{" ? "}" : "]";
+        let depth = 0;
+        let inStr = false;
+        let escaped = false;
+        for (let i = start; i < src.length; i++) {
+            const ch = src[i];
+            if (inStr) {
+                if (escaped) {
+                    escaped = false;
+                } else if (ch === "\\") {
+                    escaped = true;
+                } else if (ch === '"') {
+                    inStr = false;
+                }
+                continue;
+            }
+            if (ch === '"') {
+                inStr = true;
+            } else if (ch === openCh) {
+                depth++;
+            } else if (ch === closeCh) {
+                depth--;
+                if (depth === 0) {
+                    const candidate = src.slice(start, i + 1);
+                    try {
+                        return { ok: true, value: JSON.parse(candidate), rawJson: candidate };
+                    } catch (_) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    try {
+        JSON.parse(src);
+    } catch (err) {
+        return { ok: false, error: err?.message || "Invalid JSON." };
+    }
+    return { ok: false, error: "Invalid JSON." };
+}
+
+function resolveJsonPath(obj, pathStr) {
+    if (obj === undefined || obj === null) return { found: false, value: undefined };
+    const raw = String(pathStr || "").trim();
+    if (!raw) return { found: true, value: obj };
+
+    const tokens = [];
+    const re = /([^.[\]]+)|\[(\d+|"[^"]*"|'[^']*')\]/g;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+        if (m[1] !== undefined) {
+            tokens.push(m[1]);
+        } else if (m[2] !== undefined) {
+            const inner = m[2];
+            if ((inner.startsWith('"') && inner.endsWith('"')) || (inner.startsWith("'") && inner.endsWith("'"))) {
+                tokens.push(inner.slice(1, -1));
+            } else {
+                tokens.push(inner);
+            }
+        }
+    }
+
+    let cur = obj;
+    for (const tok of tokens) {
+        if (cur === null || cur === undefined) return { found: false, value: undefined };
+        if (Array.isArray(cur)) {
+            const idx = Number(tok);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) {
+                return { found: false, value: undefined };
+            }
+            cur = cur[idx];
+        } else if (typeof cur === "object" && Object.prototype.hasOwnProperty.call(cur, tok)) {
+            cur = cur[tok];
+        } else {
+            return { found: false, value: undefined };
+        }
+    }
+    return { found: true, value: cur };
+}
+
+function stringifyTemplateValue(val) {
+    if (val === undefined || val === null) return "";
+    if (typeof val === "string") return val;
+    if (typeof val === "number" || typeof val === "boolean") return String(val);
+    return JSON.stringify(val, null, 2);
+}
+
+function isDynamicTemplateStep(step) {
+    return !!(step && (step.forEach || step.dynamicSteps));
 }
 
 function validateWorkflowSchema(raw) {
@@ -228,11 +379,35 @@ function validateWorkflowSchema(raw) {
             } else {
                 stepIds.add(st.id);
             }
+
             const hasPrompt = typeof st.prompt === "string" && st.prompt.length > 0;
             const hasMessages = Array.isArray(st.messages) && st.messages.length > 0;
-            if (!hasPrompt && !hasMessages) {
-                errors.push(`steps[${idx}] ("${st.id || idx}") must define either "prompt" or a non-empty "messages" array.`);
+            const hasForEach = st.forEach !== undefined;
+            const hasDynamicSteps = st.dynamicSteps !== undefined;
+
+            if (hasForEach && hasDynamicSteps) {
+                errors.push(`steps[${idx}] ("${st.id || idx}") cannot define both "forEach" and "dynamicSteps".`);
             }
+
+            if (hasForEach) {
+                if (!st.forEach || typeof st.forEach !== "object" || Array.isArray(st.forEach)) {
+                    errors.push(`steps[${idx}].forEach must be an object.`);
+                } else if (typeof st.forEach.from !== "string" || !st.forEach.from.trim()) {
+                    errors.push(`steps[${idx}].forEach.from must be a non-empty reference string (e.g. "steps.outline.json.chapters").`);
+                }
+                if (!hasPrompt && !hasMessages) {
+                    errors.push(`steps[${idx}] ("${st.id || idx}") with "forEach" must also define "prompt" or "messages".`);
+                }
+            } else if (hasDynamicSteps) {
+                if (!st.dynamicSteps || typeof st.dynamicSteps !== "object" || Array.isArray(st.dynamicSteps)) {
+                    errors.push(`steps[${idx}].dynamicSteps must be an object.`);
+                } else if (typeof st.dynamicSteps.from !== "string" || !st.dynamicSteps.from.trim()) {
+                    errors.push(`steps[${idx}].dynamicSteps.from must be a non-empty reference string (e.g. "steps.outline.json.tasks").`);
+                }
+            } else if (!hasPrompt && !hasMessages) {
+                errors.push(`steps[${idx}] ("${st.id || idx}") must define "prompt", "messages", "forEach", or "dynamicSteps".`);
+            }
+
             if (st.messages !== undefined) {
                 if (!Array.isArray(st.messages)) {
                     errors.push(`steps[${idx}].messages must be an array.`);
@@ -260,11 +435,7 @@ function renderInlineMarkdown(text) {
     };
 
     let s = esc(text);
-
-    // Inline code
     s = s.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code class="wf-inline-code">${code}</code>`));
-
-    // Links [label](url) - allow only http/https/mailto
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
         const cleanUrl = url.replace(/&/g, "&");
         if (/^(https?:|mailto:)/i.test(cleanUrl)) {
@@ -272,14 +443,10 @@ function renderInlineMarkdown(text) {
         }
         return label;
     });
-
-    // Bold & italic
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
     s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
     s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-
-    // Restore stashed fragments
     s = s.replace(/\u0000MD(\d+)\u0000/g, (_, idx) => stashed[Number(idx)] || "");
     return s;
 }
@@ -302,14 +469,11 @@ function renderMarkdown(mdText) {
 
     while (i < lines.length) {
         const line = lines[i];
-
-        // Blank line
         if (!line.trim()) {
             i++;
             continue;
         }
 
-        // Fenced code block
         const fenceMatch = line.match(/^\s*```([^\s`]*)\s*$/);
         if (fenceMatch) {
             const lang = fenceMatch[1] || "";
@@ -324,7 +488,6 @@ function renderMarkdown(mdText) {
             continue;
         }
 
-        // Heading
         const hMatch = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
         if (hMatch) {
             const lvl = hMatch[1].length;
@@ -333,14 +496,12 @@ function renderMarkdown(mdText) {
             continue;
         }
 
-        // Horizontal rule
         if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
             out.push("<hr />");
             i++;
             continue;
         }
 
-        // Blockquote
         if (/^\s*>\s?/.test(line)) {
             const bqLines = [];
             while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
@@ -351,7 +512,6 @@ function renderMarkdown(mdText) {
             continue;
         }
 
-        // Table
         if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
             const headers = splitRow(line);
             i += 2;
@@ -366,7 +526,6 @@ function renderMarkdown(mdText) {
             continue;
         }
 
-        // Unordered list
         if (/^\s*[-*+]\s+/.test(line)) {
             const items = [];
             while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
@@ -384,7 +543,6 @@ function renderMarkdown(mdText) {
             continue;
         }
 
-        // Ordered list
         if (/^\s*\d+\.\s+/.test(line)) {
             const items = [];
             while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
@@ -396,7 +554,6 @@ function renderMarkdown(mdText) {
             continue;
         }
 
-        // Paragraph
         const paraLines = [];
         while (
             i < lines.length &&
@@ -417,10 +574,10 @@ function renderMarkdown(mdText) {
     return out.join("\n");
 }
 
-function mergeParams(defaultParams, stepParams) {
+function mergeParams(...sources) {
     const out = {};
-    const apply = (src) => {
-        if (!src || typeof src !== "object" || Array.isArray(src)) return;
+    for (const src of sources) {
+        if (!src || typeof src !== "object" || Array.isArray(src)) continue;
         for (const [k, v] of Object.entries(src)) {
             if (v === undefined) continue;
             if (k === "extra" && v && typeof v === "object" && !Array.isArray(v)) {
@@ -429,9 +586,7 @@ function mergeParams(defaultParams, stepParams) {
                 out[k] = v;
             }
         }
-    };
-    apply(defaultParams);
-    apply(stepParams);
+    }
     return out;
 }
 
@@ -503,6 +658,7 @@ async function mount(root, api) {
         .wf-btn-success { background: rgba(63, 185, 80, 0.14); border-color: var(--green, #3fb950); color: var(--green, #3fb950); }
         .wf-btn-success:hover:not(:disabled) { background: rgba(63, 185, 80, 0.24); color: var(--green, #3fb950); border-color: var(--green, #3fb950); }
         .wf-check-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--dim); cursor: pointer; user-select: none; }
+        .wf-check-label.active-accent { color: var(--fg); font-weight: 500; }
         .wf-ro-pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(245, 158, 11, 0.16); color: var(--yellow, #f59e0b); border: 1px solid rgba(245, 158, 11, 0.35); }
 
         .wf-body { flex: 1; display: flex; min-height: 0; overflow: hidden; }
@@ -538,6 +694,16 @@ async function mount(root, api) {
         .wf-file-empty { padding: 8px; font-size: 11px; color: var(--dim); text-align: center; }
 
         .wf-steps-pane { flex: 1; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+        .wf-group-banner {
+            flex-shrink: 0; border: 1px dashed var(--border-highlight, var(--border)); border-radius: 8px;
+            background: rgba(168, 85, 247, 0.06); padding: 9px 12px; display: flex; flex-direction: column; gap: 6px;
+        }
+        .wf-group-banner.has-error { border-color: var(--red, #f85149); background: rgba(248, 81, 73, 0.08); }
+        .wf-group-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+        .wf-group-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .wf-group-meta { font-size: 11px; color: var(--dim); font-family: var(--font-mono); }
+        .wf-group-children { display: flex; flex-direction: column; gap: 12px; padding-left: 14px; border-left: 2px solid rgba(168, 85, 247, 0.35); }
+
         .wf-step-card {
             flex-shrink: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel);
             display: flex; flex-direction: column; overflow: hidden; transition: border-color 0.15s;
@@ -565,6 +731,7 @@ async function mount(root, api) {
         .wf-pill.error { border-color: var(--red, #f85149); color: var(--red, #f85149); background: rgba(248, 81, 73, 0.12); }
         .wf-pill.aborted { border-color: var(--dim); color: var(--dim); }
         .wf-pill.edited { border-color: var(--blue, #3b82f6); color: var(--blue, #3b82f6); background: rgba(59, 130, 246, 0.12); }
+        .wf-pill.dynamic { border-color: var(--magenta, #c084fc); color: var(--magenta, #c084fc); background: rgba(168, 85, 247, 0.12); }
         .wf-pill.warn { border-color: var(--yellow, #f59e0b); color: var(--yellow, #f59e0b); }
 
         .wf-step-subbar {
@@ -574,6 +741,8 @@ async function mount(root, api) {
         .wf-step-meta-left, .wf-step-meta-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .wf-step-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
         .wf-stat-text { font-family: var(--font-mono); font-size: 11px; color: var(--dim); }
+        .wf-reuse-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 5px 12px; border-bottom: 1px solid var(--border); background: rgba(128,128,128,0.025); font-size: 11px; }
+        .wf-reuse-chip { font-family: var(--font-mono); font-size: 10px; padding: 1px 6px; border-radius: 4px; background: var(--bg-input); border: 1px solid var(--border); color: var(--dim); }
         .wf-save-link {
             font-family: var(--font-mono); font-size: 11px; color: var(--blue, #60a5fa);
             cursor: pointer; background: none; border: none; padding: 0; text-decoration: underline;
@@ -589,8 +758,12 @@ async function mount(root, api) {
             padding: 8px 12px; background: rgba(248, 81, 73, 0.1); border-bottom: 1px solid rgba(248, 81, 73, 0.3);
             color: var(--red, #f85149); font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap;
         }
+        .wf-warn-banner {
+            padding: 6px 10px; border-radius: 5px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3);
+            color: var(--yellow, #f59e0b); font-size: 11px;
+        }
         .wf-save-inline {
-            display: flex; align-items: center; gap: 6px; padding: 7px 12px;
+            display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 7px 12px;
             border-bottom: 1px solid var(--border); background: var(--bg-main);
         }
         .wf-save-inline .wf-input { max-width: 360px; font-family: var(--font-mono); font-size: 11px; }
@@ -632,7 +805,7 @@ async function mount(root, api) {
             margin: 0; font-family: var(--font-mono); font-size: 12px; line-height: 1.5;
             white-space: pre-wrap; word-break: break-word; color: var(--fg);
         }
-        .wf-json-meta { font-size: 11px; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+        .wf-json-meta { font-size: 11px; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
         .wf-md { font-size: 13px; line-height: 1.55; color: var(--fg); word-break: break-word; }
         .wf-md > :first-child { margin-top: 0; }
@@ -690,25 +863,30 @@ async function mount(root, api) {
         ? settings.defaultRunStorage
         : "per-run";
     let saveFullFilesInRun = !!settings.saveFullFileContentsInRuns;
+    let autoProceed = !!settings.defaultAutoProceed;
+    let userToggledAutoProceed = false;
 
     let workflow = null;
     let parseState = { kind: "loading", errors: [] }; // 'loading' | 'empty' | 'error' | 'ready'
     let inputValues = {};
     let missingInputIds = new Set();
-    let stepStates = {}; // stepId -> state object
+    let stepStates = {}; // stepId -> runtime state object
     let stepModelOverrides = {}; // stepId -> '' (default) | model.id
     let stepAutoSaveOverrides = {}; // stepId -> boolean
+    let stepPauseOverrides = {}; // stepId -> boolean
+    let dynamicExpansions = {}; // templateStepId -> Array<RuntimeStep>
+    let dynamicGroupMeta = {}; // templateStepId -> { error, warning, sourceCount, expandedFromEditEpoch }
     let inputsCollapsedMobile = false;
 
     let runId = null;
     let runStartedAt = null;
     let runFinishedAt = null;
     let currentSidecarPath = null;
-    let runHistoryFiles = []; // sorted paths
-    let selectedRunHistoryPath = ""; // "" = current run
+    let runHistoryFiles = [];
+    let selectedRunHistoryPath = "";
 
     let isRunning = false;
-    let pausedAtIndex = -1; // step index paused after (next step to run is pausedAtIndex + 1)
+    let pausedCursor = null; // { templateIndex, childIndex, stepId } | null
     let activeStreamHandle = null;
     let runAbortRequested = false;
 
@@ -727,6 +905,8 @@ async function mount(root, api) {
             reasoning: "",
             output: "",
             edited: false,
+            editEpoch: 0,
+            jsonRetried: 0,
             usage: null,
             elapsedMs: 0,
             savedTo: null,
@@ -753,6 +933,82 @@ async function mount(root, api) {
             return !!stepAutoSaveOverrides[step.id];
         }
         return !!(step.output && step.output.autoSave);
+    }
+
+    function isStepPauseEnabled(step) {
+        if (!step) return false;
+        if (Object.prototype.hasOwnProperty.call(stepPauseOverrides, step.id)) {
+            return !!stepPauseOverrides[step.id];
+        }
+        return !!step.pauseAfter;
+    }
+
+    function getAllMaterializedSteps() {
+        const list = [];
+        for (const tStep of workflow?.steps || []) {
+            if (isDynamicTemplateStep(tStep)) {
+                const children = dynamicExpansions[tStep.id] || [];
+                for (const child of children) list.push(child);
+            } else {
+                list.push(tStep);
+            }
+        }
+        return list;
+    }
+
+    function findRuntimeStepById(stepId) {
+        for (const tStep of workflow?.steps || []) {
+            if (!isDynamicTemplateStep(tStep) && tStep.id === stepId) return tStep;
+            if (isDynamicTemplateStep(tStep)) {
+                const found = (dynamicExpansions[tStep.id] || []).find((c) => c.id === stepId);
+                if (found) return found;
+            }
+        }
+        return null;
+    }
+
+    function findStepLocation(stepId) {
+        const steps = workflow?.steps || [];
+        for (let tIdx = 0; tIdx < steps.length; tIdx++) {
+            const tStep = steps[tIdx];
+            if (!isDynamicTemplateStep(tStep)) {
+                if (tStep.id === stepId) return { templateIndex: tIdx, childIndex: -1, step: tStep };
+            } else {
+                const children = dynamicExpansions[tStep.id] || [];
+                for (let cIdx = 0; cIdx < children.length; cIdx++) {
+                    if (children[cIdx].id === stepId) {
+                        return { templateIndex: tIdx, childIndex: cIdx, step: children[cIdx] };
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    function hasStepsAfter(templateIndex, childIndex) {
+        const steps = workflow?.steps || [];
+        if (templateIndex < 0 || templateIndex >= steps.length) return false;
+        const tStep = steps[templateIndex];
+        if (isDynamicTemplateStep(tStep)) {
+            const children = dynamicExpansions[tStep.id] || [];
+            if (childIndex >= 0 && childIndex + 1 < children.length) return true;
+        }
+        return templateIndex + 1 < steps.length;
+    }
+
+    function getNextCursorAfter(templateIndex, childIndex) {
+        const steps = workflow?.steps || [];
+        const tStep = steps[templateIndex];
+        if (tStep && isDynamicTemplateStep(tStep)) {
+            const children = dynamicExpansions[tStep.id] || [];
+            if (childIndex >= 0 && childIndex + 1 < children.length) {
+                return { templateIndex, childIndex: childIndex + 1 };
+            }
+        }
+        if (templateIndex + 1 < steps.length) {
+            return { templateIndex: templateIndex + 1, childIndex: 0 };
+        }
+        return null;
     }
 
     function effectiveRunStorageMode() {
@@ -786,7 +1042,7 @@ async function mount(root, api) {
         if (parseState.kind === "ready") {
             if (isRunning) {
                 actions.push({ id: "stop", label: "Stop", icon: "stop", title: "Abort active generation", active: true });
-            } else if (pausedAtIndex >= 0) {
+            } else if (pausedCursor) {
                 actions.push({ id: "continue", label: "Continue", icon: "play_arrow", title: "Continue workflow from paused step", active: true });
             } else {
                 actions.push({ id: "run_all", label: "Run", icon: "play_arrow", title: "Run all workflow steps" });
@@ -841,7 +1097,6 @@ async function mount(root, api) {
         try {
             const files = await api.listFiles({ prefix: wfParts.runsDir, extensions: [".wf.run.json"] });
             const list = Array.isArray(files) ? files : [];
-            // Put latest.wf.run.json first if present, then newest timestamps descending
             list.sort((a, b) => {
                 const aLatest = /\/latest\.wf\.run\.json$/i.test(a) || a.toLowerCase() === "latest.wf.run.json";
                 const bLatest = /\/latest\.wf\.run\.json$/i.test(b) || b.toLowerCase() === "latest.wf.run.json";
@@ -875,16 +1130,392 @@ async function mount(root, api) {
     }
 
     function initStepsFromWorkflow(preserveExisting) {
-        const next = {};
+        const nextStates = {};
+        const nextExpansions = {};
+        const nextGroupMeta = {};
         const steps = Array.isArray(workflow?.steps) ? workflow.steps : [];
-        for (const st of steps) {
-            if (preserveExisting && stepStates[st.id]) {
-                next[st.id] = stepStates[st.id];
+
+        for (const tStep of steps) {
+            if (isDynamicTemplateStep(tStep)) {
+                const existingChildren = preserveExisting ? (dynamicExpansions[tStep.id] || []) : [];
+                nextExpansions[tStep.id] = existingChildren;
+                nextGroupMeta[tStep.id] = preserveExisting && dynamicGroupMeta[tStep.id]
+                    ? dynamicGroupMeta[tStep.id]
+                    : { error: null, warning: null, sourceCount: 0, sourceStepId: null, sourceEditEpoch: 0 };
+                for (const child of existingChildren) {
+                    nextStates[child.id] = (preserveExisting && stepStates[child.id])
+                        ? stepStates[child.id]
+                        : createEmptyStepState();
+                }
             } else {
-                next[st.id] = createEmptyStepState();
+                nextStates[tStep.id] = (preserveExisting && stepStates[tStep.id])
+                    ? stepStates[tStep.id]
+                    : createEmptyStepState();
             }
         }
-        stepStates = next;
+        stepStates = nextStates;
+        dynamicExpansions = nextExpansions;
+        dynamicGroupMeta = nextGroupMeta;
+    }
+
+    function resolveStepValueById(stepId, fieldSpec) {
+        // Check if stepId is a dynamic template group
+        const templateStep = (workflow?.steps || []).find((s) => s.id === stepId);
+        if (templateStep && isDynamicTemplateStep(templateStep)) {
+            const children = dynamicExpansions[stepId] || [];
+            if (fieldSpec === "output") {
+                return {
+                    found: true,
+                    value: children.map((c) => ensureStepState(c.id).output || "").filter(Boolean).join("\n\n---\n\n")
+                };
+            }
+            if (fieldSpec === "outputs") {
+                return { found: true, value: children.map((c) => ensureStepState(c.id).output || "") };
+            }
+            if (fieldSpec === "json" || fieldSpec.startsWith("json.")) {
+                const arr = children.map((c) => {
+                    const parsed = extractJsonFromText(ensureStepState(c.id).output || "");
+                    return parsed.ok ? parsed.value : null;
+                });
+                const subPath = fieldSpec === "json" ? "" : fieldSpec.slice("json.".length);
+                return resolveJsonPath(arr, subPath);
+            }
+        }
+
+        const st = stepStates[stepId];
+        if (!st) return { found: false, value: undefined };
+
+        if (fieldSpec === "output") {
+            return { found: true, value: typeof st.output === "string" ? st.output : "" };
+        }
+        if (fieldSpec === "json" || fieldSpec.startsWith("json.")) {
+            const parsed = extractJsonFromText(st.output || "");
+            if (!parsed.ok) {
+                return { found: false, value: undefined, error: `Step "${stepId}" output is not valid JSON: ${parsed.error}` };
+            }
+            const subPath = fieldSpec === "json" ? "" : fieldSpec.slice("json.".length);
+            const res = resolveJsonPath(parsed.value, subPath);
+            if (!res.found) {
+                return { found: false, value: undefined, error: `JSON path "${subPath}" not found in step "${stepId}" output.` };
+            }
+            return { found: true, value: res.value };
+        }
+        return { found: false, value: undefined };
+    }
+
+    function resolveExpression(rawExpr, runtimeCtx, { strict = false } = {}) {
+        const expr = String(rawExpr || "").trim();
+        if (!expr) return { found: false, value: undefined };
+
+        if (expr === "index" && runtimeCtx && runtimeCtx.index !== undefined) {
+            return { found: true, value: runtimeCtx.index };
+        }
+        if (expr === "count" && runtimeCtx && runtimeCtx.count !== undefined) {
+            return { found: true, value: runtimeCtx.count };
+        }
+        if (expr === "item" && runtimeCtx && runtimeCtx.item !== undefined) {
+            return { found: true, value: runtimeCtx.item };
+        }
+        if (expr.startsWith("item.") && runtimeCtx && runtimeCtx.item !== undefined) {
+            return resolveJsonPath(runtimeCtx.item, expr.slice("item.".length));
+        }
+
+        if (expr === "prev.output") {
+            const prevId = runtimeCtx && runtimeCtx.prevStepId;
+            if (!prevId) return { found: true, value: "" };
+            return resolveStepValueById(prevId, "output");
+        }
+        if (expr === "prev.json" || expr.startsWith("prev.json.")) {
+            const prevId = runtimeCtx && runtimeCtx.prevStepId;
+            if (!prevId) return { found: true, value: "" };
+            return resolveStepValueById(prevId, expr.slice("prev.".length));
+        }
+
+        if (expr.startsWith("inputs.")) {
+            const inputId = expr.slice("inputs.".length).trim();
+            if (Object.prototype.hasOwnProperty.call(inputValues, inputId)) {
+                return { found: true, value: inputValues[inputId] };
+            }
+            return { found: false, value: undefined };
+        }
+
+        if (expr.startsWith("steps.")) {
+            const rest = expr.slice("steps.".length);
+            const dotIdx = rest.indexOf(".");
+            if (dotIdx === -1) {
+                return resolveStepValueById(rest.trim(), "output");
+            }
+            const stepId = rest.slice(0, dotIdx).trim();
+            const fieldSpec = rest.slice(dotIdx + 1).trim();
+            const res = resolveStepValueById(stepId, fieldSpec);
+            if (strict && res.error) throw new Error(res.error);
+            return res;
+        }
+
+        // Shorthand step reference (useful in LLM-generated reuse[] arrays like "outline.json.story_arc" or "ch_1")
+        const dotIdx = expr.indexOf(".");
+        const head = dotIdx === -1 ? expr : expr.slice(0, dotIdx).trim();
+        const isKnownStep = Boolean(stepStates[head] || (workflow?.steps || []).some((s) => s.id === head));
+        if (isKnownStep) {
+            const fieldSpec = dotIdx === -1 ? "output" : expr.slice(dotIdx + 1).trim();
+            const res = resolveStepValueById(head, fieldSpec);
+            if (strict && res.error) throw new Error(res.error);
+            return res;
+        }
+
+        return { found: false, value: undefined };
+    }
+
+    function extractSourceStepIdFromRef(refExpr) {
+        const trimmed = String(refExpr || "").trim();
+        if (trimmed.startsWith("steps.")) {
+            const rest = trimmed.slice("steps.".length);
+            const dotIdx = rest.indexOf(".");
+            return dotIdx === -1 ? rest.trim() : rest.slice(0, dotIdx).trim();
+        }
+        const dotIdx = trimmed.indexOf(".");
+        return dotIdx === -1 ? trimmed : trimmed.slice(0, dotIdx).trim();
+    }
+
+    function interpolateSyncString(templateText, runtimeCtx) {
+        const src = String(templateText ?? "");
+        return src.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (whole, expr) => {
+            const res = resolveExpression(expr, runtimeCtx, { strict: false });
+            if (!res.found) return whole;
+            return stringifyTemplateValue(res.value);
+        });
+    }
+
+    function resolveSaveToPath(rawPattern, runtimeCtx, confineDir = "") {
+        if (typeof rawPattern !== "string" || !rawPattern.trim()) return "";
+        const interpolated = rawPattern.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (whole, expr) => {
+            const res = resolveExpression(expr, runtimeCtx, { strict: false });
+            if (!res.found) return "";
+            return sanitizePathSegmentValue(stringifyTemplateValue(res.value));
+        });
+
+        let clean = interpolated.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!clean) return "";
+
+        if (confineDir) {
+            const cleanDir = String(confineDir).trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+            if (cleanDir.split("/").some((s) => !s || s === "." || s === "..")) {
+                throw new Error(`Unsafe saveDir: "${confineDir}"`);
+            }
+            if (cleanDir && clean.startsWith(cleanDir + "/")) {
+                clean = clean.slice(cleanDir.length + 1);
+            }
+            const safeSegs = clean
+                .split("/")
+                .filter((s) => s && s !== "." && s !== "..")
+                .map((s) => sanitizeFilenameSegment(s))
+                .filter(Boolean);
+            if (!safeSegs.length) return "";
+            return cleanDir ? `${cleanDir}/${safeSegs.join("/")}` : safeSegs.join("/");
+        }
+
+        const segs = clean.split("/");
+        if (segs.some((s) => !s || s === "." || s === "..")) {
+            throw new Error(`Unsafe saveTo path: "${clean}"`);
+        }
+        return segs.join("/");
+    }
+
+    function expandDynamicGroup(templateStep, { preserveChildStates = false } = {}) {
+        const meta = {
+            error: null,
+            warning: null,
+            sourceCount: 0,
+            sourceStepId: null,
+            sourceEditEpoch: 0
+        };
+
+        const isForEach = !!templateStep.forEach;
+        const cfg = isForEach ? templateStep.forEach : templateStep.dynamicSteps;
+        const fromExpr = String(cfg.from || "").trim();
+        const srcStepId = extractSourceStepIdFromRef(fromExpr);
+        meta.sourceStepId = srcStepId;
+        meta.sourceEditEpoch = stepStates[srcStepId]?.editEpoch || 0;
+
+        let resolved;
+        try {
+            resolved = resolveExpression(fromExpr, null, { strict: true });
+        } catch (err) {
+            meta.error = err?.message || String(err);
+            dynamicGroupMeta[templateStep.id] = meta;
+            return { ok: false, error: meta.error, children: [] };
+        }
+
+        if (!resolved.found) {
+            meta.error = `Could not resolve "${fromExpr}". Ensure the upstream step has run and produced valid JSON.`;
+            dynamicGroupMeta[templateStep.id] = meta;
+            return { ok: false, error: meta.error, children: [] };
+        }
+
+        if (!Array.isArray(resolved.value)) {
+            meta.error = `Expected "${fromExpr}" to be a JSON array, got ${typeof resolved.value}.`;
+            dynamicGroupMeta[templateStep.id] = meta;
+            return { ok: false, error: meta.error, children: [] };
+        }
+
+        const rawItems = resolved.value;
+        meta.sourceCount = rawItems.length;
+        if (rawItems.length === 0) {
+            meta.warning = `Source "${fromExpr}" returned an empty array (0 steps to run).`;
+            dynamicExpansions[templateStep.id] = [];
+            dynamicGroupMeta[templateStep.id] = meta;
+            return { ok: true, children: [] };
+        }
+
+        const requestedMax = Number(cfg.maxSteps);
+        const cap = Number.isFinite(requestedMax) && requestedMax > 0
+            ? Math.min(Math.floor(requestedMax), HARD_MAX_DYNAMIC_STEPS)
+            : DEFAULT_MAX_DYNAMIC_STEPS;
+        const items = rawItems.slice(0, cap);
+        if (rawItems.length > cap) {
+            meta.warning = `Truncated ${rawItems.length} dynamic items to maxSteps (${cap}).`;
+        }
+
+        const usedIds = new Set(
+            (workflow?.steps || []).filter((s) => s.id !== templateStep.id).map((s) => s.id)
+        );
+        const children = [];
+        let prevStepId = null;
+
+        for (let i = 0; i < items.length; i++) {
+            const rawItem = items[i];
+            const index = i + 1;
+            const count = items.length;
+            const runtimeCtx = { item: rawItem, index, count, prevStepId };
+
+            if (isForEach) {
+                const prefix = cfg.idPrefix || templateStep.id;
+                const itemIdCandidate = (rawItem && typeof rawItem === "object" && typeof rawItem.id === "string")
+                    ? sanitizeIdentifier(rawItem.id, `${prefix}_${index}`)
+                    : `${prefix}_${index}`;
+                let childId = itemIdCandidate;
+                if (usedIds.has(childId)) childId = `${prefix}_${index}`;
+                let suffix = 2;
+                while (usedIds.has(childId)) {
+                    childId = `${prefix}_${index}_${suffix++}`;
+                }
+                usedIds.add(childId);
+
+                const itemName = cfg.itemName
+                    ? interpolateSyncString(cfg.itemName, runtimeCtx)
+                    : `${templateStep.name || templateStep.id} (${index}/${count})`;
+
+                const childStep = {
+                    id: childId,
+                    name: itemName,
+                    model: templateStep.model || "active",
+                    system: templateStep.system || "",
+                    prompt: templateStep.prompt || "",
+                    messages: Array.isArray(templateStep.messages) ? templateStep.messages : undefined,
+                    params: mergeParams(templateStep.params),
+                    pauseAfter: !!templateStep.pauseAfter,
+                    output: templateStep.output ? { ...templateStep.output } : undefined,
+                    __dynamic: true,
+                    __groupId: templateStep.id,
+                    __kind: "forEach",
+                    __runtimeCtx: runtimeCtx
+                };
+                children.push(childStep);
+                prevStepId = childId;
+            } else {
+                const taskObj = (rawItem && typeof rawItem === "object" && !Array.isArray(rawItem))
+                    ? rawItem
+                    : { prompt: String(rawItem ?? "") };
+
+                let childId = sanitizeIdentifier(taskObj.id, `${templateStep.id}_${index}`);
+                let suffix = 2;
+                while (usedIds.has(childId)) {
+                    childId = `${sanitizeIdentifier(taskObj.id, templateStep.id)}_${index}_${suffix++}`;
+                }
+                usedIds.add(childId);
+
+                const childName = String(taskObj.name || taskObj.title || `${templateStep.name || templateStep.id} #${index}`).trim();
+                const corePrompt = String(taskObj.prompt || taskObj.instruction || taskObj.instructions || taskObj.description || "").trim();
+                const promptParts = [];
+                if (typeof cfg.promptPrefix === "string" && cfg.promptPrefix.trim()) promptParts.push(cfg.promptPrefix.trim());
+                if (corePrompt) promptParts.push(corePrompt);
+                if (typeof cfg.promptSuffix === "string" && cfg.promptSuffix.trim()) promptParts.push(cfg.promptSuffix.trim());
+
+                const reuseList = Array.isArray(taskObj.reuse)
+                    ? taskObj.reuse.map((r) => String(r || "").trim()).filter(Boolean)
+                    : (typeof taskObj.reuse === "string" && taskObj.reuse.trim() ? [taskObj.reuse.trim()] : []);
+
+                const rawFile = typeof taskObj.filename === "string" && taskObj.filename.trim()
+                    ? taskObj.filename.trim()
+                    : (typeof taskObj.saveTo === "string" && taskObj.saveTo.trim() ? taskObj.saveTo.trim() : "");
+
+                const baseOut = templateStep.output ? { ...templateStep.output } : {};
+                const format = taskObj.format || cfg.format || baseOut.format || "markdown";
+                const saveField = taskObj.saveField || cfg.saveField || baseOut.saveField || "";
+                const autoSave = cfg.autoSave !== undefined ? !!cfg.autoSave : !!baseOut.autoSave;
+                const retryOnInvalidJson = cfg.retryOnInvalidJson !== undefined
+                    ? cfg.retryOnInvalidJson
+                    : baseOut.retryOnInvalidJson;
+
+                let saveTo = "";
+                const confineDir = typeof cfg.saveDir === "string" ? cfg.saveDir.trim() : "";
+                if (rawFile) {
+                    try {
+                        saveTo = resolveSaveToPath(rawFile, runtimeCtx, confineDir);
+                    } catch (_) {
+                        saveTo = "";
+                    }
+                } else if (confineDir && autoSave) {
+                    const ext = format === "json" ? "json" : (format === "text" ? "txt" : "md");
+                    saveTo = resolveSaveToPath(`${String(index).padStart(2, "0")}-${childId}.${ext}`, runtimeCtx, confineDir);
+                }
+
+                const childStep = {
+                    id: childId,
+                    name: childName,
+                    model: taskObj.model || cfg.model || templateStep.model || "active",
+                    system: taskObj.system || cfg.system || templateStep.system || "",
+                    prompt: promptParts.join("\n\n"),
+                    params: mergeParams(templateStep.params, cfg.params, taskObj.params),
+                    pauseAfter: taskObj.pauseAfter !== undefined
+                        ? !!taskObj.pauseAfter
+                        : (cfg.pauseAfter !== undefined ? !!cfg.pauseAfter : !!templateStep.pauseAfter),
+                    reuse: reuseList,
+                    output: {
+                        format,
+                        ...(saveTo ? { saveTo } : {}),
+                        ...(saveField ? { saveField } : {}),
+                        ...(autoSave ? { autoSave: true } : {}),
+                        ...(retryOnInvalidJson ? { retryOnInvalidJson } : {})
+                    },
+                    __dynamic: true,
+                    __groupId: templateStep.id,
+                    __kind: "dynamicSteps",
+                    __confineDir: confineDir,
+                    __runtimeCtx: runtimeCtx
+                };
+                children.push(childStep);
+                prevStepId = childId;
+            }
+        }
+
+        // Preserve existing state for matching child IDs if requested, else initialize fresh
+        const oldChildren = dynamicExpansions[templateStep.id] || [];
+        const newIdSet = new Set(children.map((c) => c.id));
+        for (const old of oldChildren) {
+            if (!newIdSet.has(old.id)) {
+                delete stepStates[old.id];
+            }
+        }
+        for (const child of children) {
+            if (!preserveChildStates || !stepStates[child.id]) {
+                stepStates[child.id] = createEmptyStepState();
+            }
+        }
+
+        dynamicExpansions[templateStep.id] = children;
+        dynamicGroupMeta[templateStep.id] = meta;
+        return { ok: true, children, warning: meta.warning };
     }
 
     async function loadSidecarRun(path) {
@@ -898,14 +1529,27 @@ async function mount(root, api) {
             runFinishedAt = rec.finishedAt || null;
             currentSidecarPath = path;
             selectedRunHistoryPath = path;
-            pausedAtIndex = -1;
+            pausedCursor = null;
 
             if (rec.inputs && typeof rec.inputs === "object") {
                 initInputsFromWorkflow(rec.inputs);
             }
+
+            // Restore persisted dynamic expansions first
+            dynamicExpansions = {};
+            dynamicGroupMeta = {};
+            const savedExp = (rec.dynamicExpansions && typeof rec.dynamicExpansions === "object") ? rec.dynamicExpansions : {};
+            const savedMeta = (rec.dynamicGroupMeta && typeof rec.dynamicGroupMeta === "object") ? rec.dynamicGroupMeta : {};
+
+            for (const tStep of workflow?.steps || []) {
+                if (isDynamicTemplateStep(tStep)) {
+                    dynamicExpansions[tStep.id] = Array.isArray(savedExp[tStep.id]) ? savedExp[tStep.id] : [];
+                    dynamicGroupMeta[tStep.id] = savedMeta[tStep.id] || { error: null, warning: null, sourceCount: dynamicExpansions[tStep.id].length };
+                }
+            }
+
             const nextSteps = {};
-            const steps = Array.isArray(workflow?.steps) ? workflow.steps : [];
-            for (const st of steps) {
+            for (const st of getAllMaterializedSteps()) {
                 const saved = rec.steps && rec.steps[st.id];
                 const base = createEmptyStepState();
                 if (saved && typeof saved === "object") {
@@ -924,6 +1568,7 @@ async function mount(root, api) {
                 nextSteps[st.id] = base;
             }
             stepStates = nextSteps;
+            updateDocBarActions();
             render();
         } catch (err) {
             api.showToast("Failed to load run: " + (err?.message || String(err)), "error");
@@ -931,11 +1576,11 @@ async function mount(root, api) {
     }
 
     function computeOverallRunStatus() {
-        const steps = Array.isArray(workflow?.steps) ? workflow.steps : [];
+        const steps = getAllMaterializedSteps();
         const states = steps.map((s) => ensureStepState(s.id).status);
         if (states.includes("running")) return "running";
         if (states.includes("error")) return "error";
-        if (pausedAtIndex >= 0 || states.includes("paused")) return "paused";
+        if (pausedCursor || states.includes("paused")) return "paused";
         if (states.includes("aborted")) return "aborted";
         if (states.length > 0 && states.every((st) => st === "done")) return "completed";
         if (states.some((st) => st === "done")) return "partial";
@@ -955,7 +1600,7 @@ async function mount(root, api) {
                 : `${wfParts.runsDir}/${runId}.wf.run.json`);
 
         const serializedSteps = {};
-        for (const step of workflow.steps || []) {
+        for (const step of getAllMaterializedSteps()) {
             const st = ensureStepState(step.id);
             const messagesToSave = saveFullFilesInRun
                 ? st.messages
@@ -985,6 +1630,8 @@ async function mount(root, api) {
             finishedAt: runFinishedAt || Date.now(),
             status: computeOverallRunStatus(),
             inputs: { ...inputValues },
+            dynamicExpansions,
+            dynamicGroupMeta,
             steps: serializedSteps
         };
 
@@ -1003,7 +1650,7 @@ async function mount(root, api) {
         }
     }
 
-    async function interpolateTemplate(templateText, fileCache) {
+    async function interpolateTemplate(templateText, fileCache, runtimeCtx) {
         const src = String(templateText ?? "");
         const re = /\{\{\s*([^}]+?)\s*\}\}/g;
         let wireOut = "";
@@ -1046,22 +1693,16 @@ async function mount(root, api) {
                 const loaded = await readReferencedFile(fixedPath);
                 wireOut += loaded.text;
                 redactedOut += `[file: ${loaded.path} · ${formatBytes(loaded.byteLen)}]`;
-            } else if (expr.startsWith("inputs.")) {
-                const inputId = expr.slice("inputs.".length).trim();
-                const val = inputValues[inputId];
-                const str = val == null ? "" : String(val);
-                wireOut += str;
-                redactedOut += str;
-            } else if (expr.startsWith("steps.") && expr.endsWith(".output")) {
-                const stepId = expr.slice("steps.".length, -".output".length).trim();
-                const prior = stepStates[stepId];
-                const str = prior && typeof prior.output === "string" ? prior.output : "";
-                wireOut += str;
-                redactedOut += str;
             } else {
-                // Unknown placeholder: leave verbatim
-                wireOut += match[0];
-                redactedOut += match[0];
+                const res = resolveExpression(expr, runtimeCtx, { strict: true });
+                if (res.found) {
+                    const str = stringifyTemplateValue(res.value);
+                    wireOut += str;
+                    redactedOut += str;
+                } else {
+                    wireOut += match[0];
+                    redactedOut += match[0];
+                }
             }
         }
 
@@ -1071,54 +1712,110 @@ async function mount(root, api) {
         return { wire: wireOut, redacted: redactedOut };
     }
 
-    function resolveSaveToPath(rawPattern) {
-        if (typeof rawPattern !== "string" || !rawPattern.trim()) return "";
-        const interpolated = rawPattern.replace(/\{\{\s*inputs\.([a-zA-Z_][a-zA-Z0-9_-]*)\s*\}\}/g, (_, inputId) => {
-            return sanitizePathSegmentValue(inputValues[inputId] ?? "");
-        });
-        const clean = interpolated.trim().replace(/\\/g, "/").replace(/^\/+/, "");
-        if (!clean) return "";
-        const segs = clean.split("/");
-        if (segs.some((s) => !s || s === "." || s === "..")) {
-            throw new Error(`Unsafe saveTo path: "${clean}"`);
+    async function buildReuseContextBlock(reuseList, fileCache, runtimeCtx) {
+        if (!Array.isArray(reuseList) || reuseList.length === 0) {
+            return { wire: "", redacted: "" };
         }
-        return segs.join("/");
+        const wireBlocks = [];
+        const redactedBlocks = [];
+
+        for (const rawRef of reuseList) {
+            const ref = String(rawRef || "").trim();
+            if (!ref) continue;
+
+            if (ref.startsWith("file:")) {
+                const interp = await interpolateTemplate(`{{${ref}}}`, fileCache, runtimeCtx);
+                wireBlocks.push(`[${ref}]\n${interp.wire}`);
+                redactedBlocks.push(`[${ref}]\n${interp.redacted}`);
+                continue;
+            }
+
+            let resolved;
+            try {
+                resolved = resolveExpression(ref, runtimeCtx, { strict: false });
+            } catch (_) {
+                resolved = { found: false };
+            }
+            if (resolved.found && resolved.value !== undefined && resolved.value !== null) {
+                const text = stringifyTemplateValue(resolved.value);
+                if (text.trim()) {
+                    wireBlocks.push(`[${ref}]\n${text}`);
+                    redactedBlocks.push(`[${ref}]\n${text}`);
+                }
+            } else {
+                wireBlocks.push(`[${ref}]\n(unavailable)`);
+                redactedBlocks.push(`[${ref}]\n(unavailable)`);
+            }
+        }
+
+        if (!wireBlocks.length) return { wire: "", redacted: "" };
+        return {
+            wire: `--- Reused Context ---\n${wireBlocks.join("\n\n")}\n--- End Context ---`,
+            redacted: `--- Reused Context ---\n${redactedBlocks.join("\n\n")}\n--- End Context ---`
+        };
     }
 
     async function resolveStepPayload(step) {
         const fileCache = new Map();
+        const runtimeCtx = step.__runtimeCtx || null;
         const wireMessages = [];
         const redactedMessages = [];
 
+        const reuseBlock = await buildReuseContextBlock(step.reuse, fileCache, runtimeCtx);
+
         if (Array.isArray(step.messages) && step.messages.length > 0) {
             if (typeof step.system === "string" && step.system.trim() && step.messages[0].role !== "system") {
-                const sys = await interpolateTemplate(step.system, fileCache);
+                const sys = await interpolateTemplate(step.system, fileCache, runtimeCtx);
                 if (sys.wire.trim()) {
                     wireMessages.push({ role: "system", content: sys.wire });
                     redactedMessages.push({ role: "system", content: sys.redacted });
                 }
             }
-            for (const m of step.messages) {
-                const interp = await interpolateTemplate(m.content || "", fileCache);
-                wireMessages.push({ role: m.role, content: interp.wire });
-                redactedMessages.push({ role: m.role, content: interp.redacted });
+            for (let i = 0; i < step.messages.length; i++) {
+                const m = step.messages[i];
+                const interp = await interpolateTemplate(m.content || "", fileCache, runtimeCtx);
+                let wContent = interp.wire;
+                let rContent = interp.redacted;
+                if (i === step.messages.length - 1 && m.role === "user" && reuseBlock.wire) {
+                    wContent = `${reuseBlock.wire}\n\n${wContent}`;
+                    rContent = `${reuseBlock.redacted}\n\n${rContent}`;
+                }
+                wireMessages.push({ role: m.role, content: wContent });
+                redactedMessages.push({ role: m.role, content: rContent });
             }
         } else {
             if (typeof step.system === "string" && step.system.trim()) {
-                const sys = await interpolateTemplate(step.system, fileCache);
+                const sys = await interpolateTemplate(step.system, fileCache, runtimeCtx);
                 if (sys.wire.trim()) {
                     wireMessages.push({ role: "system", content: sys.wire });
                     redactedMessages.push({ role: "system", content: sys.redacted });
                 }
             }
-            const usr = await interpolateTemplate(step.prompt || "", fileCache);
-            wireMessages.push({ role: "user", content: usr.wire });
-            redactedMessages.push({ role: "user", content: usr.redacted });
+            const usr = await interpolateTemplate(step.prompt || "", fileCache, runtimeCtx);
+            const wUser = reuseBlock.wire ? `${reuseBlock.wire}\n\n${usr.wire}` : usr.wire;
+            const rUser = reuseBlock.redacted ? `${reuseBlock.redacted}\n\n${usr.redacted}` : usr.redacted;
+            wireMessages.push({ role: "user", content: wUser });
+            redactedMessages.push({ role: "user", content: rUser });
         }
 
         const params = mergeParams(workflow?.defaults?.params, step.params);
         const modelRes = resolveStepModel(step);
         return { wireMessages, redactedMessages, params, modelRes };
+    }
+
+    function getStepContentForSave(step, st) {
+        const raw = st.output || "";
+        const field = step?.output?.saveField;
+        if (typeof field === "string" && field.trim()) {
+            const parsed = extractJsonFromText(raw);
+            if (parsed.ok) {
+                const res = resolveJsonPath(parsed.value, field.trim());
+                if (res.found && res.value !== undefined && res.value !== null) {
+                    return stringifyTemplateValue(res.value);
+                }
+            }
+        }
+        return raw;
     }
 
     function validateRequiredInputs() {
@@ -1155,7 +1852,8 @@ async function mount(root, api) {
         }
         try {
             const rootRelative = !(trimmed.startsWith("./") || trimmed.startsWith("../"));
-            const res = await api.writeRelatedFile(trimmed, st.output || "", { rootRelative, sidecar: false });
+            const contentToWrite = getStepContentForSave(step, st);
+            const res = await api.writeRelatedFile(trimmed, contentToWrite, { rootRelative, sidecar: false });
             st.savedTo = (res && res.path) ? res.path : trimmed;
             st.savePromptOpen = false;
             if (!silent) api.showToast(`Saved output to ${st.savedTo}`, "success");
@@ -1173,7 +1871,7 @@ async function mount(root, api) {
         const card = root.querySelector(`[data-step-card="${CSS.escape(stepId)}"]`);
         if (!card) return;
         const st = ensureStepState(stepId);
-        const step = (workflow?.steps || []).find((s) => s.id === stepId);
+        const step = findRuntimeStepById(stepId);
 
         const reasoningWrap = card.querySelector("[data-live-reasoning]");
         if (reasoningWrap) {
@@ -1207,6 +1905,34 @@ async function mount(root, api) {
         }
     }
 
+    async function runStreamTurn(stepId, modelId, messages, params) {
+        const st = ensureStepState(stepId);
+        let rafScheduled = false;
+        const schedulePaint = () => {
+            if (rafScheduled) return;
+            rafScheduled = true;
+            setTimeout(() => {
+                rafScheduled = false;
+                updateStreamingCardDom(stepId);
+            }, 40);
+        };
+
+        const handle = api.chatStream(
+            { model: modelId, messages, params },
+            {
+                onChunk: ({ delta, reasoningDelta }) => {
+                    if (reasoningDelta) st.reasoning += reasoningDelta;
+                    if (delta) st.output += delta;
+                    schedulePaint();
+                }
+            }
+        );
+        activeStreamHandle = handle;
+        const done = await handle.promise;
+        activeStreamHandle = null;
+        return done;
+    }
+
     async function executeSingleStep(step) {
         const st = ensureStepState(step.id);
         st.status = "running";
@@ -1214,6 +1940,7 @@ async function mount(root, api) {
         st.reasoning = "";
         st.output = "";
         st.edited = false;
+        st.jsonRetried = 0;
         st.usage = null;
         st.elapsedMs = 0;
         st.savedTo = null;
@@ -1249,35 +1976,8 @@ async function mount(root, api) {
 
         render();
 
-        let rafScheduled = false;
-        const schedulePaint = () => {
-            if (rafScheduled) return;
-            rafScheduled = true;
-            setTimeout(() => {
-                rafScheduled = false;
-                updateStreamingCardDom(step.id);
-            }, 40);
-        };
-
         try {
-            const handle = api.chatStream(
-                {
-                    model: payload.modelRes.model.id,
-                    messages: payload.wireMessages,
-                    params: payload.params
-                },
-                {
-                    onChunk: ({ delta, reasoningDelta }) => {
-                        if (reasoningDelta) st.reasoning += reasoningDelta;
-                        if (delta) st.output += delta;
-                        schedulePaint();
-                    }
-                }
-            );
-            activeStreamHandle = handle;
-            const done = await handle.promise;
-            activeStreamHandle = null;
-
+            let done = await runStreamTurn(step.id, payload.modelRes.model.id, payload.wireMessages, payload.params);
             st.output = typeof done.text === "string" ? done.text : st.output;
             st.reasoning = typeof done.reasoning === "string" ? done.reasoning : st.reasoning;
             st.usage = done.usage || null;
@@ -1294,14 +1994,54 @@ async function mount(root, api) {
                 return { ok: false, aborted: true };
             }
 
+            // Optional JSON repair retry loop
+            const maxJsonRetries = Math.min(3, Math.max(0, Math.floor(Number(step.output?.retryOnInvalidJson) || 0)));
+            const expectsJson = (step.output?.format || "").toLowerCase() === "json" || maxJsonRetries > 0;
+            if (expectsJson && maxJsonRetries > 0) {
+                let check = extractJsonFromText(st.output);
+                let attempt = 0;
+                let repairMessages = payload.wireMessages.slice();
+                while (!check.ok && attempt < maxJsonRetries && !runAbortRequested) {
+                    attempt++;
+                    st.jsonRetried = attempt;
+                    const badOutput = st.output;
+                    repairMessages = [
+                        ...repairMessages,
+                        { role: "assistant", content: badOutput },
+                        {
+                            role: "user",
+                            content: `Your previous response could not be parsed as valid JSON (${check.error}). Reply again with ONLY valid raw JSON matching the requested schema—no markdown fences, no prose, and properly escaped strings.`
+                        }
+                    ];
+                    st.output = "";
+                    st.reasoning = "";
+                    render();
+                    done = await runStreamTurn(step.id, payload.modelRes.model.id, repairMessages, payload.params);
+                    st.output = typeof done.text === "string" ? done.text : st.output;
+                    st.reasoning = typeof done.reasoning === "string" ? done.reasoning : st.reasoning;
+                    st.usage = addUsage(st.usage, done.usage);
+                    st.elapsedMs += Number(done.elapsedMs) || 0;
+                    if (done.aborted || runAbortRequested) {
+                        st.status = "aborted";
+                        runFinishedAt = Date.now();
+                        await persistRunSidecar();
+                        render();
+                        return { ok: false, aborted: true };
+                    }
+                    check = extractJsonFromText(st.output);
+                }
+            }
+
             st.status = "done";
+            st.editEpoch = (st.editEpoch || 0) + 1;
 
             // Tier 2 autoSave
             if (isStepAutoSaveEnabled(step) && step.output && step.output.saveTo && !api.file.readOnly) {
                 try {
-                    const savePath = resolveSaveToPath(step.output.saveTo);
+                    const savePath = resolveSaveToPath(step.output.saveTo, step.__runtimeCtx, step.__confineDir || "");
                     if (savePath) {
-                        const res = await api.writeRelatedFile(savePath, st.output, { rootRelative: true, sidecar: false });
+                        const contentToWrite = getStepContentForSave(step, st);
+                        const res = await api.writeRelatedFile(savePath, contentToWrite, { rootRelative: true, sidecar: false });
                         st.savedTo = (res && res.path) ? res.path : savePath;
                         api.showToast(`Auto-saved output to ${st.savedTo}`, "success");
                     }
@@ -1325,24 +2065,22 @@ async function mount(root, api) {
         }
     }
 
-    async function runSequence(startIndex, { singleStep = false, isContinue = false } = {}) {
+    async function runSequence(startTemplateIndex, startChildIndex = 0, { singleStep = false, isContinue = false } = {}) {
         if (isRunning || parseState.kind !== "ready" || !workflow) return;
         if (!validateRequiredInputs()) return;
 
         isRunning = true;
         runAbortRequested = false;
-        pausedAtIndex = -1;
+        pausedCursor = null;
 
-        if (!isContinue && startIndex === 0 && !singleStep) {
+        const isFreshRunAll = !isContinue && !singleStep && startTemplateIndex === 0 && startChildIndex <= 0;
+        if (isFreshRunAll) {
             runId = makeRunId();
             runStartedAt = Date.now();
             runFinishedAt = null;
             currentSidecarPath = null;
             selectedRunHistoryPath = "";
-            // Reset downstream step states for a fresh Run All
-            for (const st of workflow.steps || []) {
-                stepStates[st.id] = createEmptyStepState();
-            }
+            initStepsFromWorkflow(false);
         } else if (!runId) {
             runId = makeRunId();
             runStartedAt = Date.now();
@@ -1351,22 +2089,75 @@ async function mount(root, api) {
         updateDocBarActions();
         render();
 
-        const steps = workflow.steps || [];
-        const endIndex = singleStep ? Math.min(startIndex + 1, steps.length) : steps.length;
+        const templateSteps = workflow.steps || [];
 
         try {
-            for (let idx = startIndex; idx < endIndex; idx++) {
+            outerLoop:
+            for (let tIdx = startTemplateIndex; tIdx < templateSteps.length; tIdx++) {
                 if (runAbortRequested) break;
-                const step = steps[idx];
-                const outcome = await executeSingleStep(step);
-                if (!outcome.ok || outcome.aborted) break;
+                const tStep = templateSteps[tIdx];
 
-                if (!singleStep && step.pauseAfter && idx < steps.length - 1) {
-                    const st = ensureStepState(step.id);
-                    st.status = "paused";
-                    pausedAtIndex = idx;
-                    await persistRunSidecar();
-                    break;
+                if (!isDynamicTemplateStep(tStep)) {
+                    const outcome = await executeSingleStep(tStep);
+                    if (!outcome.ok || outcome.aborted) break;
+
+                    // If the next template step is dynamic, preview-expand it right away so user sees spawned steps even if paused
+                    const nextTStep = templateSteps[tIdx + 1];
+                    if (nextTStep && isDynamicTemplateStep(nextTStep)) {
+                        const prevExp = expandDynamicGroup(nextTStep, { preserveChildStates: false });
+                        if (prevExp.warning) api.showToast(prevExp.warning, "info");
+                    }
+
+                    if (singleStep) break;
+
+                    if (!autoProceed && isStepPauseEnabled(tStep) && hasStepsAfter(tIdx, -1)) {
+                        const st = ensureStepState(tStep.id);
+                        st.status = "paused";
+                        pausedCursor = { templateIndex: tIdx, childIndex: -1, stepId: tStep.id };
+                        await persistRunSidecar();
+                        break;
+                    }
+                } else {
+                    const enteringFresh = (tIdx > startTemplateIndex) || (startChildIndex <= 0);
+                    const existingChildren = dynamicExpansions[tStep.id] || [];
+                    const gMeta = dynamicGroupMeta[tStep.id] || {};
+                    const srcStepId = gMeta.sourceStepId || extractSourceStepIdFromRef((tStep.forEach || tStep.dynamicSteps).from);
+                    const currentSrcEpoch = stepStates[srcStepId]?.editEpoch || 0;
+                    const upstreamChanged = existingChildren.length === 0 || gMeta.sourceEditEpoch !== currentSrcEpoch;
+
+                    if (enteringFresh && (!singleStep || existingChildren.length === 0) && (upstreamChanged || isFreshRunAll)) {
+                        const expRes = expandDynamicGroup(tStep, { preserveChildStates: false });
+                        if (!expRes.ok) {
+                            render();
+                            await persistRunSidecar();
+                            break;
+                        }
+                        if (expRes.warning) api.showToast(expRes.warning, "info");
+                        render();
+                    }
+
+                    const children = dynamicExpansions[tStep.id] || [];
+                    if (children.length === 0) {
+                        if (singleStep) break;
+                        continue;
+                    }
+
+                    const firstChild = (tIdx === startTemplateIndex && startChildIndex > 0) ? startChildIndex : 0;
+                    for (let cIdx = firstChild; cIdx < children.length; cIdx++) {
+                        if (runAbortRequested) break outerLoop;
+                        const childStep = children[cIdx];
+                        const outcome = await executeSingleStep(childStep);
+                        if (!outcome.ok || outcome.aborted) break outerLoop;
+                        if (singleStep) break outerLoop;
+
+                        if (!autoProceed && isStepPauseEnabled(childStep) && hasStepsAfter(tIdx, cIdx)) {
+                            const st = ensureStepState(childStep.id);
+                            st.status = "paused";
+                            pausedCursor = { templateIndex: tIdx, childIndex: cIdx, stepId: childStep.id };
+                            await persistRunSidecar();
+                            break outerLoop;
+                        }
+                    }
                 }
             }
         } finally {
@@ -1375,6 +2166,22 @@ async function mount(root, api) {
             updateDocBarActions();
             render();
         }
+    }
+
+    async function continueFromPause() {
+        if (!pausedCursor || isRunning) return;
+        const { templateIndex, childIndex, stepId } = pausedCursor;
+        if (stepId && stepStates[stepId]) {
+            stepStates[stepId].status = "done";
+        }
+        const next = getNextCursorAfter(templateIndex, childIndex);
+        pausedCursor = null;
+        if (!next) {
+            updateDocBarActions();
+            render();
+            return;
+        }
+        await runSequence(next.templateIndex, next.childIndex, { isContinue: true });
     }
 
     async function stopActiveRun() {
@@ -1386,7 +2193,7 @@ async function mount(root, api) {
 
     function resetAllOutputs() {
         if (isRunning) return;
-        pausedAtIndex = -1;
+        pausedCursor = null;
         runId = null;
         runStartedAt = null;
         runFinishedAt = null;
@@ -1454,24 +2261,13 @@ async function mount(root, api) {
         }
         const fmt = (step.output && step.output.format ? String(step.output.format) : "markdown").toLowerCase();
         if (fmt === "json") {
-            let pretty = st.output;
-            let validJson = false;
-            try {
-                pretty = JSON.stringify(JSON.parse(st.output), null, 2);
-                validJson = true;
-            } catch (_) {
-                // Also try stripping markdown code fences around JSON
-                const fenced = st.output.trim().match(/^```(?:json)?\s*\n([\s\S]*?)\n```\s*$/i);
-                if (fenced) {
-                    try {
-                        pretty = JSON.stringify(JSON.parse(fenced[1]), null, 2);
-                        validJson = true;
-                    } catch (_) {}
-                }
-            }
+            const parsed = extractJsonFromText(st.output);
+            const pretty = parsed.ok ? JSON.stringify(parsed.value, null, 2) : st.output;
             return `
                 <div class="wf-json-meta">
-                    <span class="wf-pill ${validJson ? "done" : "warn"}">${validJson ? "Valid JSON" : "Raw Text (JSON parse failed)"}</span>
+                    <span class="wf-pill ${parsed.ok ? "done" : "warn"}">${parsed.ok ? "Valid JSON" : "Raw Text (JSON parse failed)"}</span>
+                    ${st.jsonRetried > 0 ? `<span class="wf-pill">Repaired (${st.jsonRetried} retry)</span>` : ""}
+                    ${step.output?.saveField ? `<span class="wf-stat-text">saveField: ${esc(step.output.saveField)}</span>` : ""}
                 </div>
                 <pre class="wf-output-text">${esc(pretty)}</pre>
             `;
@@ -1507,7 +2303,7 @@ async function mount(root, api) {
         `;
     }
 
-    function renderStepCardHtml(step, idx) {
+    function renderStepCardHtml(step, templateIndex, childIndex) {
         const st = ensureStepState(step.id);
         const modelRes = resolveStepModel(step);
         const wfDefault = getDefaultModelForWorkflow();
@@ -1521,7 +2317,11 @@ async function mount(root, api) {
 
         let saveTargetPreview = "";
         if (step.output && step.output.saveTo) {
-            try { saveTargetPreview = resolveSaveToPath(step.output.saveTo); } catch (_) { saveTargetPreview = step.output.saveTo; }
+            try {
+                saveTargetPreview = resolveSaveToPath(step.output.saveTo, step.__runtimeCtx, step.__confineDir || "");
+            } catch (_) {
+                saveTargetPreview = step.output.saveTo;
+            }
         }
 
         const statsParts = [];
@@ -1539,21 +2339,24 @@ async function mount(root, api) {
         ].join("");
 
         const autoSaveOn = isStepAutoSaveEnabled(step);
+        const pauseOn = isStepPauseEnabled(step);
+        const isPausedHere = pausedCursor && pausedCursor.stepId === step.id;
+        const reuseList = Array.isArray(step.reuse) ? step.reuse : [];
 
         return `
             <div class="wf-step-card status-${esc(st.status)}${st.expanded ? " output-expanded" : ""}" data-step-card="${esc(step.id)}">
                 <div class="wf-step-head">
                     <div class="wf-step-title-row">
-                        <span class="wf-step-name">${esc(step.name || `Step ${idx + 1}`)}</span>
+                        <span class="wf-step-name">${esc(step.name || step.id)}</span>
                         <span class="wf-step-id">${esc(step.id)}</span>
                         <span class="wf-pill ${esc(st.status)}">${esc(statusLabel)}</span>
+                        ${step.__dynamic ? `<span class="wf-pill dynamic">${step.__kind === "forEach" ? "Loop" : "Spawned"}</span>` : ""}
                         ${st.edited ? `<span class="wf-pill edited">Edited</span>` : ""}
-                        ${step.pauseAfter ? `<span class="wf-pill" title="Pauses after this step during Run All">Pause after</span>` : ""}
                         ${modelRes.fallback && !overrideVal ? `<span class="wf-pill warn" title="Step model hint "${esc(step.model)}" not found; using default">Model fallback</span>` : ""}
                     </div>
                     <div class="wf-step-actions">
-                        <button type="button" class="wf-btn wf-btn-sm" data-run-step="${idx}" ${isRunning ? "disabled" : ""} title="Run only this step">Run Step</button>
-                        <button type="button" class="wf-btn wf-btn-sm" data-run-from="${idx}" ${isRunning ? "disabled" : ""} title="Run this step and all following steps">Run From Here</button>
+                        <button type="button" class="wf-btn wf-btn-sm" data-run-step-t="${templateIndex}" data-run-step-c="${childIndex}" ${isRunning ? "disabled" : ""} title="Run only this step">Run Step</button>
+                        <button type="button" class="wf-btn wf-btn-sm" data-run-from-t="${templateIndex}" data-run-from-c="${childIndex}" ${isRunning ? "disabled" : ""} title="Run this step and all following steps">Run From Here</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-inspect-step="${esc(step.id)}" title="Inspect resolved messages & parameters">${st.inspectOpen ? "Hide Prompt" : "Inspect Prompt"}</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-toggle-expand="${esc(step.id)}" ${!st.output && st.status !== "running" ? "disabled" : ""} title="Toggle full height vs scrollable output">${st.expanded ? "Collapse" : "Expand"}</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-toggle-edit="${esc(step.id)}" ${isRunning ? "disabled" : ""} title="Edit step output manually">${st.editMode ? "Preview" : "Edit"}</button>
@@ -1564,10 +2367,14 @@ async function mount(root, api) {
                 <div class="wf-step-subbar">
                     <div class="wf-step-meta-left">
                         <select class="wf-select" data-step-model="${esc(step.id)}" ${isRunning ? "disabled" : ""} title="Model for this step">${modelOptionsHtml}</select>
+                        <label class="wf-check-label" title="${autoProceed ? "Auto-proceed is enabled in header (pauses are skipped)" : "Pause after this step finishes during Run All"}">
+                            <input type="checkbox" data-step-pause="${esc(step.id)}" ${pauseOn ? "checked" : ""} ${isRunning ? "disabled" : ""} />
+                            <span>Pause after${autoProceed && pauseOn ? " (bypassed)" : ""}</span>
+                        </label>
                         ${saveTargetPreview ? `
                             <label class="wf-check-label" title="${autoSaveOn ? "Will automatically write output to this file on completion" : "Check to automatically write output on completion, or click Save manually"}">
                                 <input type="checkbox" data-step-autosave="${esc(step.id)}" ${autoSaveOn ? "checked" : ""} ${api.file.readOnly || isRunning ? "disabled" : ""} />
-                                <span class="wf-stat-text">${autoSaveOn ? "Auto-save → " : "Save target → "}${esc(saveTargetPreview)}</span>
+                                <span class="wf-stat-text">${autoSaveOn ? "Auto-save → " : "Save target → "}${esc(saveTargetPreview)}${step.output?.saveField ? ` (.${esc(step.output.saveField)})` : ""}</span>
                             </label>
                         ` : ""}
                         ${st.savedTo ? `<button type="button" class="wf-save-link" data-open-file="${esc(st.savedTo)}" title="Open saved file in tab">Saved: ${esc(st.savedTo)}</button>` : ""}
@@ -1576,15 +2383,21 @@ async function mount(root, api) {
                         ${statsParts.length ? `<span class="wf-stat-text">${esc(statsParts.join(" · "))}</span>` : ""}
                     </div>
                 </div>
+                ${reuseList.length ? `
+                    <div class="wf-reuse-chips">
+                        <span class="wf-ctrl-label">Reuses:</span>
+                        ${reuseList.map((r) => `<span class="wf-reuse-chip">${esc(r)}</span>`).join("")}
+                    </div>
+                ` : ""}
                 ${st.savePromptOpen ? `
                     <div class="wf-save-inline">
-                        <span class="wf-ctrl-label">Save path:</span>
+                        <span class="wf-ctrl-label">Save path${step.output?.saveField ? ` (extracting .${esc(step.output.saveField)})` : ""}:</span>
                         <input type="text" class="wf-input" data-save-path-input="${esc(step.id)}" value="${esc(st.saveDraftPath || saveTargetPreview || `${step.id}.md`)}" placeholder="docs/output.md" />
                         <button type="button" class="wf-btn wf-btn-sm wf-btn-primary" data-confirm-save="${esc(step.id)}">Write File</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-cancel-save="${esc(step.id)}">Cancel</button>
                     </div>
                 ` : ""}
-                ${pausedAtIndex === idx ? `
+                ${isPausedHere ? `
                     <div class="wf-pause-banner">
                         <span>Paused after this step. Review or edit the output before continuing.</span>
                         <button type="button" class="wf-btn wf-btn-sm wf-btn-success" data-continue-run>Continue Workflow</button>
@@ -1599,6 +2412,47 @@ async function mount(root, api) {
                 <div class="wf-output-wrap" data-live-output>
                     ${renderOutputBodyHtml(step, st)}
                 </div>
+            </div>
+        `;
+    }
+
+    function renderDynamicGroupHtml(tStep, tIdx) {
+        const isForEach = !!tStep.forEach;
+        const cfg = isForEach ? tStep.forEach : tStep.dynamicSteps;
+        const children = dynamicExpansions[tStep.id] || [];
+        const meta = dynamicGroupMeta[tStep.id] || {};
+        const maxSteps = Math.min(HARD_MAX_DYNAMIC_STEPS, Math.max(1, Math.floor(Number(cfg.maxSteps) || DEFAULT_MAX_DYNAMIC_STEPS)));
+
+        const srcStepId = extractSourceStepIdFromRef(cfg.from);
+        const srcReady = !!(stepStates[srcStepId] && stepStates[srcStepId].output);
+
+        const banner = `
+            <div class="wf-group-banner ${meta.error ? "has-error" : ""}">
+                <div class="wf-group-top">
+                    <div class="wf-group-title-row">
+                        <span class="wf-step-name">${esc(tStep.name || tStep.id)}</span>
+                        <span class="wf-step-id">${esc(tStep.id)}</span>
+                        <span class="wf-pill dynamic">${isForEach ? "forEach Loop" : "Dynamic Tasks"}</span>
+                        <span class="wf-pill">${children.length > 0 ? `${children.length} step${children.length === 1 ? "" : "s"}` : "Pending"}</span>
+                    </div>
+                    <div class="wf-step-actions">
+                        <button type="button" class="wf-btn wf-btn-sm" data-expand-group="${esc(tStep.id)}" ${isRunning || !srcReady ? "disabled" : ""} title="Materialize steps from ${esc(cfg.from)}">${children.length > 0 ? "Re-expand" : "Expand Now"}</button>
+                        <button type="button" class="wf-btn wf-btn-sm" data-run-from-t="${tIdx}" data-run-from-c="0" ${isRunning || !srcReady ? "disabled" : ""} title="Expand (if needed) and run all steps from this group onward">Run Group</button>
+                    </div>
+                </div>
+                <div class="wf-group-meta">from: ${esc(cfg.from)} · maxSteps: ${maxSteps}${cfg.saveDir ? ` · saveDir: ${esc(cfg.saveDir)}/` : ""}</div>
+                ${meta.error ? `<div class="wf-error-banner">${esc(meta.error)}</div>` : ""}
+                ${meta.warning ? `<div class="wf-warn-banner">${esc(meta.warning)}</div>` : ""}
+                ${children.length === 0 && !meta.error ? `<div class="wf-output-empty">Steps will be spawned automatically once <code>${esc(cfg.from)}</code> produces a JSON array.</div>` : ""}
+            </div>
+        `;
+
+        if (children.length === 0) return banner;
+
+        return `
+            ${banner}
+            <div class="wf-group-children">
+                ${children.map((child, cIdx) => renderStepCardHtml(child, tIdx, cIdx)).join("")}
             </div>
         `;
     }
@@ -1697,16 +2551,6 @@ async function mount(root, api) {
             return;
         }
 
-        const hasInputs = Array.isArray(workflow.inputs) && workflow.inputs.length > 0;
-        const effectiveStorage = effectiveRunStorageMode();
-        const defaultModelsHtml = modelsList.length
-            ? modelsList.map((m) => {
-                const isInitActive = initialActiveModel && m.id === initialActiveModel.id;
-                const label = formatModelLabel(m) + (isInitActive ? " ★" : "");
-                return `<option value="${esc(m.id)}" ${m.id === selectedDefaultModelId ? "selected" : ""}>${esc(label)}</option>`;
-            }).join("")
-            : `<option value="">No models configured</option>`;
-
         const prevStepsScroll = root.querySelector(".wf-steps-pane")?.scrollTop ?? 0;
         const prevInputsScroll = root.querySelector(".wf-inputs-scroll")?.scrollTop ?? 0;
         const prevCardScrolls = new Map();
@@ -1723,6 +2567,16 @@ async function mount(root, api) {
             });
         });
 
+        const hasInputs = Array.isArray(workflow.inputs) && workflow.inputs.length > 0;
+        const effectiveStorage = effectiveRunStorageMode();
+        const defaultModelsHtml = modelsList.length
+            ? modelsList.map((m) => {
+                const isInitActive = initialActiveModel && m.id === initialActiveModel.id;
+                const label = formatModelLabel(m) + (isInitActive ? " ★" : "");
+                return `<option value="${esc(m.id)}" ${m.id === selectedDefaultModelId ? "selected" : ""}>${esc(label)}</option>`;
+            }).join("")
+            : `<option value="">No models configured</option>`;
+
         const runHistoryOptions = [
             `<option value="" ${!selectedRunHistoryPath ? "selected" : ""}>Current session${runId ? ` (${runId})` : ""}</option>`,
             ...runHistoryFiles.map((fp) => {
@@ -1730,6 +2584,12 @@ async function mount(root, api) {
                 return `<option value="${esc(fp)}" ${selectedRunHistoryPath === fp ? "selected" : ""}>${esc(label)}</option>`;
             })
         ].join("");
+
+        const stepsHtml = (workflow.steps || []).map((tStep, tIdx) => {
+            return isDynamicTemplateStep(tStep)
+                ? renderDynamicGroupHtml(tStep, tIdx)
+                : renderStepCardHtml(tStep, tIdx, -1);
+        }).join("");
 
         root.innerHTML = `
             <div class="wf-shell">
@@ -1743,7 +2603,7 @@ async function mount(root, api) {
                             ${api.file.readOnly ? `<span class="wf-ro-pill" title="Workspace is read-only; saving and sidecars are disabled">Read-only</span>` : ""}
                             ${isRunning
                                 ? `<button type="button" class="wf-btn wf-btn-danger" data-stop-run>Stop</button>`
-                                : (pausedAtIndex >= 0
+                                : (pausedCursor
                                     ? `<button type="button" class="wf-btn wf-btn-success" data-continue-run>Continue</button>`
                                     : `<button type="button" class="wf-btn wf-btn-primary" data-run-all>Run All</button>`)
                             }
@@ -1756,6 +2616,10 @@ async function mount(root, api) {
                             <select class="wf-select" data-default-model ${isRunning ? "disabled" : ""} title="Default model for steps set to 'active' (★ = active model when opened)">${defaultModelsHtml}</select>
                             <button type="button" class="wf-btn wf-btn-sm" data-refresh-models ${isRunning ? "disabled" : ""} title="Refresh models list from Settings → Models">↻</button>
                         </div>
+                        <label class="wf-check-label ${autoProceed ? "active-accent" : ""}" title="Run straight through all steps and dynamic tasks without stopping at pauseAfter checkpoints">
+                            <input type="checkbox" data-auto-proceed-toggle ${autoProceed ? "checked" : ""} />
+                            <span>Auto-proceed</span>
+                        </label>
                         <div class="wf-ctrl-group">
                             <span class="wf-ctrl-label">Run Storage</span>
                             <select class="wf-select" data-run-storage ${api.file.readOnly || isRunning ? "disabled" : ""}>
@@ -1788,7 +2652,7 @@ async function mount(root, api) {
                         </aside>
                     ` : ""}
                     <main class="wf-steps-pane">
-                        ${(workflow.steps || []).map((st, idx) => renderStepCardHtml(st, idx)).join("")}
+                        ${stepsHtml}
                     </main>
                 </div>
             </div>
@@ -1816,15 +2680,9 @@ async function mount(root, api) {
     }
 
     function bindDomEvents() {
-        root.querySelector("[data-run-all]")?.addEventListener("click", () => runSequence(0));
+        root.querySelector("[data-run-all]")?.addEventListener("click", () => runSequence(0, 0));
         root.querySelectorAll("[data-continue-run]").forEach((btn) => {
-            btn.addEventListener("click", () => {
-                if (pausedAtIndex >= 0) {
-                    const pausedStep = workflow?.steps?.[pausedAtIndex];
-                    if (pausedStep) ensureStepState(pausedStep.id).status = "done";
-                    runSequence(pausedAtIndex + 1, { isContinue: true });
-                }
-            });
+            btn.addEventListener("click", () => continueFromPause());
         });
         root.querySelector("[data-stop-run]")?.addEventListener("click", () => stopActiveRun());
         root.querySelector("[data-reset-outputs]")?.addEventListener("click", () => resetAllOutputs());
@@ -1839,6 +2697,12 @@ async function mount(root, api) {
             await loadModelsSnapshot({ notifyOnError: true });
             render();
             api.showToast(`Loaded ${modelsList.length} model(s)`, "info");
+        });
+
+        root.querySelector("[data-auto-proceed-toggle]")?.addEventListener("change", (e) => {
+            autoProceed = !!e.target.checked;
+            userToggledAutoProceed = true;
+            render();
         });
 
         root.querySelector("[data-run-storage]")?.addEventListener("change", (e) => {
@@ -1957,20 +2821,40 @@ async function mount(root, api) {
             });
         });
 
-        // Step controls
-        root.querySelectorAll("[data-run-step]").forEach((btn) => {
-            const idx = Number(btn.getAttribute("data-run-step"));
-            btn.addEventListener("click", () => runSequence(idx, { singleStep: true }));
+        // Dynamic group manual expand
+        root.querySelectorAll("[data-expand-group]").forEach((btn) => {
+            const groupId = btn.getAttribute("data-expand-group");
+            const tStep = (workflow?.steps || []).find((s) => s.id === groupId);
+            if (!tStep) return;
+            btn.addEventListener("click", async () => {
+                const res = expandDynamicGroup(tStep, { preserveChildStates: true });
+                if (!res.ok) {
+                    api.showToast(res.error || "Could not expand dynamic steps", "error");
+                } else {
+                    api.showToast(`Expanded ${res.children.length} step(s)`, "success");
+                    if (res.warning) api.showToast(res.warning, "info");
+                    await persistRunSidecar();
+                }
+                render();
+            });
         });
 
-        root.querySelectorAll("[data-run-from]").forEach((btn) => {
-            const idx = Number(btn.getAttribute("data-run-from"));
-            btn.addEventListener("click", () => runSequence(idx, { singleStep: false }));
+        // Step run controls
+        root.querySelectorAll("[data-run-step-t]").forEach((btn) => {
+            const tIdx = Number(btn.getAttribute("data-run-step-t"));
+            const cIdx = Number(btn.getAttribute("data-run-step-c"));
+            btn.addEventListener("click", () => runSequence(tIdx, cIdx, { singleStep: true }));
+        });
+
+        root.querySelectorAll("[data-run-from-t]").forEach((btn) => {
+            const tIdx = Number(btn.getAttribute("data-run-from-t"));
+            const cIdx = Number(btn.getAttribute("data-run-from-c"));
+            btn.addEventListener("click", () => runSequence(tIdx, cIdx, { singleStep: false }));
         });
 
         root.querySelectorAll("[data-inspect-step]").forEach((btn) => {
             const stepId = btn.getAttribute("data-inspect-step");
-            const step = (workflow?.steps || []).find((s) => s.id === stepId);
+            const step = findRuntimeStepById(stepId);
             if (step) btn.addEventListener("click", () => toggleInspectPrompt(step));
         });
 
@@ -1978,6 +2862,14 @@ async function mount(root, api) {
             const stepId = sel.getAttribute("data-step-model");
             sel.addEventListener("change", () => {
                 stepModelOverrides[stepId] = sel.value;
+                render();
+            });
+        });
+
+        root.querySelectorAll("[data-step-pause]").forEach((cb) => {
+            const stepId = cb.getAttribute("data-step-pause");
+            cb.addEventListener("change", () => {
+                stepPauseOverrides[stepId] = !!cb.checked;
                 render();
             });
         });
@@ -2017,6 +2909,7 @@ async function mount(root, api) {
                 const st = ensureStepState(stepId);
                 st.output = ta.value;
                 st.edited = true;
+                st.editEpoch = (st.editEpoch || 0) + 1;
             });
             ta.addEventListener("blur", async () => {
                 const st = ensureStepState(stepId);
@@ -2039,7 +2932,7 @@ async function mount(root, api) {
 
         root.querySelectorAll("[data-save-output]").forEach((btn) => {
             const stepId = btn.getAttribute("data-save-output");
-            const step = (workflow?.steps || []).find((s) => s.id === stepId);
+            const step = findRuntimeStepById(stepId);
             if (!step) return;
             btn.addEventListener("click", () => {
                 const st = ensureStepState(stepId);
@@ -2047,7 +2940,9 @@ async function mount(root, api) {
                 if (st.savePromptOpen && !st.saveDraftPath) {
                     let suggested = `${step.id}.md`;
                     if (step.output && step.output.saveTo) {
-                        try { suggested = resolveSaveToPath(step.output.saveTo) || suggested; } catch (_) {}
+                        try {
+                            suggested = resolveSaveToPath(step.output.saveTo, step.__runtimeCtx, step.__confineDir || "") || suggested;
+                        } catch (_) {}
                     }
                     st.saveDraftPath = suggested;
                 }
@@ -2057,7 +2952,7 @@ async function mount(root, api) {
 
         root.querySelectorAll("[data-save-path-input]").forEach((inp) => {
             const stepId = inp.getAttribute("data-save-path-input");
-            const step = (workflow?.steps || []).find((s) => s.id === stepId);
+            const step = findRuntimeStepById(stepId);
             inp.addEventListener("input", () => {
                 ensureStepState(stepId).saveDraftPath = inp.value;
             });
@@ -2074,7 +2969,7 @@ async function mount(root, api) {
 
         root.querySelectorAll("[data-confirm-save]").forEach((btn) => {
             const stepId = btn.getAttribute("data-confirm-save");
-            const step = (workflow?.steps || []).find((s) => s.id === stepId);
+            const step = findRuntimeStepById(stepId);
             if (!step) return;
             btn.addEventListener("click", () => {
                 const inp = root.querySelector(`[data-save-path-input="${CSS.escape(stepId)}"]`);
@@ -2144,6 +3039,15 @@ async function mount(root, api) {
 
         workflow = validation.workflow;
         parseState = { kind: "ready", errors: [] };
+
+        if (!userToggledAutoProceed) {
+            if (typeof workflow?.defaults?.autoProceed === "boolean") {
+                autoProceed = workflow.defaults.autoProceed;
+            } else {
+                autoProceed = !!settings.defaultAutoProceed;
+            }
+        }
+
         initInputsFromWorkflow(initialOpen ? null : inputValues);
         initStepsFromWorkflow(!initialOpen);
 
@@ -2169,11 +3073,9 @@ async function mount(root, api) {
 
     api.onAction(async ({ id }) => {
         if (id === "run_all") {
-            await runSequence(0);
-        } else if (id === "continue" && pausedAtIndex >= 0) {
-            const pausedStep = workflow?.steps?.[pausedAtIndex];
-            if (pausedStep) ensureStepState(pausedStep.id).status = "done";
-            await runSequence(pausedAtIndex + 1, { isContinue: true });
+            await runSequence(0, 0);
+        } else if (id === "continue" && pausedCursor) {
+            await continueFromPause();
         } else if (id === "stop") {
             await stopActiveRun();
         } else if (id === "reload_runs") {
@@ -2201,6 +3103,9 @@ async function mount(root, api) {
             runStorageMode = settings.defaultRunStorage;
         }
         saveFullFilesInRun = !!settings.saveFullFileContentsInRuns;
+        if (!userToggledAutoProceed && typeof workflow?.defaults?.autoProceed !== "boolean") {
+            autoProceed = !!settings.defaultAutoProceed;
+        }
         render();
     });
 
