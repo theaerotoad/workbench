@@ -47,7 +47,7 @@ export function closeSettingsModal() {
 export function switchSettingsTab(tabId, opts = {}) {
     ensureSettingsModalInit();
 
-    const validTabs = ['workspace', 'appearance', 'models', 'mcp', 'security', 'data', 'about'];
+    const validTabs = ['workspace', 'appearance', 'models', 'mcp', 'viewers', 'security', 'data', 'about'];
     const targetTab = validTabs.includes(tabId) ? tabId : 'workspace';
     _activeSettingsTab = targetTab;
 
@@ -101,6 +101,14 @@ function notifyTabActivated(tabId, opts = {}) {
             } else if (typeof window.renderGithubToolsList === 'function') {
                 window.renderGithubToolsList();
             }
+        }
+    } else if (tabId === 'viewers') {
+        const subTab = (opts && opts.subTab) || (typeof window.getActiveViewerSettingsPane === 'function' ? window.getActiveViewerSettingsPane() : 'installed');
+        if (typeof window.setViewerSettingsPane === 'function') {
+            window.setViewerSettingsPane(subTab);
+        }
+        if (typeof window.renderViewersList === 'function') {
+            window.renderViewersList();
         }
     } else if (tabId === 'security') {
         if (typeof window.renderToolsList === 'function') {
@@ -167,6 +175,19 @@ export function initSettingsModal() {
             if (subTabBtn && subTabBtn.dataset.pane) {
                 if (typeof window.setNewToolPane === 'function') {
                     window.setNewToolPane(subTabBtn.dataset.pane);
+                }
+            }
+        });
+    }
+
+    // Delegated subtab switching inside File Viewers pane
+    const viewersPane = document.getElementById('settings-pane-viewers');
+    if (viewersPane) {
+        viewersPane.addEventListener('click', (e) => {
+            const subTabBtn = e.target.closest('.viewer-source-tab');
+            if (subTabBtn && subTabBtn.dataset.pane) {
+                if (typeof window.setViewerSettingsPane === 'function') {
+                    window.setViewerSettingsPane(subTabBtn.dataset.pane);
                 }
             }
         });
