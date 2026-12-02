@@ -3,8 +3,10 @@ function agentFileKind(path) {
     if (path === MODELS_FILE) return 'models';
     if (path === CONFIG_FILE) return 'config';
     if (path === TOOLS_FILE) return 'tools_config';
+    if (typeof VIEWERS_FILE !== 'undefined' && path === VIEWERS_FILE) return 'viewers_config';
     if (isPromptFileMode(path)) return 'prompt';
     if (isToolFilePath(path)) return 'tool';
+    if (isViewerFilePath(path)) return 'viewer';
     return null;
 }
 
@@ -424,8 +426,15 @@ function getFileVisualInfo(filepath) {
     const ext = filepath.split('.').pop().toLowerCase();
     const basename = filepath.split('/').pop().toLowerCase();
     if (basename === 'tools.json') return { icon: 'build', color: 'var(--yellow)' };
+    if (basename === 'viewers.json') return { icon: 'preview', color: 'var(--primary)' };
     if (basename.startsWith('.git')) return FILE_ICON_MAP.gitignore;
     if (FILE_ICON_MAP[ext]) return FILE_ICON_MAP[ext];
+    if (typeof window.getPrimaryFileTypeViewer === 'function') {
+        const viewer = window.getPrimaryFileTypeViewer(filepath);
+        if (viewer && viewer.icon) {
+            return { icon: viewer.icon, color: viewer.color || 'var(--primary)' };
+        }
+    }
     return { icon: 'draft', color: 'var(--dim)' };
 }
 
@@ -447,8 +456,10 @@ window.guessImageMimeType = guessImageMimeType;
 // --- isAgentPath.js ---
 function isAgentPath(path) {
 const skillsDir = window.SKILLS_DIR || '.agent/skills';
+const viewersDir = window.VIEWERS_DIR || '.agent/viewers';
 return path === CUSTOM_TOOLS_DIR ||
        path === TOOLS_DIR ||
+       path === viewersDir ||
        path === PROMPTS_DIR ||
        path === ATTACHMENTS_DIR ||
        path === skillsDir ||
@@ -483,7 +494,8 @@ window.isAttachmentPath = isAttachmentPath;
 
 // --- isDeletableAgentFile.js ---
 function isDeletableAgentFile(path) {
-    return agentFileKind(path) === 'tool' && !isRestorableAgentFile(path);
+    const kind = agentFileKind(path);
+    return (kind === 'tool' || kind === 'viewer') && !isRestorableAgentFile(path);
 }
 
 // --- AST_EXPORTS_START ---
@@ -541,6 +553,7 @@ function isRestorableAgentFile(path) {
         const seeded = seedBuiltinToolSources();
         return Object.prototype.hasOwnProperty.call(seeded, toolNameFromPath(path));
     }
+    if (kind === 'viewer') return false;
     return true;
 }
 
@@ -579,7 +592,7 @@ window.isSecurityProtectedPath = isSecurityProtectedPath;
 
 // --- isSensitiveUserFile.js ---
 function isSensitiveUserFile(path) {
-    return SENSITIVE_USER_FILES.includes(path) || path === TOOLS_FILE;
+    return SENSITIVE_USER_FILES.includes(path) || path === TOOLS_FILE || (typeof VIEWERS_FILE !== 'undefined' && path === VIEWERS_FILE);
 }
 
 // --- AST_EXPORTS_START ---
@@ -595,10 +608,27 @@ function isToolFilePath(path) {
 window.isToolFilePath = isToolFilePath;
 // --- AST_EXPORTS_END ---
 
+// --- isViewerFilePath.js ---
+function isViewerFilePath(path) {
+    const dir = window.VIEWERS_DIR || '.agent/viewers';
+    return typeof path === 'string' && path.startsWith(dir + '/') && path.endsWith('.js');
+}
+
+function viewerIdFromPath(path) {
+    const dir = window.VIEWERS_DIR || '.agent/viewers';
+    return typeof path === 'string' ? path.slice((dir + '/').length, -3) : '';
+}
+
+// --- AST_EXPORTS_START ---
+window.isViewerFilePath = isViewerFilePath;
+window.viewerIdFromPath = viewerIdFromPath;
+// --- AST_EXPORTS_END ---
+
 // --- isToolOrAgentPath.js ---
 function isToolOrAgentPath(path) {
     const skillsDir = window.SKILLS_DIR || '.agent/skills';
-    return isVirtualAgentFile(path) || path === CUSTOM_TOOLS_DIR || path === TOOLS_DIR || path === PROMPTS_DIR || path === skillsDir;
+    const viewersDir = window.VIEWERS_DIR || '.agent/viewers';
+    return isVirtualAgentFile(path) || path === CUSTOM_TOOLS_DIR || path === TOOLS_DIR || path === viewersDir || path === PROMPTS_DIR || path === skillsDir;
 }
 
 // --- AST_EXPORTS_START ---
@@ -607,7 +637,7 @@ window.isToolOrAgentPath = isToolOrAgentPath;
 
 // --- isVirtualAgentFile.js ---
 function isVirtualAgentFile(path) {
-    return VIRTUAL_AGENT_FILES.includes(path) || path === TOOLS_FILE || isToolFilePath(path) || isAttachmentPath(path) || isSkillPath(path) || !!PROMPT_FILE_MODES[path];
+    return VIRTUAL_AGENT_FILES.includes(path) || path === TOOLS_FILE || (typeof VIEWERS_FILE !== 'undefined' && path === VIEWERS_FILE) || isToolFilePath(path) || isViewerFilePath(path) || isAttachmentPath(path) || isSkillPath(path) || !!PROMPT_FILE_MODES[path];
 }
 
 // --- AST_EXPORTS_START ---

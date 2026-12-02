@@ -39,6 +39,7 @@ const CONFIG_DEFAULTS = {
 
 const CONFIG_FILE = '.agent/config.json';
 const TOOLS_FILE = '.agent/tools.json';
+const VIEWERS_FILE = '.agent/viewers.json';
 
 function toolsDefaults() {
     return {
@@ -74,6 +75,16 @@ function toolsDefaults() {
         models: {},
         settings: {},
         customTools: []
+    };
+}
+
+function viewersDefaults() {
+    return {
+        version: 1,
+        enabled: {},
+        locks: {},
+        settings: {},
+        customViewers: []
     };
 }
 
@@ -242,6 +253,7 @@ const FILE_ICON_MAP = {
     gitignore: { icon: 'source_environment', color: 'var(--primary)' }
 };
 const DEFAULT_TOOLS_SOURCE = '/api/jsutils';
+const DEFAULT_VIEWERS_SOURCE = '/api/viewers';
 const GITHUB_TOOLS_BRANCH = 'main';
 const GITHUB_TOOLS_PATH = '';
 const GITHUB_TOOLS_REPO = 'theaerotoad/workbench-tools';
@@ -362,6 +374,51 @@ async function handler(args, api) {
 }
 `;
 
+const newViewerDefaultSource = `const VIEWER_META = {
+    id: "my_viewer",
+    name: "My Viewer",
+    description: "Custom interactive viewer for a specific file type.",
+    icon: "preview",
+    color: "var(--primary)",
+    extensions: [".txt"],
+    mode: "text",
+    defaultView: "viewer",
+    capabilities: ["read"],
+    settings: [
+        {
+            key: "showLineNumbers",
+            label: "Show line numbers",
+            type: "boolean",
+            default: true,
+            description: "Display line indices alongside content."
+        }
+    ]
+};
+
+// Runs inside a sandboxed iframe with full DOM, CSS, Canvas, and WebGL access.
+// Use Ion CSS variables (var(--bg-main), var(--bg-panel), var(--fg), var(--dim), var(--border), var(--primary)).
+async function mount(root, api) {
+    const render = async () => {
+        const text = await api.readText();
+        const showNums = await api.getSetting("showLineNumbers");
+        const lines = String(text || "").split(/\\r?\\n/);
+
+        root.innerHTML = "";
+        const pre = document.createElement("div");
+        pre.style.cssText = "padding: 16px; font-family: var(--font-mono); font-size: 13px; color: var(--fg); white-space: pre-wrap;";
+        lines.forEach((line, idx) => {
+            const row = document.createElement("div");
+            row.textContent = showNums ? \`\${idx + 1}: \${line}\` : line;
+            pre.appendChild(row);
+        });
+        root.appendChild(pre);
+    };
+
+    api.onFileChanged(() => render());
+    await render();
+}
+`;
+
 const PASTE_LINE_THRESHOLD = 100;
 const PERMISSION_LABELS = { never: 'never', ask: 'ask', always: 'always' };
 const PLAN_FILE = '.agent_plan.md';
@@ -386,7 +443,7 @@ const PROTECTED_PATTERNS = [
 const SEARCH_MAX_FILE_RESULTS = 20;
 const SEARCH_MAX_FILE_SIZE = 1024 * 1024;
 const SEARCH_MAX_TOTAL_RESULTS = 300;
-const SENSITIVE_USER_FILES = [MODELS_FILE, CONFIG_FILE, TOOLS_FILE];
+const SENSITIVE_USER_FILES = [MODELS_FILE, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE];
 const SIDEBAR_BASE_W = 314;
 const SIDEBAR_MAX_EXTRA = 420;
 const SIDEBAR_MAX_W = SIDEBAR_BASE_W * 1.5;
@@ -417,11 +474,14 @@ const SYNC_LS_KEYS = {
         'app_config_json', 'models_json', 'selected_model', 'mode_prompts_json', 'last_mode',
         'prompt-history', 'tool_files_json', 'tool_lock_state', 'tool_perm_state',
         'tool_settings_state', 'tool_deleted_names', 'tool_github_state', 'tools_browse_location',
-        'tools_config_default'
+        'tools_config_default',
+        'viewer_files_json', 'viewer_deleted_names', 'viewer_github_state',
+        'viewers_browse_location', 'viewers_config_default'
     ],
     prefixes: [
         'app_config_', 'models_', 'mode_prompts_', 'tools_config_', 'tool_files_',
-        'tool_lock_state_', 'tool_perm_state_', 'tool_settings_state_', 'selected_model_'
+        'tool_lock_state_', 'tool_perm_state_', 'tool_settings_state_', 'selected_model_',
+        'viewers_config_', 'viewer_files_'
     ]
 };
 const TOAST_ICONS = { success: 'check_circle', info: 'info', error: 'error' };
@@ -1674,11 +1734,12 @@ const TOOL_API_METHODS = {
 const TOOL_IO_READ_ONLY = new Set(['read', 'grep', 'find', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'changes']);
 const TOOL_IO_WRITE = new Set(['edit', 'write', 'rename', 'delete']);
 const TOOLS_DIR = '.agent/tools';
+const VIEWERS_DIR = '.agent/viewers';
 const TOOL_SETTING_TYPES = ['number', 'text', 'boolean', 'select', 'model'];
 const TOOL_TIMEOUT_DEFAULT_MS = 120000;
 const TRANSIENT_LIVE_SELECTOR = '[data-live-spinner], .retry-status, [data-pending-tool], .tool-ui-wait';
 const VFS_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon', pdf: 'application/pdf', mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', flac: 'audio/flac', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime', avi: 'video/x-msvideo', mkv: 'video/x-matroska' };
-const VIRTUAL_AGENT_FILES = [MODELS_FILE, CONFIG_FILE, TOOLS_FILE];
+const VIRTUAL_AGENT_FILES = [MODELS_FILE, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE];
 
 window.ACCENT_PRESETS = ACCENT_PRESETS;
 window.AppConfig = AppConfig;
@@ -1758,10 +1819,15 @@ window.toolsDefaults = toolsDefaults;
 window.TOOL_SETTING_TYPES = TOOL_SETTING_TYPES;
 window.TOOL_TIMEOUT_DEFAULT_MS = TOOL_TIMEOUT_DEFAULT_MS;
 window.TRANSIENT_LIVE_SELECTOR = TRANSIENT_LIVE_SELECTOR;
+window.DEFAULT_VIEWERS_SOURCE = DEFAULT_VIEWERS_SOURCE;
+window.newViewerDefaultSource = newViewerDefaultSource;
 window.VFS_MIME = VFS_MIME;
 window.VIDEO_FILE_EXT_RE = VIDEO_FILE_EXT_RE;
+window.VIEWERS_DIR = VIEWERS_DIR;
+window.VIEWERS_FILE = VIEWERS_FILE;
+window.viewersDefaults = viewersDefaults;
 window.VIRTUAL_AGENT_FILES = VIRTUAL_AGENT_FILES;
 
 export {
-    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, toolsDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, TOOLS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
+    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE, toolsDefaults, viewersDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, DEFAULT_VIEWERS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, newViewerDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, TOOLS_DIR, VIEWERS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
 };

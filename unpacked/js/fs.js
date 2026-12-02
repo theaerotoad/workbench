@@ -13,6 +13,9 @@ async function readFileContent(filepath, opts = {}) {
     if (isToolFilePath(filepath)) {
         return registry.files[filepath] !== undefined ? registry.files[filepath] : "";
     }
+    if (typeof isViewerFilePath === 'function' && isViewerFilePath(filepath) && !(opts && opts.fromDisk === true) && registry.files[filepath] !== undefined) {
+        return registry.files[filepath];
+    }
     if (isAttachmentPath(filepath)) {
         return registry.files[filepath] !== undefined ? registry.files[filepath] : "";
     }
@@ -237,7 +240,7 @@ async function rawMkdir(path) {
 // Kept as a public wrapper for the few remaining direct callers (tool delete
 // path, context menu) so they don't all have to change in this diff.
 async function deleteFileOrDirectory(path) {
-    if (isVirtualAgentFile(path) || path === CUSTOM_TOOLS_DIR || path === PROMPTS_DIR) {
+    if (isVirtualAgentFile(path) || path === CUSTOM_TOOLS_DIR || path === TOOLS_DIR || (typeof VIEWERS_DIR !== 'undefined' && path === VIEWERS_DIR) || path === PROMPTS_DIR) {
         showToast(`${path} is a virtual settings file/folder and can't be deleted`, 'error');
         return;
     }
