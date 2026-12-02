@@ -6,7 +6,7 @@ This document describes the architecture, metadata schema, sandboxed iframe runt
 
 ## 1. Overview & Architecture
 
-File-type viewer plugins let workspaces attach custom, interactive in-tab views to specific file formats (for example: spreadsheet editors for `.csv`/`.tsv`, 3D WebGL viewers for `.stl`/`.glb`/`.gltf`, multi-step LLM workflow runners for `.wf.json`, or alternate game HUDs for `.html`) without modifying core code.
+File-type viewer plugins let workspaces attach custom, interactive in-tab views to specific file formats (for example: spreadsheet editors for `.csv`/`.tsv`, 3D WebGL viewers for `.stl`/`.glb`/`.gltf`, multi-step LLM/tool workflow runners for `.wf.json`, or alternate game HUDs for `.html`) without modifying core code.
 
 Viewers follow the same security boundary as Ion's agent tools, using a visible sandboxed iframe per open tab instead of a Web Worker:
 
@@ -32,7 +32,7 @@ Viewers follow the same security boundary as Ion's agent tools, using a visible 
 - **Per-Workspace Storage:** Installed viewers live in `.agent/viewers/<id>.js` with workspace configuration in `.agent/viewers.json` (enabled flags, locks, and per-viewer settings). Both persist to `localStorage` (`viewer_files_<wsKey>`, `viewers_config_<wsKey>`) and automatically sync across devices when `server.py --data-dir` is enabled, as well as in Data → Backup & Restore.
 - **Distribution:** Optional server-hosted viewers live in `jsutils/viewers/*.js` and are served via `/api/viewers` and `/jsutils/viewers/<file>.js`. Users can also install from GitHub repositories, drop local `.js` files, or author plugins directly in Settings → File Viewers → Blank (or edit `.agent/viewers/<id>.js` in Monaco with hot-reload on save).
 - **Zero Host Evaluation:** `VIEWER_META` is parsed with a strict static literal parser on the host. No plugin JavaScript ever runs in Ion's main `window`.
-- **Persistent Tab State:** Switching to Chat or another tab hides the iframe (`display: none`) rather than destroying it, so table scroll/filters, WebGL cameras, and running workflows stay intact. Up to **8 live viewer iframes** are retained simultaneously (LRU-evicted on overflow; dirty tabs and tabs with active LLM streams are never evicted).
+- **Persistent Tab State:** Switching to Chat or another tab hides the iframe (`display: none`) rather than destroying it, so table scroll/filters, WebGL cameras, and running workflows stay intact. Up to **8 live viewer iframes** are retained simultaneously (LRU-evicted on overflow; dirty tabs and tabs with active LLM streams or tool runs are never evicted).
 - **Zero-Copy Binary Transfer:** `api.readBytes()` and `api.readRelatedBytes()` transfer `ArrayBuffer`s over `postMessage` up to **64 MB** per file.
 
 ---
@@ -95,7 +95,7 @@ Because the host parses `VIEWER_META` without `eval`, it must contain only stati
 | `contentPattern` | `string` | `""` | Optional case-insensitive regex string tested against the first 4,096 characters of text files (e.g. `"<!--\\s*@game\\b"`). |
 | `mode` | `"text" \| "binary" \| "any"` | `"text"` | `"text"` shares the tab with Monaco Editor (Edit/Render toggle, `Ctrl+S`, dirty dot). `"binary"` replaces the Binary notice without Monaco. `"any"` matches both text and binary files (e.g., ASCII and binary `.stl` or `.gltf`/`.glb`). |
 | `defaultView` | `"viewer" \| "edit" \| "manual"` | `"viewer"` | `"viewer"` opens directly in the plugin; `"edit"` opens in Monaco with the plugin one click away; `"manual"` never auto-activates (selectable from the doc-bar viewer switcher). |
-| `capabilities` | `string[]` | `["read"]` | Host-enforced permissions: `"read"` (always granted), `"write"`, `"relatedFiles"`, `"writeRelated"`, `"listFiles"`, and `"model"`. |
+| `capabilities` | `string[]` | `["read"]` | Host-enforced permissions: `"read"` (always granted), `"write"`, `"relatedFiles"`, `"writeRelated"`, `"listFiles"`, `"model"`, and `"tools"`. |
 | `settings` | `object[]` | `[]` | User-configurable settings rendered in Settings → File Viewers → Installed. |
 
 ### Matching Rules
@@ -181,6 +181,8 @@ api.file = {
   Reads another workspace file as text (throws if the file does not exist or is a directory). Paths without a leading `/` resolve relative to the opened file's directory unless `{ rootRelative: true }` is passed; paths starting with `/` always resolve from workspace root. Path traversal outside root, protected paths, and `.agent/` paths are rejected.
 - **`api.readRelatedBytes(relPath, opts?) -> Promise<Uint8Array>`** *(requires `"relatedFiles"`)*
   Reads another workspace file as raw bytes (up to 64 MB, transferable). Supports `{ rootRelative: true }`. Useful for `.gltf` loading sibling `.bin` buffers/textures or HTML games loading local assets.
+- **`api.readRelatedImageDataUrl(relPath, opts?) -> Promise<{ dataUrl: string, path: string }>`** *(requires `"relatedFiles"`)*
+  Reads a workspace image file and returns a `data:image/...` data URL along with its normalized workspace path. Enforces path security guards and rejects unreadable or non-image files. Useful for passing workspace images into multimodal `api.chatStream()` calls or rendering thumbnails without manual MIME/base64 conversion.
 - **`api.listFiles(opts?) -> Promise<string[]>`** *(requires `"listFiles"`)*
   Returns sorted workspace-relative file paths filtered by Ion's path security guards (excluding protected paths, sensitive user files, and `.agent/`). Optional `opts`:
   - `prefix` (`string`): Filter to files under a directory prefix (workspace-root-relative by default; pass `relative: true` to resolve relative to the opened file's directory).
@@ -201,7 +203,7 @@ Write operations on the opened file require `"write"`; writes to other workspace
 - **`api.setDirty(dirty) -> Promise<boolean>`**
   Sets or clears the tab's dirty indicator. For `mode: "binary"` viewers with `"write"`, setting `dirty = true` also reveals the doc-bar Save button.
 - **`api.setBusy(busy) -> Promise<boolean>`**
-  Marks the viewer tab as actively working (`true`) or idle (`false`), pulsing/glowing the tab icon (and the top-bar brand icon) and preventing LRU eviction while busy. Active `api.chatStream()` calls also mark the tab busy automatically; calling `setBusy(true)` around multi-step runs prevents flicker between steps.
+  Marks the viewer tab as actively working (`true`) or idle (`false`), pulsing/glowing the tab icon (and the top-bar brand icon) and preventing LRU eviction while busy. Active `api.chatStream()` and `api.runTool()` calls also mark the tab busy automatically; calling `setBusy(true)` around multi-step runs prevents flicker between steps.
 
 ### LLM Model & Streaming API *(requires `"model"`)*
 
@@ -214,12 +216,37 @@ All model requests are routed host-side using the provider's configured endpoint
 - **`api.chatStream(req, callbacks?) -> { streamId, abort, promise }`**
   Starts a clean-room chat-completion request with only the messages and parameters passed in `req` (no Ion system prompt, chat history, or tool definitions):
   - `req.model` (`string`, optional): `"active"` (default), a model `id`/UUID, `"provider::model"`, `"provider/model"`, or model name.
-  - `req.messages` (`Array<{ role: "system" | "user" | "assistant", content: string }>`): Required non-empty message list.
+  - `req.messages` (`Array<{ role: "system" | "user" | "assistant", content: string | ContentPart[] }>`): Required non-empty message list. `content` may be a plain string or an OpenAI-style multimodal array of `{ type: "text", text: string }` and `{ type: "image_url", image_url: { url: "data:image/..." } }` parts. If any message includes `image_url` parts and the resolved model does not have `vision: true` in Settings → Models, the host rejects before calling the endpoint.
   - `req.params` (`object`, optional): Standard OpenAI-compatible fields (`temperature`, `top_p`, `max_completion_tokens`, `max_tokens`, `reasoning_effort`, `stop`, `response_format`, `presence_penalty`, `frequency_penalty`, `seed`) plus optional `extra` object spread onto the wire body.
   - `callbacks`: Optional `{ onChunk({ streamId, delta, reasoningDelta }), onDone(result), onError({ streamId, error, status, elapsedMs }) }`.
   - Returns `{ streamId, abort: () => Promise<boolean>, promise }` where `promise` resolves with `{ streamId, text, reasoning, usage, finishReason, elapsedMs, model, aborted }`.
 - **`api.abortChat(streamId) -> Promise<boolean>`**
   Aborts an in-flight stream started by `api.chatStream`.
+
+### Workspace Tools API *(requires `"tools"`)*
+
+Viewers declaring `"tools"` can inspect and invoke Ion's installed workspace tools (built-ins, custom `jsutils`, and MCP-bundled tools) through Ion's shared sandboxed `worker.js` engine in **headless mode**. All permission checks, argument validation, read-only workspace guards, and tool settings are enforced strictly on the host.
+
+- **`api.listTools() -> Promise<Array<{ name, description, ioKind, permission, builtin, error, parameters }>>`**
+  Returns sanitized metadata for every installed tool (`ioKind`: `"read" | "write" | "mixed"`; `permission`: `"always" | "ask" | "never"`). Tool source code, API keys, and internal URLs are never exposed.
+- **`api.requestToolApproval(toolNames, opts?) -> Promise<{ approved, grantId?, grantedTools?, blocked?, cancelled?, error?, missing?, broken?, never?, readOnlyBlocked? }>`**
+  Validates a list of tool names against the workspace registry, Settings → Security permissions, and read-only lease state:
+  - Immediately returns `{ approved: false, blocked: true, error, ... }` if any tool is missing, broken, set to `"never"`, or is a write/mixed tool while the workspace is read-only.
+  - If one or more requested tools have permission `"ask"`, opens a single host-owned confirmation dialog listing those tools and their IO kinds.
+  - If approved (or if all tools are `"always"`), stores a run-scoped `grantId` on the host view and returns `{ approved: true, grantId, grantedTools }`.
+- **`api.revokeToolApproval(grantId) -> Promise<boolean>`**
+  Revokes a previously issued run-scoped grant. All grants for a tab are also cleared automatically when the tab closes or reloads.
+- **`api.runTool(req, callbacks?) -> { runId, abort, promise }`**
+  Executes an installed tool headlessly in `worker.js`:
+  - `req.tool` (`string`, required): Registered tool name.
+  - `req.args` (`object`, optional): Argument object validated host-side via `validateToolArgs()`.
+  - `req.grantId` (`string`, optional): Required when the tool's effective permission is `"ask"`.
+  - `req.timeoutSec` (`number`, optional): Per-call timeout override (clamped to `5`–`600` seconds; defaults to Ion's `tool-timeout` setting).
+  - `callbacks`: Optional `{ onStatus({ runId, message }), onDone(result), onError({ runId, tool, error, elapsedMs, aborted }) }`.
+  - Returns `{ runId, abort: () => Promise<boolean>, promise }` where `promise` resolves with `{ runId, tool, ok, output, summary, images, elapsedMs, aborted }`.
+  - **Headless execution guarantees:** `displayHtml` and non-interactive `api.showUI()` HTML frames are ignored and omitted; `api.setHeaderMsg()` streams to `onStatus`; interactive `data-choice` UI prompts (such as `show_options`) fail fast rather than hanging the worker; in-memory image returns (`__imageDataUrl` / `__imagesDataUrls`) are normalized into `images: Array<{ url: string, label: string }>`.
+- **`api.abortTool(runId) -> Promise<boolean>`**
+  Aborts an in-flight tool execution started by `api.runTool`. Closing or reloading the tab aborts all active tool runs automatically.
 
 ### Doc-Bar Actions & Host Utilities
 
@@ -290,6 +317,7 @@ Pin explicit versions and handle offline/network failures gracefully with a clea
 - **Path Protection:** All file RPCs (`readRelated*`, `writeRelatedFile`, `listFiles`, `openFile`) enforce `isSecurityProtectedPath` (`.git`, `.env`, keys, `.gitignore`), `isSensitiveUserFile` (`models.json`, `config.json`, `tools.json`, `viewers.json`), and block `.agent/` access.
 - **Read-Only Leases:** In multi-tab/multi-device read-only mode, `updateContent`, `writeFile`, and `writeRelatedFile` are rejected host-side regardless of UI state.
 - **Model Credential Isolation:** Viewers declaring `"model"` only receive public model metadata (`id`, `provider`, `name`, `vision`). Endpoints, API keys, and `/proxy` routing stay strictly on the host, API keys are redacted from error text, and active HTTP streams are aborted immediately if the tab is closed or evicted.
+- **Tool Permission & Headless Isolation:** Viewers declaring `"tools"` cannot bypass Settings → Security (`"never"` tools are hard-blocked; `"ask"` tools require a host-confirmed run-scoped `grantId`), cannot run write/mixed tools in a read-only workspace lease, and execute tools headlessly (`displayHtml` omitted, interactive `data-choice` prompts rejected immediately rather than hanging).
 - **Locking Viewer Files:** Users can click the lock icon in Settings → File Viewers → Installed to prevent LLM tools from modifying `.agent/viewers/<id>.js`.
 
 ---
@@ -363,12 +391,12 @@ async function mount(root, api) {
 ## 9. Authoring Checklist
 
 - [ ] Is `VIEWER_META` a pure static object literal (no functions, variables, or regex literals)?
-- [ ] Does `VIEWER_META.id` match `^[a-zA-Z_][a-zA-Z0-9_]*\$` and the filename `<id>.js`?
+- [ ] Does `VIEWER_META.id` match `^[a-zA-Z_][a-zA-Z0-9_]*$` and the filename `<id>.js`?
 - [ ] Is at least one matcher (`extensions`, `pathPatterns`, or `contentPattern`) declared?
 - [ ] Is `mode` set appropriately (`"text"` for Monaco-backed formats like CSV/HTML, `"binary"` for pure binary formats, `"any"` for hybrid formats like STL/GLB/glTF)?
 - [ ] If the viewer is an alternate interface for a common extension like `.html`, is `defaultView: "manual"` or a narrow `pathPatterns`/`contentPattern` used?
-- [ ] Are elevated capabilities (`"write"`, `"relatedFiles"`, `"writeRelated"`, `"listFiles"`, `"model"`) declared only when needed?
+- [ ] Are elevated capabilities (`"write"`, `"relatedFiles"`, `"writeRelated"`, `"listFiles"`, `"model"`, `"tools"`) declared only when needed?
 - [ ] Does `mount` respect `api.file.readOnly` and subscribe to `api.onReadOnlyChanged`?
-- [ ] Does `mount` return a teardown function to cancel `requestAnimationFrame` loops, dispose WebGL renderers/textures, abort streams, and revoke `URL.createObjectURL` blobs?
+- [ ] Does `mount` return a teardown function to cancel `requestAnimationFrame` loops, dispose WebGL renderers/textures, abort streams/tool runs, revoke tool grants, and revoke `URL.createObjectURL` blobs?
 - [ ] Are all user/file strings escaped or assigned via `textContent` (avoiding raw `innerHTML` injection)?
 - [ ] Do styles use Ion theme CSS variables (`var(--bg-main)`, `var(--fg)`, `var(--border)`, `var(--primary)`) so both dark and light themes look native?
