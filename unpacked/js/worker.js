@@ -89,7 +89,7 @@ async function runTool(runId, toolMeta, args) {
         getToolSetting: (tool, key) => callApi(runId, 'getToolSetting', [tool, key]),
         validateDisplayHtml: (html, opts) => callApi(runId, 'validateDisplayHtml', [html, opts || {}]),
         showUI: (html, opts) => {
-            if (!(opts && opts.live)) lastDisplayHtml = String(html); // live frames are transient; last display call wins
+            if (!toolMeta.headless && !(opts && opts.live)) lastDisplayHtml = String(html); // live frames are transient; last display call wins
             return callApi(runId, 'showUI', [String(html), opts || {}]);
         },
         // Live-updates the tool box header while the tool is still running.
@@ -141,6 +141,8 @@ async function runTool(runId, toolMeta, args) {
             displayHtml = lastDisplayHtml;
         }
 
+        if (toolMeta.headless) displayHtml = null;
+
         self.postMessage({ type: 'done', runId, output, displayHtml, summary, image, images });
     } catch (e) {
         self.postMessage({ type: 'done', runId, error: e.message || String(e) });
@@ -188,6 +190,7 @@ function getToolWorker() {
         if (e.data.tool === 'err') {
             for (const [, entry] of toolWorkerPending) {
                 clearTimeout(entry.timeoutId);
+                if (entry._cleanupAbort) entry._cleanupAbort();
                 entry.reject(new Error(`Tool worker crashed: ${e.data.message || 'unknown error'}`));
             }
             toolWorkerPending.clear();
@@ -246,13 +249,14 @@ function handleToolWorkerMessage(msg) {
         toolWorkerPending.delete(msg.runId);
         reapDeadPendingUI();
         clearTimeout(entry.timeoutId);
+        if (entry._cleanupAbort) entry._cleanupAbort();
         if (msg.error) entry.reject(new Error(msg.error));
         else {
             const outputStr = msg.output === undefined ? '(no output)' : String(msg.output);
             const failed = outputStr.startsWith('ERROR:');
             entry.resolve({
                 output: msg.output,
-                displayHtml: msg.displayHtml || entry.displayHtml || null,
+                displayHtml: entry.headless ? null : (msg.displayHtml || entry.displayHtml || null),
                 summary: msg.summary || (failed ? null : entry.headerMsg) || null,
                 image: msg.image || null,
                 images: Array.isArray(msg.images) && msg.images.length ? msg.images : null
@@ -261,35 +265,106 @@ function handleToolWorkerMessage(msg) {
     }
 }
 
-function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox) {
+function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox, opts = {}) {
+    const headless = !!(opts && opts.headless);
+    const externalSignal = (opts && opts.signal && typeof opts.signal.addEventListener === 'function')
+        ? opts.signal
+        : null;
+    if (externalSignal && externalSignal.aborted) {
+        return Promise.resolve({
+            output: 'ERROR: Aborted by user',
+            displayHtml: null,
+            summary: null,
+            image: null,
+            images: null,
+            aborted: true
+        });
+    }
+
     const worker = getToolWorker();
     const runId = ++toolWorkerRunId;
-    const timeoutMs = toolMeta.interactive ? Math.max(INTERACTIVE_TOOL_TIMEOUT_MS, getToolTimeoutMs()) : getToolTimeoutMs();
+    const defaultTimeoutMs = toolMeta.interactive
+        ? Math.max(INTERACTIVE_TOOL_TIMEOUT_MS, getToolTimeoutMs())
+        : getToolTimeoutMs();
+    let timeoutMs = defaultTimeoutMs;
+    if (opts && typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0) {
+        timeoutMs = Math.max(5000, Math.min(600000, Math.round(opts.timeoutMs)));
+    }
+
     return new Promise((resolve, reject) => {
+        const abortCtrl = new AbortController();
+        let onExternalAbort = null;
+        const cleanupAbort = () => {
+            if (externalSignal && onExternalAbort) {
+                try { externalSignal.removeEventListener('abort', onExternalAbort); } catch (_) {}
+            }
+        };
+
         const timeoutId = setTimeout(() => {
+            const entry = toolWorkerPending.get(runId);
+            if (!entry) return;
             toolWorkerPending.delete(runId);
+            cleanupAbort();
+            try { entry.abortCtrl.abort(); } catch (_) {}
             reject(new Error(`Tool "${toolName}" timed out after ${timeoutMs / 1000}s.`));
-            if (toolWorker) { toolWorker.terminate(); toolWorker = null; }
+            if (toolWorkerPending.size === 0 && toolWorker) { toolWorker.terminate(); toolWorker = null; }
             reapDeadPendingUI();
         }, timeoutMs);
+
+        if (externalSignal) {
+            onExternalAbort = () => {
+                const entry = toolWorkerPending.get(runId);
+                if (!entry) return;
+                toolWorkerPending.delete(runId);
+                clearTimeout(entry.timeoutId);
+                cleanupAbort();
+                try { entry.abortCtrl.abort(); } catch (_) {}
+                if (toolWorkerPending.size === 0 && toolWorker) { toolWorker.terminate(); toolWorker = null; }
+                reapDeadPendingUI();
+                entry.resolve({
+                    output: 'ERROR: Aborted by user',
+                    displayHtml: null,
+                    summary: null,
+                    image: null,
+                    images: null,
+                    aborted: true
+                });
+            };
+            externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+
         const effectiveSessionId = sessionId || state.activeSessionId;
-        const hasVision = !!(
-            (typeof window.getCurrentModelInfo === 'function'
-                ? window.getCurrentModelInfo(effectiveSessionId)?.vision
-                : undefined) ??
-            (typeof window.currentModelHasVision === 'function' ? window.currentModelHasVision() : false)
-        );
+        const hasVision = (opts && opts.hasVision !== undefined)
+            ? !!opts.hasVision
+            : (headless ? true : !!(
+                (typeof window.getCurrentModelInfo === 'function'
+                    ? window.getCurrentModelInfo(effectiveSessionId)?.vision
+                    : undefined) ??
+                (typeof window.currentModelHasVision === 'function' ? window.currentModelHasVision() : false)
+            ));
         const wsKey = (typeof window.currentWsName === 'function' ? window.currentWsName() : '') || '_default_ws_';
         toolWorkerPending.set(runId, {
             resolve, reject, timeoutId, toolName,
             sessionId: effectiveSessionId,
             box: runningBox || null,
-            abortCtrl: new AbortController()
+            abortCtrl,
+            headless,
+            onHeaderMsg: (opts && typeof opts.onHeaderMsg === 'function') ? opts.onHeaderMsg : null,
+            _cleanupAbort: cleanupAbort
         });
         worker.postMessage({
             type: 'run',
             runId,
-            toolMeta: { mode: state.mode, planFile: PLAN_FILE, wsKey, code: toolMeta.code, toolName, interactive: !!toolMeta.interactive, hasVision },
+            toolMeta: {
+                mode: (opts && opts.mode) || state.mode,
+                planFile: PLAN_FILE,
+                wsKey,
+                code: toolMeta.code,
+                toolName,
+                interactive: !!toolMeta.interactive,
+                headless,
+                hasVision
+            },
             args
         });
     });

@@ -432,7 +432,7 @@ function _normalizeStringList(raw) {
     return raw.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
 }
 
-const VALID_VIEWER_CAPABILITIES = new Set(['read', 'write', 'relatedFiles', 'writeRelated', 'listFiles', 'model']);
+const VALID_VIEWER_CAPABILITIES = new Set(['read', 'write', 'relatedFiles', 'writeRelated', 'listFiles', 'model', 'tools']);
 
 function _normalizeCapabilities(raw) {
     if (!Array.isArray(raw)) return ['read'];

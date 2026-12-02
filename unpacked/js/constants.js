@@ -1395,6 +1395,17 @@ const TOOL_API_METHODS = {
         const hasChoice = typeof html === 'string' && /<[^>]*\sdata-choice\s*=/i.test(html);
         const isInteractive = (opts && opts.autoResolve === false) || (hasChoice && (!opts || !opts.autoResolve));
 
+        if (entry && entry.headless) {
+            if (isInteractive) {
+                return {
+                    choice: null,
+                    cancelled: true,
+                    error: 'Interactive choice prompts are not supported in headless workflow runs.'
+                };
+            }
+            return { choice: null, autoResolved: true, live: !!(opts && opts.live) };
+        }
+
         if (!isInteractive) {
             if (opts && opts.live) {
                 window.liveRenderToolBody(entry, html);
@@ -1466,6 +1477,12 @@ const TOOL_API_METHODS = {
             .find(e => e.toolName === toolName && e.sessionId === (sessionId || window.state.activeSessionId));
         if (liveEntry && liveEntry.headerMsg === (text || null)) return null;
         if (liveEntry) liveEntry.headerMsg = text || null;
+        if (liveEntry && liveEntry.headless) {
+            if (typeof liveEntry.onHeaderMsg === 'function') {
+                try { liveEntry.onHeaderMsg(text); } catch (_) {}
+            }
+            return null;
+        }
         if (!text) return null;
         const box = liveEntry && liveEntry.box;
         if (box && box.isConnected) {
