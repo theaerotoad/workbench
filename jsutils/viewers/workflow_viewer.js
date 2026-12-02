@@ -1,13 +1,13 @@
 const VIEWER_META = {
     id: "workflow_viewer",
     name: "Workflow",
-    description: "Clean-room multi-step LLM workflow runner for *.wf.json files with inputs, JSON field extraction, dynamic/forEach step spawning, auto-proceed, live streaming, and run sidecars.",
+    description: "Clean-room multi-step LLM & tool workflow runner for *.wf.json files with inputs, tool orchestration, image handoff, JSON field extraction, dynamic/forEach step spawning, auto-proceed, live streaming, and run sidecars.",
     icon: "account_tree",
     color: "var(--magenta)",
     extensions: [".wf.json"],
     mode: "text",
     defaultView: "viewer",
-    capabilities: ["read", "write", "relatedFiles", "writeRelated", "listFiles", "model"],
+    capabilities: ["read", "write", "relatedFiles", "writeRelated", "listFiles", "model", "tools"],
     settings: [
         {
             key: "defaultRunStorage",
@@ -110,6 +110,55 @@ const STARTER_WORKFLOW = {
 const VALID_INPUT_TYPES = new Set(["text", "textarea", "number", "boolean", "select", "file"]);
 const DEFAULT_MAX_DYNAMIC_STEPS = 20;
 const HARD_MAX_DYNAMIC_STEPS = 50;
+const MAX_FOREACH_CONCURRENCY = 5;
+
+function isPlainObject(v) {
+    return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+function isToolStep(step) {
+    return !!(step && typeof step.tool === "string" && step.tool.trim());
+}
+
+function dataUrlToImageBytes(dataUrl) {
+    const m = String(dataUrl || "").match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+    if (!m) throw new Error("Invalid base64 image data URL.");
+    const mime = m[1].toLowerCase();
+    const b64 = m[2].replace(/\s+/g, "");
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const extMap = {
+        "image/png": "png",
+        "image/jpeg": "jpg",
+        "image/jpg": "jpg",
+        "image/webp": "webp",
+        "image/gif": "gif",
+        "image/bmp": "bmp",
+        "image/svg+xml": "svg",
+        "image/x-icon": "ico"
+    };
+    return { bytes, mime, ext: extMap[mime] || "png" };
+}
+
+function collectWorkflowTools(wf) {
+    const out = [];
+    const seen = new Set();
+    const add = (name) => {
+        const s = typeof name === "string" ? name.trim() : "";
+        if (s && !seen.has(s)) {
+            seen.add(s);
+            out.push(s);
+        }
+    };
+    for (const st of wf?.steps || []) {
+        if (typeof st?.tool === "string") add(st.tool);
+        if (Array.isArray(st?.dynamicSteps?.allowedTools)) {
+            for (const t of st.dynamicSteps.allowedTools) add(t);
+        }
+    }
+    return out;
+}
 
 function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
@@ -334,6 +383,9 @@ function validateWorkflowSchema(raw) {
     if (raw.defaults !== undefined && (!raw.defaults || typeof raw.defaults !== "object" || Array.isArray(raw.defaults))) {
         errors.push('"defaults" must be an object.');
     }
+    if (raw.vars !== undefined && !isPlainObject(raw.vars)) {
+        errors.push('"vars" must be a plain object.');
+    }
 
     const inputIds = new Set();
     if (raw.inputs !== undefined) {
@@ -382,30 +434,75 @@ function validateWorkflowSchema(raw) {
 
             const hasPrompt = typeof st.prompt === "string" && st.prompt.length > 0;
             const hasMessages = Array.isArray(st.messages) && st.messages.length > 0;
+            const hasTool = typeof st.tool === "string" && st.tool.trim().length > 0;
             const hasForEach = st.forEach !== undefined;
             const hasDynamicSteps = st.dynamicSteps !== undefined;
+
+            if (st.tool !== undefined && !hasTool) {
+                errors.push(`steps[${idx}].tool must be a non-empty string.`);
+            }
+            if (hasTool && (hasPrompt || hasMessages)) {
+                errors.push(`steps[${idx}] ("${st.id || idx}") cannot define both "tool" and "prompt"/"messages".`);
+            }
+            if (st.args !== undefined && !isPlainObject(st.args)) {
+                errors.push(`steps[${idx}].args must be a plain object.`);
+            }
+            if (st.timeoutSec !== undefined && (typeof st.timeoutSec !== "number" || !Number.isFinite(st.timeoutSec) || st.timeoutSec <= 0)) {
+                errors.push(`steps[${idx}].timeoutSec must be a positive number.`);
+            }
+            if (st.onError !== undefined && st.onError !== "fail" && st.onError !== "continue") {
+                errors.push(`steps[${idx}].onError must be "fail" or "continue".`);
+            }
+            if (st.images !== undefined) {
+                if (!Array.isArray(st.images) || st.images.some((x) => typeof x !== "string" || !x.trim())) {
+                    errors.push(`steps[${idx}].images must be an array of non-empty strings.`);
+                } else if (hasTool) {
+                    errors.push(`steps[${idx}] ("${st.id || idx}") cannot use "images" on a tool step (only LLM steps accept "images").`);
+                }
+            }
+            if (st.setVars !== undefined && !isPlainObject(st.setVars)) {
+                errors.push(`steps[${idx}].setVars must be a plain object.`);
+            }
 
             if (hasForEach && hasDynamicSteps) {
                 errors.push(`steps[${idx}] ("${st.id || idx}") cannot define both "forEach" and "dynamicSteps".`);
             }
 
             if (hasForEach) {
-                if (!st.forEach || typeof st.forEach !== "object" || Array.isArray(st.forEach)) {
+                if (!isPlainObject(st.forEach)) {
                     errors.push(`steps[${idx}].forEach must be an object.`);
-                } else if (typeof st.forEach.from !== "string" || !st.forEach.from.trim()) {
-                    errors.push(`steps[${idx}].forEach.from must be a non-empty reference string (e.g. "steps.outline.json.chapters").`);
+                } else {
+                    if (typeof st.forEach.from !== "string" || !st.forEach.from.trim()) {
+                        errors.push(`steps[${idx}].forEach.from must be a non-empty reference string (e.g. "steps.outline.json.chapters").`);
+                    }
+                    if (st.forEach.concurrency !== undefined) {
+                        const c = st.forEach.concurrency;
+                        if (typeof c !== "number" || !Number.isInteger(c) || c < 1 || c > MAX_FOREACH_CONCURRENCY) {
+                            errors.push(`steps[${idx}].forEach.concurrency must be an integer between 1 and ${MAX_FOREACH_CONCURRENCY}.`);
+                        }
+                    }
                 }
-                if (!hasPrompt && !hasMessages) {
-                    errors.push(`steps[${idx}] ("${st.id || idx}") with "forEach" must also define "prompt" or "messages".`);
+                if (!hasPrompt && !hasMessages && !hasTool) {
+                    errors.push(`steps[${idx}] ("${st.id || idx}") with "forEach" must also define "prompt", "messages", or "tool".`);
                 }
             } else if (hasDynamicSteps) {
-                if (!st.dynamicSteps || typeof st.dynamicSteps !== "object" || Array.isArray(st.dynamicSteps)) {
+                if (!isPlainObject(st.dynamicSteps)) {
                     errors.push(`steps[${idx}].dynamicSteps must be an object.`);
-                } else if (typeof st.dynamicSteps.from !== "string" || !st.dynamicSteps.from.trim()) {
-                    errors.push(`steps[${idx}].dynamicSteps.from must be a non-empty reference string (e.g. "steps.outline.json.tasks").`);
+                } else {
+                    if (typeof st.dynamicSteps.from !== "string" || !st.dynamicSteps.from.trim()) {
+                        errors.push(`steps[${idx}].dynamicSteps.from must be a non-empty reference string (e.g. "steps.outline.json.tasks").`);
+                    }
+                    if (st.dynamicSteps.allowedTools !== undefined) {
+                        if (!Array.isArray(st.dynamicSteps.allowedTools) || st.dynamicSteps.allowedTools.some((t) => typeof t !== "string" || !t.trim())) {
+                            errors.push(`steps[${idx}].dynamicSteps.allowedTools must be an array of non-empty tool names.`);
+                        }
+                    }
+                    if (st.dynamicSteps.onError !== undefined && st.dynamicSteps.onError !== "fail" && st.dynamicSteps.onError !== "continue") {
+                        errors.push(`steps[${idx}].dynamicSteps.onError must be "fail" or "continue".`);
+                    }
                 }
-            } else if (!hasPrompt && !hasMessages) {
-                errors.push(`steps[${idx}] ("${st.id || idx}") must define "prompt", "messages", "forEach", or "dynamicSteps".`);
+            } else if (!hasPrompt && !hasMessages && !hasTool) {
+                errors.push(`steps[${idx}] ("${st.id || idx}") must define "prompt", "messages", "tool", "forEach", or "dynamicSteps".`);
             }
 
             if (st.messages !== undefined) {
@@ -661,6 +758,62 @@ async function mount(root, api) {
         .wf-check-label.active-accent { color: var(--fg); font-weight: 500; }
         .wf-ro-pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(245, 158, 11, 0.16); color: var(--yellow, #f59e0b); border: 1px solid rgba(245, 158, 11, 0.35); }
 
+        .wf-tools-bar {
+            display: flex; flex-direction: column; gap: 5px; padding: 7px 10px; border-radius: 6px;
+            background: var(--bg-main); border: 1px solid var(--border); font-size: 11px;
+        }
+        .wf-tools-bar.has-blocker { border-color: rgba(248, 81, 73, 0.5); background: rgba(248, 81, 73, 0.06); }
+        .wf-tools-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .wf-tool-chip {
+            display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
+            background: var(--bg-panel); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 11px; color: var(--fg);
+        }
+        .wf-tool-chip.status-ok { border-color: rgba(63, 185, 80, 0.35); }
+        .wf-tool-chip.status-ask { border-color: rgba(245, 158, 11, 0.45); }
+        .wf-tool-chip.status-blocked { border-color: rgba(248, 81, 73, 0.6); color: var(--red, #f85149); }
+        .wf-tool-tag {
+            font-size: 9px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em;
+            padding: 0 4px; border-radius: 3px; background: rgba(128, 128, 128, 0.16); color: var(--dim);
+        }
+        .wf-tool-tag.perm-always { color: var(--green, #3fb950); background: rgba(63, 185, 80, 0.12); }
+        .wf-tool-tag.perm-ask { color: var(--yellow, #f59e0b); background: rgba(245, 158, 11, 0.14); }
+        .wf-tool-tag.perm-blocked { color: var(--red, #f85149); background: rgba(248, 81, 73, 0.14); }
+        .wf-tools-note { font-size: 11px; color: var(--dim); line-height: 1.35; }
+        .wf-tools-note.blocker { color: var(--red, #f85149); }
+
+        .wf-pill.tool { border-color: var(--blue, #3b82f6); color: var(--blue, #3b82f6); background: rgba(59, 130, 246, 0.12); font-family: var(--font-mono); text-transform: none; }
+        .wf-pill.io-read { border-color: rgba(63, 185, 80, 0.35); color: var(--green, #3fb950); }
+        .wf-pill.io-write { border-color: rgba(245, 158, 11, 0.45); color: var(--yellow, #f59e0b); }
+        .wf-pill.io-mixed { border-color: rgba(168, 85, 247, 0.45); color: var(--magenta, #c084fc); }
+
+        .wf-img-strip {
+            display: flex; align-items: flex-start; gap: 10px; overflow-x: auto; padding: 2px 0 10px;
+            margin-bottom: 10px; border-bottom: 1px solid var(--border);
+        }
+        .wf-img-card {
+            flex-shrink: 0; display: flex; flex-direction: column; gap: 4px; width: 148px;
+            background: var(--bg-panel); border: 1px solid var(--border); border-radius: 6px;
+            padding: 5px; cursor: pointer; transition: border-color 0.12s;
+        }
+        .wf-img-card:hover { border-color: var(--primary); }
+        .wf-img-thumb {
+            width: 100%; height: 96px; object-fit: contain; border-radius: 4px;
+            background: rgba(0, 0, 0, 0.25); display: block;
+        }
+        .wf-img-label {
+            font-size: 10px; font-family: var(--font-mono); color: var(--dim);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .wf-lightbox {
+            position: fixed; inset: 0; z-index: 90; background: rgba(0, 0, 0, 0.78);
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px;
+        }
+        .wf-lightbox img {
+            max-width: 92vw; max-height: 80vh; object-fit: contain; border-radius: 8px;
+            border: 1px solid var(--border); background: var(--bg-panel); box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+        }
+        .wf-lightbox-bar { display: flex; align-items: center; gap: 10px; color: #fff; font-size: 12px; font-family: var(--font-mono); }
+
         .wf-body { flex: 1; display: flex; min-height: 0; overflow: hidden; }
         .wf-inputs-pane {
             width: 300px; flex-shrink: 0; border-right: 1px solid var(--border); background: var(--bg-panel);
@@ -855,6 +1008,8 @@ async function mount(root, api) {
     let settings = (await api.getAllSettings()) || {};
     let modelsList = [];
     let modelsLoaded = false;
+    let toolsCatalog = [];
+    let toolsByName = new Map();
     let historyLoaded = false;
     let initialActiveModel = null;
     let selectedDefaultModelId = "";
@@ -876,7 +1031,9 @@ async function mount(root, api) {
     let stepPauseOverrides = {}; // stepId -> boolean
     let dynamicExpansions = {}; // templateStepId -> Array<RuntimeStep>
     let dynamicGroupMeta = {}; // templateStepId -> { error, warning, sourceCount, expandedFromEditEpoch }
+    let workflowVars = {};
     let inputsCollapsedMobile = false;
+    let lightboxImage = null; // { url, label, savedPath? }
 
     let runId = null;
     let runStartedAt = null;
@@ -888,6 +1045,9 @@ async function mount(root, api) {
     let isRunning = false;
     let pausedCursor = null; // { templateIndex, childIndex, stepId } | null
     let activeStreamHandle = null;
+    const activeToolHandles = new Set();
+    let activeToolGrantId = null;
+    let activeToolGrantTools = new Set();
     let runAbortRequested = false;
 
     let cachedWorkspaceFiles = null;
@@ -897,13 +1057,20 @@ async function mount(root, api) {
 
     function createEmptyStepState() {
         return {
-            status: "idle", // idle | running | paused | done | aborted | error
+            status: "idle", // idle | running | paused | done | warn | aborted | error
             model: null,
             params: {},
             messages: null,
             redactedMessages: null,
             reasoning: "",
             output: "",
+            tool: null,
+            resolvedArgs: null,
+            toolStatus: "",
+            toolSummary: "",
+            images: [], // Array<{ url: string, label?: string }>
+            savedImages: [], // Array<string>
+            imageMeta: [], // Array<{ label?: string }>
             edited: false,
             editEpoch: 0,
             jsonRetried: 0,
@@ -1093,6 +1260,124 @@ async function mount(root, api) {
         }
     }
 
+    async function loadToolsCatalog({ notifyOnError = false } = {}) {
+        if (typeof api.listTools !== "function") {
+            toolsCatalog = [];
+            toolsByName = new Map();
+            return;
+        }
+        try {
+            const list = await api.listTools();
+            toolsCatalog = Array.isArray(list) ? list : [];
+            toolsByName = new Map(toolsCatalog.map((t) => [t.name, t]));
+        } catch (err) {
+            console.error("[workflow_viewer] Failed to load tools:", err);
+            toolsCatalog = [];
+            toolsByName = new Map();
+            if (notifyOnError) {
+                api.showToast("Could not load tools: " + (err?.message || String(err)), "error");
+            }
+        }
+    }
+
+    async function revokeActiveToolGrant() {
+        const gid = activeToolGrantId;
+        activeToolGrantId = null;
+        activeToolGrantTools = new Set();
+        if (gid && typeof api.revokeToolApproval === "function") {
+            try { await api.revokeToolApproval(gid); } catch (_) {}
+        }
+    }
+
+    function collectToolsForSlice(startTemplateIndex, startChildIndex = 0, singleStep = false) {
+        const needed = [];
+        const seen = new Set();
+        const add = (name) => {
+            const s = typeof name === "string" ? name.trim() : "";
+            if (s && !seen.has(s)) {
+                seen.add(s);
+                needed.push(s);
+            }
+        };
+        const steps = workflow?.steps || [];
+        if (singleStep) {
+            const tStep = steps[startTemplateIndex];
+            if (!tStep) return needed;
+            if (!isDynamicTemplateStep(tStep)) {
+                if (isToolStep(tStep)) add(tStep.tool);
+            } else {
+                const children = dynamicExpansions[tStep.id] || [];
+                if (startChildIndex >= 0 && children[startChildIndex]) {
+                    if (isToolStep(children[startChildIndex])) add(children[startChildIndex].tool);
+                } else {
+                    if (isToolStep(tStep)) add(tStep.tool);
+                    if (Array.isArray(tStep.dynamicSteps?.allowedTools)) {
+                        for (const t of tStep.dynamicSteps.allowedTools) add(t);
+                    }
+                }
+            }
+            return needed;
+        }
+
+        for (let tIdx = startTemplateIndex; tIdx < steps.length; tIdx++) {
+            const tStep = steps[tIdx];
+            if (!isDynamicTemplateStep(tStep)) {
+                if (isToolStep(tStep)) add(tStep.tool);
+            } else {
+                if (tIdx === startTemplateIndex && startChildIndex > 0) {
+                    const children = dynamicExpansions[tStep.id] || [];
+                    for (let cIdx = startChildIndex; cIdx < children.length; cIdx++) {
+                        if (isToolStep(children[cIdx])) add(children[cIdx].tool);
+                    }
+                } else {
+                    if (isToolStep(tStep)) add(tStep.tool);
+                    if (Array.isArray(tStep.dynamicSteps?.allowedTools)) {
+                        for (const t of tStep.dynamicSteps.allowedTools) add(t);
+                    }
+                    const children = dynamicExpansions[tStep.id] || [];
+                    for (const child of children) {
+                        if (isToolStep(child)) add(child.tool);
+                    }
+                }
+            }
+        }
+        return needed;
+    }
+
+    async function ensureToolApproval(neededTools, scopeLabel) {
+        if (!Array.isArray(neededTools) || neededTools.length === 0) {
+            return { ok: true };
+        }
+        if (activeToolGrantId && neededTools.every((t) => activeToolGrantTools.has(t))) {
+            return { ok: true };
+        }
+        await revokeActiveToolGrant();
+        try {
+            const res = await api.requestToolApproval(neededTools, {
+                title: workflow?.title || wfParts.stem,
+                scopeLabel
+            });
+            if (!res || !res.approved) {
+                await loadToolsCatalog();
+                render();
+                if (res && res.blocked && res.error) {
+                    api.showToast("Cannot run workflow: " + res.error, "error");
+                } else if (res && res.cancelled) {
+                    api.showToast("Workflow run cancelled.", "info");
+                } else {
+                    api.showToast("Tool approval was not granted.", "error");
+                }
+                return { ok: false };
+            }
+            activeToolGrantId = res.grantId || null;
+            activeToolGrantTools = new Set(Array.isArray(res.grantedTools) ? res.grantedTools : neededTools);
+            return { ok: true };
+        } catch (err) {
+            api.showToast("Tool approval failed: " + (err?.message || String(err)), "error");
+            return { ok: false };
+        }
+    }
+
     async function loadRunHistoryList() {
         try {
             const files = await api.listFiles({ prefix: wfParts.runsDir, extensions: [".wf.run.json"] });
@@ -1135,6 +1420,11 @@ async function mount(root, api) {
         const nextGroupMeta = {};
         const steps = Array.isArray(workflow?.steps) ? workflow.steps : [];
 
+        if (!preserveExisting) {
+            const baseVars = isPlainObject(workflow?.vars) ? workflow.vars : {};
+            workflowVars = JSON.parse(JSON.stringify(baseVars));
+        }
+
         for (const tStep of steps) {
             if (isDynamicTemplateStep(tStep)) {
                 const existingChildren = preserveExisting ? (dynamicExpansions[tStep.id] || []) : [];
@@ -1172,12 +1462,33 @@ async function mount(root, api) {
             if (fieldSpec === "outputs") {
                 return { found: true, value: children.map((c) => ensureStepState(c.id).output || "") };
             }
-            if (fieldSpec === "json" || fieldSpec.startsWith("json.")) {
+            if (fieldSpec === "savedTo") {
+                return { found: true, value: children.map((c) => ensureStepState(c.id).savedTo).filter(Boolean) };
+            }
+            if (fieldSpec === "savedImages" || fieldSpec.startsWith("savedImages[") || fieldSpec.startsWith("savedImages.")) {
+                const allSaved = [];
+                for (const c of children) {
+                    const arr = ensureStepState(c.id).savedImages;
+                    if (Array.isArray(arr)) allSaved.push(...arr);
+                }
+                const sub = fieldSpec === "savedImages" ? "" : fieldSpec.slice("savedImages".length).replace(/^\./, "");
+                return resolveJsonPath(allSaved, sub);
+            }
+            if (fieldSpec === "images" || fieldSpec.startsWith("images[") || fieldSpec.startsWith("images.")) {
+                const allImgs = [];
+                for (const c of children) {
+                    const arr = ensureStepState(c.id).images;
+                    if (Array.isArray(arr)) allImgs.push(...arr);
+                }
+                const sub = fieldSpec === "images" ? "" : fieldSpec.slice("images".length).replace(/^\./, "");
+                return resolveJsonPath(allImgs, sub);
+            }
+            if (fieldSpec === "json" || fieldSpec.startsWith("json.") || fieldSpec.startsWith("json[")) {
                 const arr = children.map((c) => {
                     const parsed = extractJsonFromText(ensureStepState(c.id).output || "");
                     return parsed.ok ? parsed.value : null;
                 });
-                const subPath = fieldSpec === "json" ? "" : fieldSpec.slice("json.".length);
+                const subPath = fieldSpec === "json" ? "" : fieldSpec.slice("json".length).replace(/^\./, "");
                 return resolveJsonPath(arr, subPath);
             }
         }
@@ -1188,12 +1499,23 @@ async function mount(root, api) {
         if (fieldSpec === "output") {
             return { found: true, value: typeof st.output === "string" ? st.output : "" };
         }
-        if (fieldSpec === "json" || fieldSpec.startsWith("json.")) {
+        if (fieldSpec === "savedTo") {
+            return { found: true, value: st.savedTo || "" };
+        }
+        if (fieldSpec === "savedImages" || fieldSpec.startsWith("savedImages[") || fieldSpec.startsWith("savedImages.")) {
+            const sub = fieldSpec === "savedImages" ? "" : fieldSpec.slice("savedImages".length).replace(/^\./, "");
+            return resolveJsonPath(Array.isArray(st.savedImages) ? st.savedImages : [], sub);
+        }
+        if (fieldSpec === "images" || fieldSpec.startsWith("images[") || fieldSpec.startsWith("images.")) {
+            const sub = fieldSpec === "images" ? "" : fieldSpec.slice("images".length).replace(/^\./, "");
+            return resolveJsonPath(Array.isArray(st.images) ? st.images : [], sub);
+        }
+        if (fieldSpec === "json" || fieldSpec.startsWith("json.") || fieldSpec.startsWith("json[")) {
             const parsed = extractJsonFromText(st.output || "");
             if (!parsed.ok) {
                 return { found: false, value: undefined, error: `Step "${stepId}" output is not valid JSON: ${parsed.error}` };
             }
-            const subPath = fieldSpec === "json" ? "" : fieldSpec.slice("json.".length);
+            const subPath = fieldSpec === "json" ? "" : fieldSpec.slice("json".length).replace(/^\./, "");
             const res = resolveJsonPath(parsed.value, subPath);
             if (!res.found) {
                 return { found: false, value: undefined, error: `JSON path "${subPath}" not found in step "${stepId}" output.` };
@@ -1225,10 +1547,17 @@ async function mount(root, api) {
             if (!prevId) return { found: true, value: "" };
             return resolveStepValueById(prevId, "output");
         }
-        if (expr === "prev.json" || expr.startsWith("prev.json.")) {
+        if (expr === "prev.json" || expr.startsWith("prev.json.") || expr.startsWith("prev.json[")) {
             const prevId = runtimeCtx && runtimeCtx.prevStepId;
             if (!prevId) return { found: true, value: "" };
             return resolveStepValueById(prevId, expr.slice("prev.".length));
+        }
+
+        if (expr.startsWith("vars.")) {
+            return resolveJsonPath(workflowVars, expr.slice("vars.".length).trim());
+        }
+        if (expr === "vars") {
+            return { found: true, value: workflowVars };
         }
 
         if (expr.startsWith("inputs.")) {
@@ -1401,25 +1730,48 @@ async function mount(root, api) {
                 }
                 usedIds.add(childId);
 
+                const reqConc = Math.min(MAX_FOREACH_CONCURRENCY, Math.max(1, Math.floor(Number(cfg.concurrency) || 1)));
+                const toolInfo = isToolStep(templateStep) ? toolsByName.get(templateStep.tool) : null;
+                const concurrentTool = isToolStep(templateStep) && reqConc > 1 && toolInfo && toolInfo.ioKind === "read";
+                const childCtx = concurrentTool ? { ...runtimeCtx, prevStepId: null } : runtimeCtx;
+
                 const itemName = cfg.itemName
-                    ? interpolateSyncString(cfg.itemName, runtimeCtx)
+                    ? interpolateSyncString(cfg.itemName, childCtx)
                     : `${templateStep.name || templateStep.id} (${index}/${count})`;
 
-                const childStep = {
-                    id: childId,
-                    name: itemName,
-                    model: templateStep.model || "active",
-                    system: templateStep.system || "",
-                    prompt: templateStep.prompt || "",
-                    messages: Array.isArray(templateStep.messages) ? templateStep.messages : undefined,
-                    params: mergeParams(templateStep.params),
-                    pauseAfter: !!templateStep.pauseAfter,
-                    output: templateStep.output ? { ...templateStep.output } : undefined,
-                    __dynamic: true,
-                    __groupId: templateStep.id,
-                    __kind: "forEach",
-                    __runtimeCtx: runtimeCtx
-                };
+                const childStep = isToolStep(templateStep)
+                    ? {
+                        id: childId,
+                        name: itemName,
+                        tool: templateStep.tool.trim(),
+                        args: isPlainObject(templateStep.args) ? templateStep.args : {},
+                        timeoutSec: templateStep.timeoutSec,
+                        onError: templateStep.onError || "fail",
+                        pauseAfter: !!templateStep.pauseAfter,
+                        output: templateStep.output ? { ...templateStep.output } : undefined,
+                        setVars: templateStep.setVars,
+                        __dynamic: true,
+                        __groupId: templateStep.id,
+                        __kind: "forEach",
+                        __runtimeCtx: childCtx
+                    }
+                    : {
+                        id: childId,
+                        name: itemName,
+                        model: templateStep.model || "active",
+                        system: templateStep.system || "",
+                        prompt: templateStep.prompt || "",
+                        messages: Array.isArray(templateStep.messages) ? templateStep.messages : undefined,
+                        images: Array.isArray(templateStep.images) ? templateStep.images.slice() : undefined,
+                        params: mergeParams(templateStep.params),
+                        pauseAfter: !!templateStep.pauseAfter,
+                        output: templateStep.output ? { ...templateStep.output } : undefined,
+                        setVars: templateStep.setVars,
+                        __dynamic: true,
+                        __groupId: templateStep.id,
+                        __kind: "forEach",
+                        __runtimeCtx: childCtx
+                    };
                 children.push(childStep);
                 prevStepId = childId;
             } else {
@@ -1435,23 +1787,15 @@ async function mount(root, api) {
                 usedIds.add(childId);
 
                 const childName = String(taskObj.name || taskObj.title || `${templateStep.name || templateStep.id} #${index}`).trim();
-                const corePrompt = String(taskObj.prompt || taskObj.instruction || taskObj.instructions || taskObj.description || "").trim();
-                const promptParts = [];
-                if (typeof cfg.promptPrefix === "string" && cfg.promptPrefix.trim()) promptParts.push(cfg.promptPrefix.trim());
-                if (corePrompt) promptParts.push(corePrompt);
-                if (typeof cfg.promptSuffix === "string" && cfg.promptSuffix.trim()) promptParts.push(cfg.promptSuffix.trim());
-
-                const reuseList = Array.isArray(taskObj.reuse)
-                    ? taskObj.reuse.map((r) => String(r || "").trim()).filter(Boolean)
-                    : (typeof taskObj.reuse === "string" && taskObj.reuse.trim() ? [taskObj.reuse.trim()] : []);
-
+                const hasTaskTool = typeof taskObj.tool === "string" && taskObj.tool.trim().length > 0;
                 const rawFile = typeof taskObj.filename === "string" && taskObj.filename.trim()
                     ? taskObj.filename.trim()
                     : (typeof taskObj.saveTo === "string" && taskObj.saveTo.trim() ? taskObj.saveTo.trim() : "");
 
                 const baseOut = templateStep.output ? { ...templateStep.output } : {};
-                const format = taskObj.format || cfg.format || baseOut.format || "markdown";
+                const format = taskObj.format || cfg.format || baseOut.format || (hasTaskTool ? "auto" : "markdown");
                 const saveField = taskObj.saveField || cfg.saveField || baseOut.saveField || "";
+                const saveImagesDir = taskObj.saveImagesDir || cfg.saveImagesDir || baseOut.saveImagesDir || "";
                 const autoSave = cfg.autoSave !== undefined ? !!cfg.autoSave : !!baseOut.autoSave;
                 const retryOnInvalidJson = cfg.retryOnInvalidJson !== undefined
                     ? cfg.retryOnInvalidJson
@@ -1470,32 +1814,84 @@ async function mount(root, api) {
                     saveTo = resolveSaveToPath(`${String(index).padStart(2, "0")}-${childId}.${ext}`, runtimeCtx, confineDir);
                 }
 
-                const childStep = {
-                    id: childId,
-                    name: childName,
-                    model: taskObj.model || cfg.model || templateStep.model || "active",
-                    system: taskObj.system || cfg.system || templateStep.system || "",
-                    prompt: promptParts.join("\n\n"),
-                    params: mergeParams(templateStep.params, cfg.params, taskObj.params),
-                    pauseAfter: taskObj.pauseAfter !== undefined
-                        ? !!taskObj.pauseAfter
-                        : (cfg.pauseAfter !== undefined ? !!cfg.pauseAfter : !!templateStep.pauseAfter),
-                    reuse: reuseList,
-                    output: {
-                        format,
-                        ...(saveTo ? { saveTo } : {}),
-                        ...(saveField ? { saveField } : {}),
-                        ...(autoSave ? { autoSave: true } : {}),
-                        ...(retryOnInvalidJson ? { retryOnInvalidJson } : {})
-                    },
-                    __dynamic: true,
-                    __groupId: templateStep.id,
-                    __kind: "dynamicSteps",
-                    __confineDir: confineDir,
-                    __runtimeCtx: runtimeCtx
-                };
-                children.push(childStep);
-                prevStepId = childId;
+                if (hasTaskTool) {
+                    const toolName = taskObj.tool.trim();
+                    const allowed = Array.isArray(cfg.allowedTools) ? cfg.allowedTools : [];
+                    const securityError = allowed.includes(toolName)
+                        ? null
+                        : `Security error: planner emitted tool "${toolName}", which is not in dynamicSteps.allowedTools${allowed.length ? ` ([${allowed.join(", ")}])` : " (no tools allowed)"}.`;
+
+                    const childStep = {
+                        id: childId,
+                        name: childName,
+                        tool: toolName,
+                        args: isPlainObject(taskObj.args) ? taskObj.args : {},
+                        timeoutSec: taskObj.timeoutSec ?? cfg.timeoutSec ?? templateStep.timeoutSec,
+                        onError: taskObj.onError || cfg.onError || templateStep.onError || "fail",
+                        pauseAfter: taskObj.pauseAfter !== undefined
+                            ? !!taskObj.pauseAfter
+                            : (cfg.pauseAfter !== undefined ? !!cfg.pauseAfter : !!templateStep.pauseAfter),
+                        output: {
+                            format,
+                            ...(saveTo ? { saveTo } : {}),
+                            ...(saveField ? { saveField } : {}),
+                            ...(saveImagesDir ? { saveImagesDir } : {}),
+                            ...(autoSave ? { autoSave: true } : {})
+                        },
+                        setVars: taskObj.setVars || templateStep.setVars,
+                        __securityError: securityError,
+                        __dynamic: true,
+                        __groupId: templateStep.id,
+                        __kind: "dynamicSteps",
+                        __confineDir: confineDir,
+                        __runtimeCtx: runtimeCtx
+                    };
+                    children.push(childStep);
+                    prevStepId = childId;
+                } else {
+                    const corePrompt = String(taskObj.prompt || taskObj.instruction || taskObj.instructions || taskObj.description || "").trim();
+                    const promptParts = [];
+                    if (typeof cfg.promptPrefix === "string" && cfg.promptPrefix.trim()) promptParts.push(cfg.promptPrefix.trim());
+                    if (corePrompt) promptParts.push(corePrompt);
+                    if (typeof cfg.promptSuffix === "string" && cfg.promptSuffix.trim()) promptParts.push(cfg.promptSuffix.trim());
+
+                    const reuseList = Array.isArray(taskObj.reuse)
+                        ? taskObj.reuse.map((r) => String(r || "").trim()).filter(Boolean)
+                        : (typeof taskObj.reuse === "string" && taskObj.reuse.trim() ? [taskObj.reuse.trim()] : []);
+
+                    const imagesList = Array.isArray(taskObj.images)
+                        ? taskObj.images.map((r) => String(r || "").trim()).filter(Boolean)
+                        : (Array.isArray(templateStep.images) ? templateStep.images.slice() : undefined);
+
+                    const childStep = {
+                        id: childId,
+                        name: childName,
+                        model: taskObj.model || cfg.model || templateStep.model || "active",
+                        system: taskObj.system || cfg.system || templateStep.system || "",
+                        prompt: promptParts.join("\n\n"),
+                        images: imagesList,
+                        params: mergeParams(templateStep.params, cfg.params, taskObj.params),
+                        pauseAfter: taskObj.pauseAfter !== undefined
+                            ? !!taskObj.pauseAfter
+                            : (cfg.pauseAfter !== undefined ? !!cfg.pauseAfter : !!templateStep.pauseAfter),
+                        reuse: reuseList,
+                        output: {
+                            format,
+                            ...(saveTo ? { saveTo } : {}),
+                            ...(saveField ? { saveField } : {}),
+                            ...(autoSave ? { autoSave: true } : {}),
+                            ...(retryOnInvalidJson ? { retryOnInvalidJson } : {})
+                        },
+                        setVars: taskObj.setVars || templateStep.setVars,
+                        __dynamic: true,
+                        __groupId: templateStep.id,
+                        __kind: "dynamicSteps",
+                        __confineDir: confineDir,
+                        __runtimeCtx: runtimeCtx
+                    };
+                    children.push(childStep);
+                    prevStepId = childId;
+                }
             }
         }
 
@@ -1511,6 +1907,11 @@ async function mount(root, api) {
             if (!preserveChildStates || !stepStates[child.id]) {
                 stepStates[child.id] = createEmptyStepState();
             }
+            if (child.__securityError) {
+                stepStates[child.id].status = "error";
+                stepStates[child.id].error = child.__securityError;
+                if (!meta.warning) meta.warning = child.__securityError;
+            }
         }
 
         dynamicExpansions[templateStep.id] = children;
@@ -1520,6 +1921,7 @@ async function mount(root, api) {
 
     async function loadSidecarRun(path) {
         if (!path) return;
+        await revokeActiveToolGrant();
         try {
             const raw = await api.readRelatedText(path, { rootRelative: true });
             const rec = JSON.parse(raw);
@@ -1533,6 +1935,12 @@ async function mount(root, api) {
 
             if (rec.inputs && typeof rec.inputs === "object") {
                 initInputsFromWorkflow(rec.inputs);
+            }
+            if (isPlainObject(rec.vars)) {
+                workflowVars = JSON.parse(JSON.stringify(rec.vars));
+            } else {
+                const baseVars = isPlainObject(workflow?.vars) ? workflow.vars : {};
+                workflowVars = JSON.parse(JSON.stringify(baseVars));
             }
 
             // Restore persisted dynamic expansions first
@@ -1559,6 +1967,11 @@ async function mount(root, api) {
                     base.messages = Array.isArray(saved.messages) ? saved.messages : null;
                     base.reasoning = typeof saved.reasoning === "string" ? saved.reasoning : "";
                     base.output = typeof saved.output === "string" ? saved.output : "";
+                    base.tool = typeof saved.tool === "string" ? saved.tool : (isToolStep(st) ? st.tool : null);
+                    base.resolvedArgs = isPlainObject(saved.resolvedArgs) ? saved.resolvedArgs : null;
+                    base.toolSummary = typeof saved.toolSummary === "string" ? saved.toolSummary : "";
+                    base.savedImages = Array.isArray(saved.savedImages) ? saved.savedImages.filter((p) => typeof p === "string") : [];
+                    base.imageMeta = Array.isArray(saved.imageMeta) ? saved.imageMeta : [];
                     base.edited = !!saved.edited;
                     base.usage = saved.usage || null;
                     base.elapsedMs = Number(saved.elapsedMs) || 0;
@@ -1570,6 +1983,31 @@ async function mount(root, api) {
             stepStates = nextSteps;
             updateDocBarActions();
             render();
+
+            // Lazily reload thumbnails from savedImages on disk (sidecars never store raw base64)
+            if (typeof api.readRelatedImageDataUrl === "function") {
+                let hydratedAny = false;
+                for (const st of getAllMaterializedSteps()) {
+                    const stateObj = stepStates[st.id];
+                    if (!stateObj || !Array.isArray(stateObj.savedImages) || !stateObj.savedImages.length) continue;
+                    const loadedImgs = [];
+                    for (let i = 0; i < stateObj.savedImages.length; i++) {
+                        const imgPath = stateObj.savedImages[i];
+                        try {
+                            const res = await api.readRelatedImageDataUrl(imgPath, { rootRelative: true });
+                            if (res && res.dataUrl) {
+                                const metaLabel = stateObj.imageMeta?.[i]?.label || imgPath.split("/").pop();
+                                loadedImgs.push({ url: res.dataUrl, label: metaLabel, savedPath: imgPath });
+                            }
+                        } catch (_) {}
+                    }
+                    if (loadedImgs.length) {
+                        stateObj.images = loadedImgs;
+                        hydratedAny = true;
+                    }
+                }
+                if (hydratedAny) render();
+            }
         } catch (err) {
             api.showToast("Failed to load run: " + (err?.message || String(err)), "error");
         }
@@ -1582,9 +2020,25 @@ async function mount(root, api) {
         if (states.includes("error")) return "error";
         if (pausedCursor || states.includes("paused")) return "paused";
         if (states.includes("aborted")) return "aborted";
-        if (states.length > 0 && states.every((st) => st === "done")) return "completed";
-        if (states.some((st) => st === "done")) return "partial";
+        if (states.length > 0 && states.every((st) => st === "done" || st === "warn")) return "completed";
+        if (states.some((st) => st === "done" || st === "warn")) return "partial";
         return "idle";
+    }
+
+    function stripBase64FromMessages(msgs) {
+        if (!Array.isArray(msgs)) return msgs;
+        return msgs.map((m) => {
+            if (!m || typeof m !== "object" || !Array.isArray(m.content)) return m;
+            return {
+                role: m.role,
+                content: m.content.map((part) => {
+                    if (part && part.type === "image_url") {
+                        return { type: "image_url", image_url: { url: "[image omitted in run sidecar]" } };
+                    }
+                    return part;
+                })
+            };
+        });
     }
 
     async function persistRunSidecar() {
@@ -1602,23 +2056,41 @@ async function mount(root, api) {
         const serializedSteps = {};
         for (const step of getAllMaterializedSteps()) {
             const st = ensureStepState(step.id);
-            const messagesToSave = saveFullFilesInRun
-                ? st.messages
-                : (st.redactedMessages || st.messages);
-            serializedSteps[step.id] = {
-                status: st.status,
-                model: st.model,
-                params: st.params,
-                messages: messagesToSave,
-                filesInlined: saveFullFilesInRun,
-                reasoning: st.reasoning,
-                output: st.output,
-                edited: !!st.edited,
-                usage: st.usage,
-                elapsedMs: st.elapsedMs,
-                savedTo: st.savedTo,
-                error: st.error
-            };
+            if (isToolStep(step)) {
+                serializedSteps[step.id] = {
+                    status: st.status,
+                    tool: step.tool,
+                    resolvedArgs: st.resolvedArgs,
+                    toolSummary: st.toolSummary || "",
+                    output: st.output,
+                    edited: !!st.edited,
+                    elapsedMs: st.elapsedMs,
+                    savedTo: st.savedTo,
+                    savedImages: Array.isArray(st.savedImages) ? st.savedImages.slice() : [],
+                    imageMeta: Array.isArray(st.images) && st.images.length
+                        ? st.images.map((im) => ({ label: im.label || "" }))
+                        : (Array.isArray(st.imageMeta) ? st.imageMeta : []),
+                    error: st.error
+                };
+            } else {
+                const rawMessages = saveFullFilesInRun
+                    ? st.messages
+                    : (st.redactedMessages || st.messages);
+                serializedSteps[step.id] = {
+                    status: st.status,
+                    model: st.model,
+                    params: st.params,
+                    messages: stripBase64FromMessages(rawMessages),
+                    filesInlined: saveFullFilesInRun,
+                    reasoning: st.reasoning,
+                    output: st.output,
+                    edited: !!st.edited,
+                    usage: st.usage,
+                    elapsedMs: st.elapsedMs,
+                    savedTo: st.savedTo,
+                    error: st.error
+                };
+            }
         }
 
         const record = {
@@ -1630,6 +2102,7 @@ async function mount(root, api) {
             finishedAt: runFinishedAt || Date.now(),
             status: computeOverallRunStatus(),
             inputs: { ...inputValues },
+            vars: workflowVars,
             dynamicExpansions,
             dynamicGroupMeta,
             steps: serializedSteps
@@ -1710,6 +2183,119 @@ async function mount(root, api) {
         wireOut += tail;
         redactedOut += tail;
         return { wire: wireOut, redacted: redactedOut };
+    }
+
+    async function interpolateArgs(val, fileCache, runtimeCtx) {
+        if (Array.isArray(val)) {
+            const out = [];
+            for (const item of val) {
+                out.push(await interpolateArgs(item, fileCache, runtimeCtx));
+            }
+            return out;
+        }
+        if (isPlainObject(val)) {
+            const out = {};
+            for (const [k, v] of Object.entries(val)) {
+                out[k] = await interpolateArgs(v, fileCache, runtimeCtx);
+            }
+            return out;
+        }
+        if (typeof val === "string") {
+            const exact = val.match(/^\{\{\s*([^}]+?)\s*\}\}$/);
+            if (exact && !exact[1].trim().startsWith("file:")) {
+                const res = resolveExpression(exact[1].trim(), runtimeCtx, { strict: true });
+                return res.found ? res.value : val;
+            }
+            const interp = await interpolateTemplate(val, fileCache, runtimeCtx);
+            return interp.wire;
+        }
+        return val;
+    }
+
+    async function applyStepSetVars(step, runtimeCtx) {
+        if (!step || !isPlainObject(step.setVars)) return;
+        const fileCache = new Map();
+        for (const [varName, spec] of Object.entries(step.setVars)) {
+            if (!varName) continue;
+            if (isPlainObject(spec) && Object.prototype.hasOwnProperty.call(spec, "append")) {
+                const appended = await interpolateArgs(spec.append, fileCache, runtimeCtx);
+                if (!Array.isArray(workflowVars[varName])) {
+                    workflowVars[varName] = workflowVars[varName] === undefined ? [] : [workflowVars[varName]];
+                }
+                workflowVars[varName].push(appended);
+            } else {
+                workflowVars[varName] = await interpolateArgs(spec, fileCache, runtimeCtx);
+            }
+        }
+    }
+
+    async function resolveStepImages(step, runtimeCtx) {
+        const rawList = Array.isArray(step?.images) ? step.images : [];
+        if (!rawList.length) return [];
+        const out = [];
+
+        for (const rawEntry of rawList) {
+            const entry = String(rawEntry || "").trim();
+            if (!entry) continue;
+
+            if (entry.startsWith("file:")) {
+                const rest = entry.slice("file:".length).trim();
+                let imgPath = "";
+                if (rest.startsWith("inputs.")) {
+                    const inputId = rest.slice("inputs.".length).trim();
+                    imgPath = String(inputValues[inputId] ?? "").trim();
+                    if (!imgPath) {
+                        throw new Error(`Input "${inputId}" has no image file selected (required by images entry "${entry}").`);
+                    }
+                } else {
+                    imgPath = interpolateSyncString(rest, runtimeCtx).trim();
+                }
+                if (!imgPath) throw new Error(`Empty image path resolved from "${entry}".`);
+                const rootRelative = !(imgPath.startsWith("./") || imgPath.startsWith("../"));
+                const loaded = await api.readRelatedImageDataUrl(imgPath, { rootRelative });
+                if (!loaded || !loaded.dataUrl) {
+                    throw new Error(`Could not load workspace image "${imgPath}".`);
+                }
+                out.push({ url: loaded.dataUrl, label: loaded.path || imgPath, source: entry });
+                continue;
+            }
+
+            const expr = entry.replace(/^\{\{\s*|\s*\}\}$/g, "").trim();
+            const res = resolveExpression(expr, runtimeCtx, { strict: true });
+            const items = [];
+            if (res.found && res.value !== undefined && res.value !== null) {
+                const list = Array.isArray(res.value) ? res.value : [res.value];
+                for (const item of list) {
+                    if (typeof item === "string" && item.startsWith("data:image/")) {
+                        items.push({ url: item, label: expr, source: entry });
+                    } else if (item && typeof item === "object" && typeof item.url === "string" && item.url.startsWith("data:image/")) {
+                        items.push({ url: item.url, label: item.label || expr, source: entry });
+                    }
+                }
+            }
+
+            // Fallback: if in-memory images were cleared (e.g. loaded from sidecar) but savedImages exist on disk, reload them
+            if (items.length === 0) {
+                const srcStepId = extractSourceStepIdFromRef(expr);
+                const savedRes = resolveStepValueById(srcStepId, "savedImages");
+                if (savedRes.found && Array.isArray(savedRes.value) && savedRes.value.length > 0 && typeof api.readRelatedImageDataUrl === "function") {
+                    const idxMatch = expr.match(/\[(\d+)\]\s*$/);
+                    const pathsToLoad = idxMatch
+                        ? (savedRes.value[Number(idxMatch[1])] ? [savedRes.value[Number(idxMatch[1])]] : [])
+                        : savedRes.value;
+                    for (const p of pathsToLoad) {
+                        const loaded = await api.readRelatedImageDataUrl(p, { rootRelative: true });
+                        if (loaded && loaded.dataUrl) {
+                            items.push({ url: loaded.dataUrl, label: loaded.path || p, source: entry });
+                        }
+                    }
+                }
+            }
+
+            out.push(...items);
+        }
+
+        return out;
     }
 
     async function buildReuseContextBlock(reuseList, fileCache, runtimeCtx) {
@@ -1798,9 +2384,39 @@ async function mount(root, api) {
             redactedMessages.push({ role: "user", content: rUser });
         }
 
+        const resolvedImages = await resolveStepImages(step, runtimeCtx);
+        if (resolvedImages.length > 0) {
+            let lastUserIdx = -1;
+            for (let i = wireMessages.length - 1; i >= 0; i--) {
+                if (wireMessages[i].role === "user") {
+                    lastUserIdx = i;
+                    break;
+                }
+            }
+            if (lastUserIdx === -1) {
+                wireMessages.push({ role: "user", content: "" });
+                redactedMessages.push({ role: "user", content: "" });
+                lastUserIdx = wireMessages.length - 1;
+            }
+            const userText = String(wireMessages[lastUserIdx].content ?? "");
+            wireMessages[lastUserIdx] = {
+                role: "user",
+                content: [
+                    { type: "text", text: userText },
+                    ...resolvedImages.map((im) => ({ type: "image_url", image_url: { url: im.url } }))
+                ]
+            };
+            const imgTags = resolvedImages.map((im, idx) => `[image ${idx + 1}: ${im.label || "attached"}]`).join("\n");
+            const redactedText = String(redactedMessages[lastUserIdx].content ?? "");
+            redactedMessages[lastUserIdx] = {
+                role: "user",
+                content: redactedText ? `${redactedText}\n\n${imgTags}` : imgTags
+            };
+        }
+
         const params = mergeParams(workflow?.defaults?.params, step.params);
         const modelRes = resolveStepModel(step);
-        return { wireMessages, redactedMessages, params, modelRes };
+        return { wireMessages, redactedMessages, params, modelRes, resolvedImages };
     }
 
     function getStepContentForSave(step, st) {
@@ -1864,6 +2480,66 @@ async function mount(root, api) {
             if (!silent) api.showToast("Save failed: " + (err?.message || String(err)), "error");
             else st.error = `Auto-save failed: ${err?.message || String(err)}`;
             return false;
+        }
+    }
+
+    async function saveStepImagesToDir(step, dirPattern, { silent = false } = {}) {
+        if (api.file.readOnly) {
+            if (!silent) api.showToast("Workspace is read-only.", "error");
+            return [];
+        }
+        const st = ensureStepState(step.id);
+        const imgs = Array.isArray(st.images) ? st.images : [];
+        if (!imgs.length) return [];
+
+        let dirPath = "";
+        try {
+            dirPath = resolveSaveToPath(String(dirPattern || "").replace(/\/+$/, ""), step.__runtimeCtx, step.__confineDir || "");
+        } catch (err) {
+            if (!silent) api.showToast("Invalid image directory: " + (err?.message || String(err)), "error");
+            return [];
+        }
+        if (!dirPath) {
+            dirPath = `${wfParts.runsDir}/images`;
+        }
+
+        const saved = [];
+        const baseSlug = sanitizeFilenameSegment(step.id) || "image";
+        for (let i = 0; i < imgs.length; i++) {
+            const im = imgs[i];
+            try {
+                const decoded = dataUrlToImageBytes(im.url);
+                const idxStr = String(i + 1).padStart(2, "0");
+                const filePath = `${dirPath}/${baseSlug}-${idxStr}.${decoded.ext}`;
+                const res = await api.writeRelatedFile(filePath, decoded.bytes, { rootRelative: true, sidecar: false });
+                const finalPath = (res && res.path) ? res.path : filePath;
+                saved.push(finalPath);
+                im.savedPath = finalPath;
+            } catch (err) {
+                if (!silent) api.showToast(`Failed to save image ${i + 1}: ${err?.message || String(err)}`, "error");
+                else st.error = `Image save failed: ${err?.message || String(err)}`;
+            }
+        }
+        if (saved.length > 0) {
+            st.savedImages = saved;
+            if (!silent) api.showToast(`Saved ${saved.length} image(s) to ${dirPath}/`, "success");
+            await persistRunSidecar();
+            render();
+        }
+        return saved;
+    }
+
+    function updateStreamingToolCardDom(stepId) {
+        const card = root.querySelector(`[data-step-card="${CSS.escape(stepId)}"]`);
+        if (!card) return;
+        const st = ensureStepState(stepId);
+        const statusEl = card.querySelector("[data-live-tool-status]");
+        if (statusEl) {
+            statusEl.textContent = st.toolStatus || "Running tool…";
+        }
+        const outWrap = card.querySelector("[data-live-output]");
+        if (outWrap && st.status === "running" && !st.output) {
+            outWrap.innerHTML = `<div class="wf-output-empty">${esc(st.toolStatus || "Running tool…")}</div>`;
         }
     }
 
@@ -1933,7 +2609,182 @@ async function mount(root, api) {
         return done;
     }
 
-    async function executeSingleStep(step) {
+    async function executeToolStep(step, { persistSidecar = true } = {}) {
+        const st = ensureStepState(step.id);
+        st.status = "running";
+        st.error = null;
+        st.tool = step.tool;
+        st.resolvedArgs = null;
+        st.toolStatus = "Preparing arguments…";
+        st.toolSummary = "";
+        st.output = "";
+        st.images = [];
+        st.savedImages = [];
+        st.imageMeta = [];
+        st.edited = false;
+        st.elapsedMs = 0;
+        st.savedTo = null;
+        st.editMode = false;
+
+        if (step.__securityError) {
+            st.status = "error";
+            st.error = step.__securityError;
+            st.output = "ERROR: " + step.__securityError;
+            st.toolStatus = "";
+            if (persistSidecar) await persistRunSidecar();
+            render();
+            return { ok: false, aborted: false };
+        }
+
+        let resolvedArgs;
+        try {
+            const rawArgs = isPlainObject(step.args) ? step.args : {};
+            resolvedArgs = await interpolateArgs(rawArgs, new Map(), step.__runtimeCtx || null);
+            if (!isPlainObject(resolvedArgs)) {
+                throw new Error("Resolved tool args must be an object.");
+            }
+        } catch (err) {
+            const msg = err?.message || String(err);
+            st.toolStatus = "";
+            if (step.onError === "continue") {
+                st.status = "warn";
+                st.error = msg;
+                st.output = "ERROR: " + msg;
+                st.editEpoch = (st.editEpoch || 0) + 1;
+                if (persistSidecar) await persistRunSidecar();
+                render();
+                return { ok: true, aborted: false };
+            }
+            st.status = "error";
+            st.error = msg;
+            st.output = "ERROR: " + msg;
+            if (persistSidecar) await persistRunSidecar();
+            render();
+            return { ok: false, aborted: false };
+        }
+
+        st.resolvedArgs = resolvedArgs;
+        st.toolStatus = `Running ${step.tool}…`;
+        render();
+
+        let handle = null;
+        try {
+            handle = api.runTool(
+                {
+                    tool: step.tool,
+                    args: resolvedArgs,
+                    grantId: activeToolGrantId,
+                    timeoutSec: step.timeoutSec
+                },
+                {
+                    onStatus: ({ message }) => {
+                        st.toolStatus = message || `Running ${step.tool}…`;
+                        updateStreamingToolCardDom(step.id);
+                    }
+                }
+            );
+            activeToolHandles.add(handle);
+            const done = await handle.promise;
+            activeToolHandles.delete(handle);
+
+            st.output = typeof done.output === "string" ? done.output : String(done.output ?? "");
+            st.toolSummary = typeof done.summary === "string" ? done.summary : "";
+            st.elapsedMs = Number(done.elapsedMs) || 0;
+            st.images = Array.isArray(done.images) ? done.images : [];
+            st.imageMeta = st.images.map((im) => ({ label: im.label || "" }));
+            st.toolStatus = "";
+
+            if (done.aborted || runAbortRequested) {
+                st.status = "aborted";
+                runFinishedAt = Date.now();
+                if (persistSidecar) await persistRunSidecar();
+                render();
+                return { ok: false, aborted: true };
+            }
+
+            if (!done.ok) {
+                const errText = st.toolSummary || st.output || `Tool "${step.tool}" returned an error.`;
+                if (step.onError === "continue") {
+                    st.status = "warn";
+                    st.error = errText;
+                    st.editEpoch = (st.editEpoch || 0) + 1;
+                    await applyStepSetVars(step, step.__runtimeCtx);
+                    runFinishedAt = Date.now();
+                    if (persistSidecar) await persistRunSidecar();
+                    render();
+                    return { ok: true, aborted: false };
+                }
+                st.status = "error";
+                st.error = errText;
+                runFinishedAt = Date.now();
+                if (persistSidecar) await persistRunSidecar();
+                render();
+                return { ok: false, aborted: false };
+            }
+
+            st.status = "done";
+            st.editEpoch = (st.editEpoch || 0) + 1;
+
+            if (step.output?.saveImagesDir && st.images.length > 0 && !api.file.readOnly) {
+                await saveStepImagesToDir(step, step.output.saveImagesDir, { silent: true });
+            }
+
+            if (isStepAutoSaveEnabled(step) && step.output && step.output.saveTo && !api.file.readOnly) {
+                try {
+                    const savePath = resolveSaveToPath(step.output.saveTo, step.__runtimeCtx, step.__confineDir || "");
+                    if (savePath) {
+                        const contentToWrite = getStepContentForSave(step, st);
+                        const res = await api.writeRelatedFile(savePath, contentToWrite, { rootRelative: true, sidecar: false });
+                        st.savedTo = (res && res.path) ? res.path : savePath;
+                        api.showToast(`Auto-saved output to ${st.savedTo}`, "success");
+                    }
+                } catch (saveErr) {
+                    st.error = `Step completed, but autoSave failed: ${saveErr?.message || String(saveErr)}`;
+                }
+            }
+
+            await applyStepSetVars(step, step.__runtimeCtx);
+            runFinishedAt = Date.now();
+            if (persistSidecar) await persistRunSidecar();
+            render();
+            return { ok: true, aborted: false };
+        } catch (err) {
+            if (handle) activeToolHandles.delete(handle);
+            st.toolStatus = "";
+            if (err?.aborted || runAbortRequested) {
+                st.status = "aborted";
+                runFinishedAt = Date.now();
+                if (persistSidecar) await persistRunSidecar();
+                render();
+                return { ok: false, aborted: true };
+            }
+            const msg = err?.message || String(err);
+            if (step.onError === "continue") {
+                st.status = "warn";
+                st.error = msg;
+                st.output = "ERROR: " + msg;
+                st.editEpoch = (st.editEpoch || 0) + 1;
+                await applyStepSetVars(step, step.__runtimeCtx);
+                runFinishedAt = Date.now();
+                if (persistSidecar) await persistRunSidecar();
+                render();
+                return { ok: true, aborted: false };
+            }
+            st.status = "error";
+            st.error = msg;
+            st.output = "ERROR: " + msg;
+            runFinishedAt = Date.now();
+            if (persistSidecar) await persistRunSidecar();
+            render();
+            return { ok: false, aborted: false };
+        }
+    }
+
+    async function executeSingleStep(step, opts = {}) {
+        if (isToolStep(step)) {
+            return await executeToolStep(step, opts);
+        }
+
         const st = ensureStepState(step.id);
         st.status = "running";
         st.error = null;
@@ -1960,6 +2811,14 @@ async function mount(root, api) {
         if (!payload.modelRes.model) {
             st.status = "error";
             st.error = "No LLM model is configured. Add a model in Settings → Models.";
+            render();
+            await persistRunSidecar();
+            return { ok: false, aborted: false };
+        }
+
+        if (Array.isArray(payload.resolvedImages) && payload.resolvedImages.length > 0 && !payload.modelRes.model.vision) {
+            st.status = "error";
+            st.error = `Step attaches ${payload.resolvedImages.length} image(s), but "${formatModelLabel(payload.modelRes.model)}" does not have vision enabled in Settings → Models.`;
             render();
             await persistRunSidecar();
             return { ok: false, aborted: false };
@@ -2050,6 +2909,7 @@ async function mount(root, api) {
                 }
             }
 
+            await applyStepSetVars(step, step.__runtimeCtx);
             runFinishedAt = Date.now();
             await persistRunSidecar();
             render();
@@ -2068,6 +2928,15 @@ async function mount(root, api) {
     async function runSequence(startTemplateIndex, startChildIndex = 0, { singleStep = false, isContinue = false } = {}) {
         if (isRunning || parseState.kind !== "ready" || !workflow) return;
         if (!validateRequiredInputs()) return;
+
+        // Refresh tools catalog & request run-scoped tool approval before touching state
+        await loadToolsCatalog();
+        const neededTools = collectToolsForSlice(startTemplateIndex, startChildIndex, singleStep);
+        if (neededTools.length > 0) {
+            const scopeLabel = singleStep ? "Single step" : (isContinue ? "Continue workflow" : (startTemplateIndex === 0 && startChildIndex <= 0 ? "Run All" : "Run from step"));
+            const approval = await ensureToolApproval(neededTools, scopeLabel);
+            if (!approval.ok) return;
+        }
 
         isRunning = true;
         runAbortRequested = false;
@@ -2144,19 +3013,61 @@ async function mount(root, api) {
                     }
 
                     const firstChild = (tIdx === startTemplateIndex && startChildIndex > 0) ? startChildIndex : 0;
-                    for (let cIdx = firstChild; cIdx < children.length; cIdx++) {
-                        if (runAbortRequested) break outerLoop;
-                        const childStep = children[cIdx];
-                        const outcome = await executeSingleStep(childStep);
-                        if (!outcome.ok || outcome.aborted) break outerLoop;
-                        if (singleStep) break outerLoop;
 
-                        if (!autoProceed && isStepPauseEnabled(childStep) && hasStepsAfter(tIdx, cIdx)) {
-                            const st = ensureStepState(childStep.id);
+                    // Bounded parallel execution for read-only forEach tool loops
+                    const reqConc = tStep.forEach
+                        ? Math.min(MAX_FOREACH_CONCURRENCY, Math.max(1, Math.floor(Number(tStep.forEach.concurrency) || 1)))
+                        : 1;
+                    const toolInfo = isToolStep(tStep) ? toolsByName.get(tStep.tool) : null;
+                    const canRunConcurrent = !singleStep && tStep.forEach && isToolStep(tStep) && reqConc > 1 && toolInfo && toolInfo.ioKind === "read";
+
+                    if (canRunConcurrent) {
+                        const slice = children.slice(firstChild);
+                        let cursor = 0;
+                        let fatalStop = false;
+                        const workerCount = Math.min(reqConc, slice.length);
+                        const runWorker = async () => {
+                            while (!fatalStop && !runAbortRequested) {
+                                const myIdx = cursor++;
+                                if (myIdx >= slice.length) break;
+                                const childStep = slice[myIdx];
+                                const outcome = await executeToolStep(childStep, { persistSidecar: false });
+                                if (!outcome.ok || outcome.aborted) {
+                                    fatalStop = true;
+                                    break;
+                                }
+                            }
+                        };
+                        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+                        runFinishedAt = Date.now();
+                        await persistRunSidecar();
+                        render();
+                        if (fatalStop || runAbortRequested) break outerLoop;
+
+                        const lastChildIdx = children.length - 1;
+                        const lastChild = children[lastChildIdx];
+                        if (!autoProceed && lastChild && isStepPauseEnabled(tStep) && hasStepsAfter(tIdx, lastChildIdx)) {
+                            const st = ensureStepState(lastChild.id);
                             st.status = "paused";
-                            pausedCursor = { templateIndex: tIdx, childIndex: cIdx, stepId: childStep.id };
+                            pausedCursor = { templateIndex: tIdx, childIndex: lastChildIdx, stepId: lastChild.id };
                             await persistRunSidecar();
                             break outerLoop;
+                        }
+                    } else {
+                        for (let cIdx = firstChild; cIdx < children.length; cIdx++) {
+                            if (runAbortRequested) break outerLoop;
+                            const childStep = children[cIdx];
+                            const outcome = await executeSingleStep(childStep);
+                            if (!outcome.ok || outcome.aborted) break outerLoop;
+                            if (singleStep) break outerLoop;
+
+                            if (!autoProceed && isStepPauseEnabled(childStep) && hasStepsAfter(tIdx, cIdx)) {
+                                const st = ensureStepState(childStep.id);
+                                st.status = "paused";
+                                pausedCursor = { templateIndex: tIdx, childIndex: cIdx, stepId: childStep.id };
+                                await persistRunSidecar();
+                                break outerLoop;
+                            }
                         }
                     }
                 }
@@ -2164,6 +3075,10 @@ async function mount(root, api) {
         } finally {
             isRunning = false;
             activeStreamHandle = null;
+            activeToolHandles.clear();
+            if (!pausedCursor) {
+                await revokeActiveToolGrant();
+            }
             api.setBusy?.(false);
             updateDocBarActions();
             render();
@@ -2179,6 +3094,7 @@ async function mount(root, api) {
         const next = getNextCursorAfter(templateIndex, childIndex);
         pausedCursor = null;
         if (!next) {
+            await revokeActiveToolGrant();
             updateDocBarActions();
             render();
             return;
@@ -2191,6 +3107,10 @@ async function mount(root, api) {
         if (activeStreamHandle) {
             try { await activeStreamHandle.abort(); } catch (_) {}
         }
+        const handles = Array.from(activeToolHandles);
+        activeToolHandles.clear();
+        await Promise.all(handles.map((h) => Promise.resolve().then(() => h.abort()).catch(() => {})));
+        await revokeActiveToolGrant();
     }
 
     function resetAllOutputs() {
@@ -2201,6 +3121,7 @@ async function mount(root, api) {
         runFinishedAt = null;
         currentSidecarPath = null;
         selectedRunHistoryPath = "";
+        revokeActiveToolGrant();
         initStepsFromWorkflow(false);
         updateDocBarActions();
         render();
@@ -2214,13 +3135,26 @@ async function mount(root, api) {
             st.inspectError = null;
             render();
             try {
-                const payload = await resolveStepPayload(step);
-                st.inspectPreview = {
-                    model: payload.modelRes.model,
-                    modelFallback: payload.modelRes.fallback,
-                    params: payload.params,
-                    messages: payload.wireMessages
-                };
+                if (isToolStep(step)) {
+                    const resolvedArgs = await interpolateArgs(isPlainObject(step.args) ? step.args : {}, new Map(), step.__runtimeCtx || null);
+                    st.inspectPreview = {
+                        kind: "tool",
+                        tool: step.tool,
+                        args: resolvedArgs,
+                        timeoutSec: step.timeoutSec || null,
+                        onError: step.onError || "fail"
+                    };
+                } else {
+                    const payload = await resolveStepPayload(step);
+                    st.inspectPreview = {
+                        kind: "llm",
+                        model: payload.modelRes.model,
+                        modelFallback: payload.modelRes.fallback,
+                        params: payload.params,
+                        messages: payload.redactedMessages,
+                        images: payload.resolvedImages || []
+                    };
+                }
             } catch (err) {
                 st.inspectError = err?.message || String(err);
                 st.inspectPreview = null;
@@ -2254,18 +3188,97 @@ async function mount(root, api) {
         }).slice(0, 80);
     }
 
+    function renderToolsBannerHtml() {
+        const referenced = collectWorkflowTools(workflow);
+        if (!referenced.length) return "";
+
+        const blockers = [];
+        let hasAsk = false;
+        const chipsHtml = referenced.map((name) => {
+            const info = toolsByName.get(name);
+            if (!info) {
+                blockers.push(`"${name}" is not installed (Settings → Tools / MCP)`);
+                return `<span class="wf-tool-chip status-blocked" title="Tool not installed in this workspace">${esc(name)} <span class="wf-tool-tag perm-blocked">missing</span></span>`;
+            }
+            if (info.error) {
+                blockers.push(`"${name}" is broken (${info.error})`);
+                return `<span class="wf-tool-chip status-blocked" title="${esc(info.error)}">${esc(name)} <span class="wf-tool-tag perm-blocked">broken</span></span>`;
+            }
+            if (info.permission === "never") {
+                blockers.push(`"${name}" is disabled in Settings → Security (never)`);
+                return `<span class="wf-tool-chip status-blocked" title="Disabled in Settings → Security">${esc(name)} <span class="wf-tool-tag">${esc(info.ioKind)}</span> <span class="wf-tool-tag perm-blocked">blocked</span></span>`;
+            }
+            if (api.file.readOnly && info.ioKind !== "read") {
+                blockers.push(`"${name}" (${info.ioKind}) is blocked while workspace is read-only`);
+                return `<span class="wf-tool-chip status-ask" title="Write/mixed tool blocked in read-only mode">${esc(name)} <span class="wf-tool-tag">${esc(info.ioKind)}</span> <span class="wf-tool-tag perm-ask">read-only</span></span>`;
+            }
+            if (info.permission === "ask") {
+                hasAsk = true;
+                return `<span class="wf-tool-chip status-ask" title="Requires run-scoped approval when clicking Run">${esc(name)} <span class="wf-tool-tag">${esc(info.ioKind)}</span> <span class="wf-tool-tag perm-ask">ask</span></span>`;
+            }
+            return `<span class="wf-tool-chip status-ok" title="Permitted automatically (always)">${esc(name)} <span class="wf-tool-tag">${esc(info.ioKind)}</span> <span class="wf-tool-tag perm-always">always</span></span>`;
+        }).join("");
+
+        return `
+            <div class="wf-tools-bar ${blockers.length ? "has-blocker" : ""}">
+                <div class="wf-tools-row">
+                    <span class="wf-ctrl-label">Tools Used</span>
+                    ${chipsHtml}
+                    <button type="button" class="wf-btn wf-btn-sm" data-refresh-tools ${isRunning ? "disabled" : ""} title="Refresh installed tools & permissions">↻</button>
+                </div>
+                ${blockers.length
+                    ? `<div class="wf-tools-note blocker">Run blocked: ${esc(blockers.join(" · "))}</div>`
+                    : (hasAsk ? `<div class="wf-tools-note">Tools marked <code>ask</code> will prompt once for run approval when you click Run.</div>` : "")
+                }
+            </div>
+        `;
+    }
+
+    function renderImageStripHtml(stepId, images) {
+        if (!Array.isArray(images) || !images.length) return "";
+        return `
+            <div class="wf-img-strip">
+                ${images.map((im, idx) => `
+                    <div class="wf-img-card" data-open-lightbox-step="${esc(stepId)}" data-open-lightbox-idx="${idx}" title="${esc(im.label || `Image ${idx + 1}`)} — click to inspect">
+                        <img class="wf-img-thumb" src="${esc(im.url)}" alt="${esc(im.label || `Image ${idx + 1}`)}" />
+                        <div class="wf-img-label">${esc(im.label || `Image ${idx + 1}`)}</div>
+                    </div>
+                `).join("")}
+            </div>
+        `;
+    }
+
     function renderOutputBodyHtml(step, st) {
         if (st.editMode) {
             return `<textarea class="wf-output-edit" data-edit-output="${esc(step.id)}">${esc(st.output || "")}</textarea>`;
         }
-        if (!st.output) {
-            return `<div class="wf-output-empty">${st.status === "running" ? "Streaming…" : "No output yet."}</div>`;
+        const imgStrip = renderImageStripHtml(step.id, st.images);
+        if (!st.output && !imgStrip) {
+            const waitingMsg = isToolStep(step)
+                ? (st.status === "running" ? (st.toolStatus || `Running ${step.tool}…`) : "No output yet.")
+                : (st.status === "running" ? "Streaming…" : "No output yet.");
+            return `<div class="wf-output-empty">${esc(waitingMsg)}</div>`;
         }
-        const fmt = (step.output && step.output.format ? String(step.output.format) : "markdown").toLowerCase();
+        if (!st.output && imgStrip) {
+            return imgStrip;
+        }
+        const defaultFmt = isToolStep(step) ? "auto" : "markdown";
+        const fmt = (step.output && step.output.format ? String(step.output.format) : defaultFmt).toLowerCase();
+        if (fmt === "auto") {
+            const trimmed = String(st.output || "").trim();
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                try {
+                    const parsed = JSON.parse(trimmed);
+                    return `${imgStrip}<pre class="wf-output-text">${esc(JSON.stringify(parsed, null, 2))}</pre>`;
+                } catch (_) {}
+            }
+            return `${imgStrip}<pre class="wf-output-text">${esc(st.output)}</pre>`;
+        }
         if (fmt === "json") {
             const parsed = extractJsonFromText(st.output);
             const pretty = parsed.ok ? JSON.stringify(parsed.value, null, 2) : st.output;
             return `
+                ${imgStrip}
                 <div class="wf-json-meta">
                     <span class="wf-pill ${parsed.ok ? "done" : "warn"}">${parsed.ok ? "Valid JSON" : "Raw Text (JSON parse failed)"}</span>
                     ${st.jsonRetried > 0 ? `<span class="wf-pill">Repaired (${st.jsonRetried} retry)</span>` : ""}
@@ -2275,45 +3288,79 @@ async function mount(root, api) {
             `;
         }
         if (fmt === "text") {
-            return `<pre class="wf-output-text">${esc(st.output)}</pre>`;
+            return `${imgStrip}<pre class="wf-output-text">${esc(st.output)}</pre>`;
         }
-        return `<div class="wf-md">${renderMarkdown(st.output)}</div>`;
+        return `${imgStrip}<div class="wf-md">${renderMarkdown(st.output)}</div>`;
     }
 
     function renderInspectHtml(st) {
         if (!st.inspectOpen) return "";
         if (st.inspectLoading) {
-            return `<div class="wf-inspect-panel"><div class="wf-output-empty">Resolving prompt templates and files…</div></div>`;
+            return `<div class="wf-inspect-panel"><div class="wf-output-empty">Resolving templates and files…</div></div>`;
         }
         if (st.inspectError) {
             return `<div class="wf-inspect-panel"><div class="wf-error-banner">${esc(st.inspectError)}</div></div>`;
         }
         if (!st.inspectPreview) return "";
-        const { model, params, messages } = st.inspectPreview;
+        if (st.inspectPreview.kind === "tool") {
+            const { tool, args, timeoutSec, onError } = st.inspectPreview;
+            return `
+                <div class="wf-inspect-panel">
+                    <div class="wf-stat-text">Tool: ${esc(tool)} · onError: ${esc(onError)}${timeoutSec ? ` · timeoutSec: ${esc(timeoutSec)}` : ""}</div>
+                    <div class="wf-inspect-msg">
+                        <div class="wf-inspect-role">resolved args (JSON)</div>
+                        <pre class="wf-inspect-body">${esc(JSON.stringify(args || {}, null, 2))}</pre>
+                    </div>
+                </div>
+            `;
+        }
+        const { model, params, messages, images } = st.inspectPreview;
         const paramKeys = Object.keys(params || {});
         const paramsLine = paramKeys.length ? JSON.stringify(params) : "{} (model defaults)";
+        const imgPreviewHtml = Array.isArray(images) && images.length
+            ? `
+                <div class="wf-stat-text">Attached images (${images.length}): ${esc(images.map((im, i) => im.label || `image ${i + 1}`).join(", "))}</div>
+                <div class="wf-img-strip">
+                    ${images.map((im, idx) => `
+                        <div class="wf-img-card">
+                            <img class="wf-img-thumb" src="${esc(im.url)}" alt="${esc(im.label || `Image ${idx + 1}`)}" />
+                            <div class="wf-img-label">${esc(im.label || `Image ${idx + 1}`)}</div>
+                        </div>
+                    `).join("")}
+                </div>
+            `
+            : "";
         return `
             <div class="wf-inspect-panel">
                 <div class="wf-stat-text">Model: ${esc(formatModelLabel(model))} · Params: ${esc(paramsLine)}</div>
-                ${messages.map((m) => `
-                    <div class="wf-inspect-msg">
-                        <div class="wf-inspect-role">${esc(m.role)} (${m.content.length.toLocaleString()} chars)</div>
-                        <pre class="wf-inspect-body">${esc(m.content)}</pre>
-                    </div>
-                `).join("")}
+                ${imgPreviewHtml}
+                ${(messages || []).map((m) => {
+                    const txt = typeof m.content === "string" ? m.content : JSON.stringify(m.content, null, 2);
+                    return `
+                        <div class="wf-inspect-msg">
+                            <div class="wf-inspect-role">${esc(m.role)} (${txt.length.toLocaleString()} chars)</div>
+                            <pre class="wf-inspect-body">${esc(txt)}</pre>
+                        </div>
+                    `;
+                }).join("")}
             </div>
         `;
     }
 
     function renderStepCardHtml(step, templateIndex, childIndex) {
         const st = ensureStepState(step.id);
-        const modelRes = resolveStepModel(step);
+        const toolMode = isToolStep(step);
+        const toolInfo = toolMode ? toolsByName.get(step.tool) : null;
+        const ioKind = toolInfo?.ioKind || null;
+
+        const modelRes = toolMode ? null : resolveStepModel(step);
         const wfDefault = getDefaultModelForWorkflow();
         const overrideVal = stepModelOverrides[step.id] || "";
         const statusLabel = st.status === "idle" ? "Idle"
             : st.status === "running" ? "Running"
             : st.status === "paused" ? "Paused"
             : st.status === "done" ? "Done"
+            : st.status === "warn" ? "Warn"
             : st.status === "aborted" ? "Stopped"
             : "Error";
 
@@ -2328,22 +3375,30 @@ async function mount(root, api) {
 
         const statsParts = [];
         if (st.elapsedMs > 0) statsParts.push(formatDurationMs(st.elapsedMs));
-        const tokStr = formatTokens(st.usage);
-        if (tokStr) statsParts.push(tokStr);
+        if (!toolMode) {
+            const tokStr = formatTokens(st.usage);
+            if (tokStr) statsParts.push(tokStr);
+        }
 
-        const defaultOptLabel = step.model && String(step.model).trim().toLowerCase() !== "active"
-            ? (modelRes.matched ? `Step hint: ${formatModelLabel(modelRes.model)}` : `Fallback: ${formatModelLabel(wfDefault)}`)
-            : `Default (${wfDefault ? (wfDefault.displayName || wfDefault.name) : "none"})`;
+        let modelOptionsHtml = "";
+        if (!toolMode) {
+            const defaultOptLabel = step.model && String(step.model).trim().toLowerCase() !== "active"
+                ? (modelRes.matched ? `Step hint: ${formatModelLabel(modelRes.model)}` : `Fallback: ${formatModelLabel(wfDefault)}`)
+                : `Default (${wfDefault ? (wfDefault.displayName || wfDefault.name) : "none"})`;
 
-        const modelOptionsHtml = [
-            `<option value="" ${!overrideVal ? "selected" : ""}>${esc(defaultOptLabel)}</option>`,
-            ...modelsList.map((m) => `<option value="${esc(m.id)}" ${overrideVal === m.id ? "selected" : ""}>${esc(formatModelLabel(m))}</option>`)
-        ].join("");
+            modelOptionsHtml = [
+                `<option value="" ${!overrideVal ? "selected" : ""}>${esc(defaultOptLabel)}</option>`,
+                ...modelsList.map((m) => `<option value="${esc(m.id)}" ${overrideVal === m.id ? "selected" : ""}>${esc(formatModelLabel(m))}</option>`)
+            ].join("");
+        }
 
         const autoSaveOn = isStepAutoSaveEnabled(step);
         const pauseOn = isStepPauseEnabled(step);
         const isPausedHere = pausedCursor && pausedCursor.stepId === step.id;
         const reuseList = Array.isArray(step.reuse) ? step.reuse : [];
+        const imagesRefs = Array.isArray(step.images) ? step.images : [];
+        const hasImages = Array.isArray(st.images) && st.images.length > 0;
+        const hasSavedImages = Array.isArray(st.savedImages) && st.savedImages.length > 0;
 
         return `
             <div class="wf-step-card status-${esc(st.status)}${st.expanded ? " output-expanded" : ""}" data-step-card="${esc(step.id)}">
@@ -2351,24 +3406,33 @@ async function mount(root, api) {
                     <div class="wf-step-title-row">
                         <span class="wf-step-name">${esc(step.name || step.id)}</span>
                         <span class="wf-step-id">${esc(step.id)}</span>
+                        ${toolMode ? `<span class="wf-pill tool">tool: ${esc(step.tool)}</span>` : ""}
+                        ${toolMode && ioKind ? `<span class="wf-pill io-${esc(ioKind)}">${esc(ioKind)}</span>` : ""}
                         <span class="wf-pill ${esc(st.status)}">${esc(statusLabel)}</span>
                         ${step.__dynamic ? `<span class="wf-pill dynamic">${step.__kind === "forEach" ? "Loop" : "Spawned"}</span>` : ""}
                         ${st.edited ? `<span class="wf-pill edited">Edited</span>` : ""}
-                        ${modelRes.fallback && !overrideVal ? `<span class="wf-pill warn" title="Step model hint "${esc(step.model)}" not found; using default">Model fallback</span>` : ""}
+                        ${!toolMode && modelRes.fallback && !overrideVal ? `<span class="wf-pill warn" title="Step model hint "${esc(step.model)}" not found; using default">Model fallback</span>` : ""}
                     </div>
                     <div class="wf-step-actions">
                         <button type="button" class="wf-btn wf-btn-sm" data-run-step-t="${templateIndex}" data-run-step-c="${childIndex}" ${isRunning ? "disabled" : ""} title="Run only this step">Run Step</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-run-from-t="${templateIndex}" data-run-from-c="${childIndex}" ${isRunning ? "disabled" : ""} title="Run this step and all following steps">Run From Here</button>
-                        <button type="button" class="wf-btn wf-btn-sm" data-inspect-step="${esc(step.id)}" title="Inspect resolved messages & parameters">${st.inspectOpen ? "Hide Prompt" : "Inspect Prompt"}</button>
-                        <button type="button" class="wf-btn wf-btn-sm" data-toggle-expand="${esc(step.id)}" ${!st.output && st.status !== "running" ? "disabled" : ""} title="Toggle full height vs scrollable output">${st.expanded ? "Collapse" : "Expand"}</button>
+                        <button type="button" class="wf-btn wf-btn-sm" data-inspect-step="${esc(step.id)}" title="${toolMode ? "Inspect resolved tool arguments" : "Inspect resolved messages & parameters"}">${st.inspectOpen ? (toolMode ? "Hide Args" : "Hide Prompt") : (toolMode ? "Inspect Args" : "Inspect Prompt")}</button>
+                        <button type="button" class="wf-btn wf-btn-sm" data-toggle-expand="${esc(step.id)}" ${!st.output && !hasImages && st.status !== "running" ? "disabled" : ""} title="Toggle full height vs scrollable output">${st.expanded ? "Collapse" : "Expand"}</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-toggle-edit="${esc(step.id)}" ${isRunning ? "disabled" : ""} title="Edit step output manually">${st.editMode ? "Preview" : "Edit"}</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-copy-output="${esc(step.id)}" ${!st.output ? "disabled" : ""}>Copy</button>
                         <button type="button" class="wf-btn wf-btn-sm" data-save-output="${esc(step.id)}" ${!st.output || api.file.readOnly ? "disabled" : ""}>Save</button>
+                        ${hasImages && !hasSavedImages && !api.file.readOnly
+                            ? `<button type="button" class="wf-btn wf-btn-sm" data-save-images="${esc(step.id)}" ${isRunning ? "disabled" : ""} title="Write returned image(s) to workspace">Save Images</button>`
+                            : ""
+                        }
                     </div>
                 </div>
                 <div class="wf-step-subbar">
                     <div class="wf-step-meta-left">
-                        <select class="wf-select" data-step-model="${esc(step.id)}" ${isRunning ? "disabled" : ""} title="Model for this step">${modelOptionsHtml}</select>
+                        ${toolMode
+                            ? `<span class="wf-stat-text" data-live-tool-status>${esc(st.status === "running" ? (st.toolStatus || `Running ${step.tool}…`) : (st.toolSummary || (step.onError === "continue" ? "onError: continue" : "")))}</span>`
+                            : `<select class="wf-select" data-step-model="${esc(step.id)}" ${isRunning ? "disabled" : ""} title="Model for this step">${modelOptionsHtml}</select>`
+                        }
                         <label class="wf-check-label" title="${autoProceed ? "Auto-proceed is enabled in header (pauses are skipped)" : "Pause after this step finishes during Run All"}">
                             <input type="checkbox" data-step-pause="${esc(step.id)}" ${pauseOn ? "checked" : ""} ${isRunning ? "disabled" : ""} />
                             <span>Pause after${autoProceed && pauseOn ? " (bypassed)" : ""}</span>
@@ -2379,16 +3443,19 @@ async function mount(root, api) {
                                 <span class="wf-stat-text">${autoSaveOn ? "Auto-save → " : "Save target → "}${esc(saveTargetPreview)}${step.output?.saveField ? ` (.${esc(step.output.saveField)})` : ""}</span>
                             </label>
                         ` : ""}
+                        ${step.output?.saveImagesDir ? `<span class="wf-stat-text">Images dir → ${esc(step.output.saveImagesDir)}/</span>` : ""}
+                        ${hasImages ? `<span class="wf-pill done">${st.images.length} image${st.images.length === 1 ? "" : "s"}</span>` : ""}
                         ${st.savedTo ? `<button type="button" class="wf-save-link" data-open-file="${esc(st.savedTo)}" title="Open saved file in tab">Saved: ${esc(st.savedTo)}</button>` : ""}
+                        ${hasSavedImages ? st.savedImages.slice(0, 3).map((fp) => `<button type="button" class="wf-save-link" data-open-file="${esc(fp)}" title="Open saved image">${esc(fp.split("/").pop())}</button>`).join("") : ""}
                     </div>
                     <div class="wf-step-meta-right">
                         ${statsParts.length ? `<span class="wf-stat-text">${esc(statsParts.join(" · "))}</span>` : ""}
                     </div>
                 </div>
-                ${reuseList.length ? `
+                ${reuseList.length || imagesRefs.length ? `
                     <div class="wf-reuse-chips">
-                        <span class="wf-ctrl-label">Reuses:</span>
-                        ${reuseList.map((r) => `<span class="wf-reuse-chip">${esc(r)}</span>`).join("")}
+                        ${reuseList.length ? `<span class="wf-ctrl-label">Reuses:</span>${reuseList.map((r) => `<span class="wf-reuse-chip">${esc(r)}</span>`).join("")}` : ""}
+                        ${imagesRefs.length ? `<span class="wf-ctrl-label">Images:</span>${imagesRefs.map((r) => `<span class="wf-reuse-chip">${esc(r)}</span>`).join("")}` : ""}
                     </div>
                 ` : ""}
                 ${st.savePromptOpen ? `
@@ -2405,12 +3472,14 @@ async function mount(root, api) {
                         <button type="button" class="wf-btn wf-btn-sm wf-btn-success" data-continue-run>Continue Workflow</button>
                     </div>
                 ` : ""}
-                ${st.error ? `<div class="wf-error-banner">${esc(st.error)}</div>` : ""}
+                ${st.error ? `<div class="${st.status === "warn" ? "wf-warn-banner" : "wf-error-banner"}">${esc(st.error)}</div>` : ""}
                 ${renderInspectHtml(st)}
-                <details class="wf-reasoning" data-live-reasoning style="${st.reasoning ? "" : "display:none;"}">
-                    <summary>Thinking (${st.reasoning ? st.reasoning.length.toLocaleString() : "0"} chars)</summary>
-                    <pre class="wf-reasoning-body">${esc(st.reasoning)}</pre>
-                </details>
+                ${toolMode ? "" : `
+                    <details class="wf-reasoning" data-live-reasoning style="${st.reasoning ? "" : "display:none;"}">
+                        <summary>Thinking (${st.reasoning ? st.reasoning.length.toLocaleString() : "0"} chars)</summary>
+                        <pre class="wf-reasoning-body">${esc(st.reasoning)}</pre>
+                    </details>
+                `}
                 <div class="wf-output-wrap" data-live-output>
                     ${renderOutputBodyHtml(step, st)}
                 </div>
@@ -2427,6 +3496,13 @@ async function mount(root, api) {
 
         const srcStepId = extractSourceStepIdFromRef(cfg.from);
         const srcReady = !!(stepStates[srcStepId] && stepStates[srcStepId].output);
+        const extraMeta = [];
+        if (isForEach && isToolStep(tStep)) extraMeta.push(`tool: ${tStep.tool}`);
+        if (isForEach && cfg.concurrency > 1) extraMeta.push(`concurrency: ${cfg.concurrency}`);
+        if (!isForEach && Array.isArray(cfg.allowedTools) && cfg.allowedTools.length) {
+            extraMeta.push(`allowedTools: ${cfg.allowedTools.join(", ")}`);
+        }
+        if (cfg.saveDir) extraMeta.push(`saveDir: ${cfg.saveDir}/`);
 
         const banner = `
             <div class="wf-group-banner ${meta.error ? "has-error" : ""}">
@@ -2435,6 +3511,7 @@ async function mount(root, api) {
                         <span class="wf-step-name">${esc(tStep.name || tStep.id)}</span>
                         <span class="wf-step-id">${esc(tStep.id)}</span>
                         <span class="wf-pill dynamic">${isForEach ? "forEach Loop" : "Dynamic Tasks"}</span>
+                        ${isForEach && isToolStep(tStep) ? `<span class="wf-pill tool">tool: ${esc(tStep.tool)}</span>` : ""}
                         <span class="wf-pill">${children.length > 0 ? `${children.length} step${children.length === 1 ? "" : "s"}` : "Pending"}</span>
                     </div>
                     <div class="wf-step-actions">
@@ -2442,7 +3519,7 @@ async function mount(root, api) {
                         <button type="button" class="wf-btn wf-btn-sm" data-run-from-t="${tIdx}" data-run-from-c="0" ${isRunning || !srcReady ? "disabled" : ""} title="Expand (if needed) and run all steps from this group onward">Run Group</button>
                     </div>
                 </div>
-                <div class="wf-group-meta">from: ${esc(cfg.from)} · maxSteps: ${maxSteps}${cfg.saveDir ? ` · saveDir: ${esc(cfg.saveDir)}/` : ""}</div>
+                <div class="wf-group-meta">from: ${esc(cfg.from)} · maxSteps: ${maxSteps}${extraMeta.length ? ` · ${esc(extraMeta.join(" · "))}` : ""}</div>
                 ${meta.error ? `<div class="wf-error-banner">${esc(meta.error)}</div>` : ""}
                 ${meta.warning ? `<div class="wf-warn-banner">${esc(meta.warning)}</div>` : ""}
                 ${children.length === 0 && !meta.error ? `<div class="wf-output-empty">Steps will be spawned automatically once <code>${esc(cfg.from)}</code> produces a JSON array.</div>` : ""}
@@ -2640,6 +3717,7 @@ async function mount(root, api) {
                             <button type="button" class="wf-btn wf-btn-sm" data-refresh-history ${isRunning ? "disabled" : ""} title="Refresh run history">↻</button>
                         </div>
                     </div>
+                    ${renderToolsBannerHtml()}
                 </div>
                 <div class="wf-body">
                     ${hasInputs ? `
@@ -2657,6 +3735,16 @@ async function mount(root, api) {
                         ${stepsHtml}
                     </main>
                 </div>
+                ${lightboxImage ? `
+                    <div class="wf-lightbox" data-close-lightbox>
+                        <img src="${esc(lightboxImage.url)}" alt="${esc(lightboxImage.label || "Image preview")}" />
+                        <div class="wf-lightbox-bar">
+                            <span>${esc(lightboxImage.label || "Image preview")}</span>
+                            ${lightboxImage.savedPath ? `<button type="button" class="wf-btn wf-btn-sm" data-open-file="${esc(lightboxImage.savedPath)}">Open File</button>` : ""}
+                            <button type="button" class="wf-btn wf-btn-sm" data-close-lightbox-btn>Close</button>
+                        </div>
+                    </div>
+                ` : ""}
             </div>
         `;
 
@@ -2699,6 +3787,12 @@ async function mount(root, api) {
             await loadModelsSnapshot({ notifyOnError: true });
             render();
             api.showToast(`Loaded ${modelsList.length} model(s)`, "info");
+        });
+
+        root.querySelector("[data-refresh-tools]")?.addEventListener("click", async () => {
+            await loadToolsCatalog({ notifyOnError: true });
+            render();
+            api.showToast(`Loaded ${toolsCatalog.length} tool(s)`, "info");
         });
 
         root.querySelector("[data-auto-proceed-toggle]")?.addEventListener("change", (e) => {
@@ -2986,6 +4080,42 @@ async function mount(root, api) {
                 render();
             });
         });
+
+        root.querySelectorAll("[data-save-images]").forEach((btn) => {
+            const stepId = btn.getAttribute("data-save-images");
+            const step = findRuntimeStepById(stepId);
+            if (!step) return;
+            btn.addEventListener("click", () => {
+                const defaultDir = step.output?.saveImagesDir || `${wfParts.runsDir}/images`;
+                saveStepImagesToDir(step, defaultDir, { silent: false });
+            });
+        });
+
+        root.querySelectorAll("[data-open-lightbox-step]").forEach((card) => {
+            const stepId = card.getAttribute("data-open-lightbox-step");
+            const idx = Number(card.getAttribute("data-open-lightbox-idx"));
+            card.addEventListener("click", () => {
+                const st = ensureStepState(stepId);
+                const img = Array.isArray(st.images) ? st.images[idx] : null;
+                if (!img) return;
+                lightboxImage = {
+                    url: img.url,
+                    label: img.label || `Image ${idx + 1}`,
+                    savedPath: img.savedPath || st.savedImages?.[idx] || null
+                };
+                render();
+            });
+        });
+
+        const lb = root.querySelector("[data-close-lightbox]");
+        if (lb) {
+            lb.addEventListener("click", (e) => {
+                if (e.target === lb || e.target.closest("[data-close-lightbox-btn]")) {
+                    lightboxImage = null;
+                    render();
+                }
+            });
+        }
     }
 
     function bindFileDropdownPickers(dd) {
@@ -3059,6 +4189,8 @@ async function mount(root, api) {
             applyDefaultModelSelection();
         }
 
+        await loadToolsCatalog();
+
         if (initialOpen || !historyLoaded) {
             await loadRunHistoryList();
             historyLoaded = true;
@@ -3111,7 +4243,7 @@ async function mount(root, api) {
         render();
     });
 
-    await loadModelsSnapshot();
+    await Promise.all([loadModelsSnapshot(), loadToolsCatalog()]);
     const initialText = await api.readText();
     await loadWorkflowFromText(initialText, { initialOpen: true });
 
@@ -3122,5 +4254,10 @@ async function mount(root, api) {
             try { activeStreamHandle.abort(); } catch (_) {}
             activeStreamHandle = null;
         }
+        for (const h of activeToolHandles) {
+            try { h.abort(); } catch (_) {}
+        }
+        activeToolHandles.clear();
+        revokeActiveToolGrant();
     };
 }
