@@ -57,6 +57,10 @@ function closeWorkspace() {
                 const cfg = getWorkspaceToolsConfig();
                 if (cfg) localStorage.setItem(`tools_config_${wsKey}`, JSON.stringify(cfg));
             }
+            if (typeof getWorkspaceViewersConfig === 'function') {
+                const vcfg = getWorkspaceViewersConfig();
+                if (vcfg) localStorage.setItem(`viewers_config_${wsKey}`, JSON.stringify(vcfg));
+            }
         } catch(e) {}
     }
     if (typeof window.remoteReleaseWorkspaceLease === 'function') {
@@ -115,14 +119,25 @@ function closeWorkspace() {
     } else {
         registerToolsVirtualFiles();
     }
+    if (typeof resetViewerRegistry === 'function') {
+        resetViewerRegistry();
+    } else if (typeof registerViewersVirtualFiles === 'function') {
+        registerViewersVirtualFiles();
+    }
     registerModelsVirtualFile();
     registerConfigVirtualFile();
     registerPromptsVirtualFile();
     if (typeof registerToolsVirtualFile === 'function') {
         registerToolsVirtualFile();
     }
+    if (typeof registerViewersVirtualFile === 'function') {
+        registerViewersVirtualFile();
+    }
     if (typeof renderToolsList === 'function') {
         renderToolsList();
+    }
+    if (typeof renderViewersList === 'function') {
+        renderViewersList();
     }
     if (typeof refreshPermBanner === 'function') {
         refreshPermBanner();
@@ -362,6 +377,9 @@ function mergeWorkspaceMeta(scanned, allowRemoval) {
                 cur.size = fresh.size;
                 if (changed && (typeof isFileDirty !== 'function' || !isFileDirty(p))) {
                     delete registry.files[p];
+                    if (window.viewerHost && typeof window.viewerHost.notifyFileChanged === 'function') {
+                        window.viewerHost.notifyFileChanged(p, 'sync');
+                    }
                 }
             }
         }
@@ -845,6 +863,9 @@ async function runSyncWorkspace(silent = true) {
         const structChanged = mergeWorkspaceMeta(newMeta, allowRemoval);
 
         registerToolsVirtualFiles();
+        if (typeof registerViewersVirtualFiles === 'function') {
+            registerViewersVirtualFiles();
+        }
         registerModelsVirtualFile();
         registerConfigVirtualFile();
         registerPromptsVirtualFile();
@@ -889,6 +910,9 @@ async function runSyncWorkspace(silent = true) {
                                 withDirtyTrackingSuppressed(() => model.setValue(freshContent));
                             }
                             registry.files[fp] = freshContent;
+                        }
+                        if (window.viewerHost && typeof window.viewerHost.notifyFileChanged === 'function') {
+                            window.viewerHost.notifyFileChanged(fp, 'sync');
                         }
                     }
                 }
@@ -965,6 +989,9 @@ async function setWorkspace(handle, opts = {}) {
     if (typeof resetToolRegistry === 'function') {
         resetToolRegistry();
     }
+    if (typeof resetViewerRegistry === 'function') {
+        resetViewerRegistry();
+    }
     ensureCatalogEntry(handle);
     rootHandle = handle;
     if (!isReopen && typeof window.remoteAcquireWorkspaceLease === 'function') {
@@ -1021,8 +1048,14 @@ async function setWorkspace(handle, opts = {}) {
     if (typeof registerToolsVirtualFile === 'function') {
         registerToolsVirtualFile();
     }
+    if (typeof registerViewersVirtualFile === 'function') {
+        registerViewersVirtualFile();
+    }
     if (typeof renderToolsList === 'function') {
         renderToolsList();
+    }
+    if (typeof renderViewersList === 'function') {
+        renderViewersList();
     }
     if (typeof refreshPermBanner === 'function') {
         refreshPermBanner();
@@ -1183,6 +1216,36 @@ async function syncAgentFilesWithWorkspace() {
             }
             if (typeof registerToolsVirtualFiles === 'function') {
                 registerToolsVirtualFiles();
+            }
+
+            const wsViewersKey = `viewers_config_${wsKey}`;
+            const storedViewers = localStorage.getItem(wsViewersKey);
+            let viewersCfg = null;
+            if (storedViewers) {
+                try { viewersCfg = JSON.parse(storedViewers); } catch(e) {}
+            }
+            if (!viewersCfg || typeof viewersCfg !== 'object') {
+                viewersCfg = typeof viewersDefaults === 'function' ? viewersDefaults() : {};
+            }
+            if (typeof setWorkspaceViewersConfig === 'function') {
+                setWorkspaceViewersConfig(viewersCfg);
+            }
+            const viewerFilesMap = typeof loadViewerFilesState === 'function' ? loadViewerFilesState() : {};
+            if (Array.isArray(viewersCfg.customViewers)) {
+                for (const v of viewersCfg.customViewers) {
+                    const key = v.id || v.name;
+                    if (key && viewerFilesMap[key]) {
+                        const fp = v.file || viewerFilePath(key);
+                        registry.files[fp] = viewerFilesMap[key];
+                        registry.meta[fp] = { kind: 'file', size: viewerFilesMap[key].length, isBinary: false, virtual: true };
+                    }
+                }
+            }
+            if (typeof rebuildViewerRegistryFromFiles === 'function') {
+                rebuildViewerRegistryFromFiles();
+            }
+            if (typeof registerViewersVirtualFiles === 'function') {
+                registerViewersVirtualFiles();
             }
         } catch(e) {}
         return;
@@ -1360,6 +1423,49 @@ async function syncAgentFilesWithWorkspace() {
             registerToolsVirtualFiles();
         }
 
+        let vDir = null;
+        try {
+            const viewersDirPath = typeof VIEWERS_DIR !== 'undefined' ? VIEWERS_DIR : '.agent/viewers';
+            const hasViewersDir = !rootHandle.isWebDAV || (typeof workspaceDirExists === 'function' && await workspaceDirExists(viewersDirPath));
+            if (hasViewersDir) {
+                vDir = await getDirectoryHandleByPath(viewersDirPath, false);
+            }
+        } catch(e) {}
+
+        if (typeof reconcileWorkspaceViewers === 'function') {
+            await reconcileWorkspaceViewers(vDir);
+        }
+        const activeViewersCfg = typeof getWorkspaceViewersConfig === 'function' ? getWorkspaceViewersConfig() : null;
+        if (activeViewersCfg && Array.isArray(activeViewersCfg.customViewers)) {
+            const vFilesMap = typeof loadViewerFilesState === 'function' ? loadViewerFilesState() : {};
+            let vFilesChanged = false;
+            for (const v of activeViewersCfg.customViewers) {
+                const key = v.id || v.name;
+                if (!key) continue;
+                const fp = v.file || viewerFilePath(key);
+                const diskContent = await readDisk(fp);
+                if (diskContent !== null) {
+                    registry.files[fp] = diskContent;
+                    registry.meta[fp] = { kind: 'file', size: diskContent.length, isBinary: false, virtual: true };
+                    vFilesMap[key] = diskContent;
+                    vFilesChanged = true;
+                } else if (vFilesMap[key]) {
+                    registry.files[fp] = vFilesMap[key];
+                    registry.meta[fp] = { kind: 'file', size: vFilesMap[key].length, isBinary: false, virtual: true };
+                    await writeAgentFileToDisk(fp, vFilesMap[key]);
+                }
+            }
+            if (vFilesChanged && typeof saveViewerFilesState === 'function') {
+                saveViewerFilesState(vFilesMap);
+            }
+        }
+        if (typeof rebuildViewerRegistryFromFiles === 'function') {
+            rebuildViewerRegistryFromFiles();
+        }
+        if (typeof registerViewersVirtualFiles === 'function') {
+            registerViewersVirtualFiles();
+        }
+
     } else {
         await writeAgentFileToDisk(MODELS_FILE, modelsFileContent());
         await writeAgentFileToDisk(CONFIG_FILE, configFileText());
@@ -1382,6 +1488,20 @@ async function syncAgentFilesWithWorkspace() {
         }
         if (typeof registerToolsVirtualFiles === 'function') {
             registerToolsVirtualFiles();
+        }
+
+        const cleanViewerDefaults = typeof viewersDefaults === 'function' ? viewersDefaults() : {};
+        if (typeof setWorkspaceViewersConfig === 'function') {
+            setWorkspaceViewersConfig(cleanViewerDefaults);
+        }
+        if (typeof saveWorkspaceViewersState === 'function') {
+            saveWorkspaceViewersState(wsKey, cleanViewerDefaults, false);
+        }
+        if (typeof rebuildViewerRegistryFromFiles === 'function') {
+            rebuildViewerRegistryFromFiles();
+        }
+        if (typeof registerViewersVirtualFiles === 'function') {
+            registerViewersVirtualFiles();
         }
     }
 }
