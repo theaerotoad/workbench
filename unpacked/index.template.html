@@ -215,7 +215,11 @@
                     </button>
                     <button type="button" class="settings-nav-tab" data-tab="mcp">
                         <span class="icon">extension</span>
-                        <span>Tools &amp; MCP</span>
+                        <span>Tools & MCP</span>
+                    </button>
+                    <button type="button" class="settings-nav-tab" data-tab="viewers">
+                        <span class="icon">preview</span>
+                        <span>File Viewers</span>
                     </button>
                     <button type="button" class="settings-nav-tab" data-tab="security">
                         <span class="icon">shield</span>
@@ -589,6 +593,89 @@
                             <button type="button" id="newtool-update-all" class="btn-confirm" title="Update every installed tool that has a newer repo version" style="display:none;">Update all</button>
                             <button type="button" id="newtool-create" class="btn-confirm primary newtool-create-btn" style="display:none;">Create</button>
                             <button type="button" id="newtool-install" class="btn-confirm primary" title="Install this tool" style="display:none;">Install</button>
+                        </div>
+                    </section>
+                    <section class="settings-pane" id="settings-pane-viewers" data-pane="viewers">
+                        <div id="viewer-source-tabs" class="viewer-source-tabs" style="margin-bottom: 14px;">
+                            <div class="newtool-source-tab viewer-source-tab active" data-pane="installed">
+                                <span class="icon">preview</span><span>Installed</span>
+                            </div>
+                            <div class="newtool-source-tab viewer-source-tab" data-pane="browse">
+                                <span class="icon">code</span><span>Browse Viewers</span>
+                            </div>
+                            <div class="newtool-source-tab viewer-source-tab" data-pane="local">
+                                <span class="icon">upload_file</span><span>Import file</span>
+                            </div>
+                            <div class="newtool-source-tab viewer-source-tab" data-pane="blank">
+                                <span class="icon">edit_note</span><span>Blank</span>
+                            </div>
+                        </div>
+
+                        <!-- Sub-Pane: Installed Viewers -->
+                        <div id="viewer-col-installed" class="newtool-pane viewer-subpane active" data-pane="installed">
+                            <div id="viewers-installed-list"></div>
+                        </div>
+
+                        <!-- Sub-Pane: Browse Viewers -->
+                        <div id="viewer-col-browse" class="newtool-pane viewer-subpane" data-pane="browse">
+                            <div style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 4px;">
+                                <label for="viewer-browse-location" style="font-size: 11px; color: var(--dim);">Viewer Source (Server endpoint or GitHub repo)</label>
+                                <div style="display:flex; gap:6px;">
+                                    <input type="text" id="viewer-browse-location" placeholder="/api/viewers" autocomplete="off" spellcheck="false" style="flex:1; background: var(--bg-input); border: 1px solid var(--border); color: var(--fg); padding: 5px 8px; border-radius: 4px; font-family: inherit; font-size: 12px;">
+                                    <button type="button" id="viewer-browse-location-reset" class="icon-btn" title="Reset to default (/api/viewers)" style="padding: 4px 6px;">
+                                        <span class="icon" style="font-size:15px;">restart_alt</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="viewer-browse-toolbar">
+                                <input type="text" id="viewer-browse-search" class="viewer-browse-search" placeholder="Filter viewers..." autocomplete="off" spellcheck="false">
+                                <button type="button" id="viewer-browse-refresh" class="viewer-browse-refresh" title="Refresh">
+                                    <span class="icon">refresh</span>
+                                </button>
+                            </div>
+                            <div id="viewer-browse-list" class="viewer-browse-list"></div>
+                        </div>
+
+                        <!-- Sub-Pane: Import File -->
+                        <div id="viewer-col-import" class="newtool-pane viewer-subpane" data-pane="local">
+                            <div id="viewer-dropzone" class="viewer-dropzone" tabindex="0">
+                                <span class="icon">upload_file</span>
+                                <div><strong>Drop a .js viewer file</strong> here, or click to browse</div>
+                                <div class="dim" style="font-size: 11px;">The viewer ID and metadata will be read from VIEWER_META</div>
+                                <input type="file" id="viewer-file-input" accept=".js,text/javascript" style="display:none">
+                            </div>
+                            <div id="viewer-file-picked" class="viewer-file-picked" style="display:none;">
+                                <div class="newtool-file-picked-row">
+                                    <span class="icon">description</span>
+                                    <span id="viewer-file-picked-name"></span>
+                                    <button type="button" id="viewer-file-clear" class="newtool-file-clear" title="Remove file">
+                                        <span class="icon" style="font-size:14px;">close</span>
+                                    </button>
+                                </div>
+                                <div id="viewer-file-picked-desc" class="newtool-file-picked-desc dim-placeholder"></div>
+                            </div>
+                        </div>
+
+                        <!-- Sub-Pane: Blank -->
+                        <div id="viewer-col-local" class="newtool-pane viewer-subpane" data-pane="blank">
+                            <div class="newtool-blank-source-row">
+                                <label for="viewer-source-editor">Viewer source</label>
+                                <textarea
+                                    id="viewer-source-editor"
+                                    class="newtool-source-editor"
+                                    spellcheck="false"
+                                    placeholder="// Write the viewer plugin source here.
+// The viewer ID is inferred from VIEWER_META.id."
+                                ></textarea>
+                            </div>
+                        </div>
+
+                        <div id="viewer-modal-error" class="viewer-modal-error"></div>
+
+                        <div id="viewer-modal-footer" style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
+                            <button type="button" id="viewer-update-all" class="btn-confirm" title="Update every installed viewer that has a newer repo version" style="display:none;">Update all</button>
+                            <button type="button" id="viewer-create-btn" class="btn-confirm primary newtool-create-btn" style="display:none;">Create</button>
+                            <button type="button" id="viewer-install-btn" class="btn-confirm primary" title="Install this viewer" style="display:none;">Install</button>
                         </div>
                     </section>
                     <section class="settings-pane" id="settings-pane-security" data-pane="security">
@@ -1187,6 +1274,7 @@
                         </div>
                     </div>
                 </div>
+                <div id="filetype-viewer-container" class="filetype-viewer-surface" style="display:none;"></div>
             </div>
 
             <div id="webdav-modal-overlay" class="vws-backdrop" style="display:none; z-index:900;">
@@ -1365,6 +1453,9 @@
 <script type="module" src="./js/modules/pdf_host.js"></script>
 <script type="module" src="./js/modules/pdf_viewer.js"></script>
 <script type="module" src="./js/modules/media_viewer.js"></script>
+<script type="module" src="./js/modules/viewers_registry.js"></script>
+<script type="module" src="./js/modules/viewer_host.js"></script>
+<script type="module" src="./js/modules/viewers_ui.js"></script>
 <script type="module" src="./js/modules/skills_core.js"></script>
 <script type="module" src="./js/modules/settings_modal.js"></script>
 <script type="module" src="./js/ui_editor.js"></script>
