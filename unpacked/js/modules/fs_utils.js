@@ -107,12 +107,44 @@ window.contextItemApplies = contextItemApplies;
 // --- AST_EXPORTS_END ---
 
 // --- cropAndEncodeImage.js ---
-async function cropAndEncodeImage(dataUrl, { x, y, width, height, maxMegapixels = null } = {}) {
+function encodeCanvas(canvas, format = 'jpeg', quality = 0.85) {
+    const fmt = ['jpeg', 'png', 'auto'].includes(format) ? format : 'jpeg';
+    const q = Math.max(0.3, Math.min(1, Number(quality) || 0.85));
+    const png = () => canvas.toDataURL('image/png');
+    const jpeg = () => canvas.toDataURL('image/jpeg', q);
+    if (fmt === 'png') return { dataUrl: png(), mime: 'image/png' };
+    if (fmt === 'auto') {
+        const pngUrl = png();
+        const ctx = canvas.getContext('2d');
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const jpegUrl = jpeg();
+        ctx.restore();
+        return jpegUrl.length < pngUrl.length
+            ? { dataUrl: jpegUrl, mime: 'image/jpeg' }
+            : { dataUrl: pngUrl, mime: 'image/png' };
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-over';
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const dataUrl = jpeg();
+    ctx.restore();
+    return { dataUrl, mime: 'image/jpeg' };
+}
+
+async function cropAndEncodeImage(dataUrl, { x, y, width, height, maxMegapixels = null, format = 'jpeg', quality = 0.85 } = {}) {
 return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-        const naturalW = img.naturalWidth || img.width;
-        const naturalH = img.naturalHeight || img.height;
+        let naturalW = img.naturalWidth || img.width;
+        let naturalH = img.naturalHeight || img.height;
+        // SVGs without width/height/viewBox can report 0x0; render at a fallback size.
+        const noIntrinsicSize = !naturalW || !naturalH;
+        if (noIntrinsicSize) { naturalW = 1024; naturalH = 1024; }
         // Inputs are normalized fractions 0.0-1.0 relative to image dimensions. Convert to pixels.
         let sx = 0, sy = 0, sw = naturalW, sh = naturalH;
         const hasCrop = [x, y, width, height].some(v => v !== undefined && v !== null);
@@ -155,14 +187,29 @@ return new Promise((resolve, reject) => {
         const ctx = canvas.getContext('2d');
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+        let source = img;
+        if (noIntrinsicSize) {
+            // Rasterize to the fallback box first so source-rect cropping is well defined.
+            const tmp = document.createElement('canvas');
+            tmp.width = naturalW;
+            tmp.height = naturalH;
+            try { tmp.getContext('2d').drawImage(img, 0, 0, naturalW, naturalH); } catch (_) { /* leave blank */ }
+            source = tmp;
+        }
+        ctx.drawImage(source, sx, sy, sw, sh, 0, 0, outW, outH);
+        const encoded = encodeCanvas(canvas, format, quality);
+        const comma = encoded.dataUrl.indexOf(',');
+        const bytes = Math.round((encoded.dataUrl.length - comma - 1) * 3 / 4);
         resolve({
-            dataUrl: canvas.toDataURL('image/png'),
+            dataUrl: encoded.dataUrl,
+            mime: encoded.mime,
+            bytes,
             crop: hasCrop ? { x: sx, y: sy, width: sw, height: sh } : null,
             width: outW,
             height: outH,
             sourceWidth: naturalW,
-            sourceHeight: naturalH
+            sourceHeight: naturalH,
+            ...(noIntrinsicSize ? { noIntrinsicSize: true } : {})
         });
     };
     img.onerror = () => reject(new Error('Failed to load image for preview'));
@@ -172,6 +219,159 @@ return new Promise((resolve, reject) => {
 
 // --- AST_EXPORTS_START ---
 window.cropAndEncodeImage = cropAndEncodeImage;
+window.encodeCanvas = encodeCanvas;
+// --- AST_EXPORTS_END ---
+
+// --- buildContactSheet.js ---
+// Fit caption text into maxW pixels, shortening from the middle while keeping
+// a leading "N. " prefix and the end of the name (e.g. "3. Screenshot 2…133144.png").
+function fitCaption(ctx, text, maxW) {
+    const s = String(text ?? '');
+    if (ctx.measureText(s).width <= maxW) return s;
+    const m = s.match(/^(\d+\.\s)/);
+    const prefix = m ? m[1] : '';
+    const body = s.slice(prefix.length);
+    const build = (keep) => {
+        if (keep <= 0) return prefix + '…';
+        const headN = Math.ceil(keep / 2), tailN = Math.floor(keep / 2);
+        return prefix + body.slice(0, headN) + '…' + (tailN > 0 ? body.slice(body.length - tailN) : '');
+    };
+    let lo = 0, hi = body.length - 1, best = build(0);
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const candidate = build(mid);
+        if (ctx.measureText(candidate).width <= maxW) { best = candidate; lo = mid + 1; }
+        else hi = mid - 1;
+    }
+    return best;
+}
+
+// Heuristic: does an SVG data URL contain CSS/SMIL animation? (first frame only is drawn)
+function svgDataUrlIsAnimated(dataUrl) {
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/svg+xml')) return false;
+    const comma = dataUrl.indexOf(',');
+    if (comma === -1) return false;
+    const header = dataUrl.slice(0, comma), payload = dataUrl.slice(comma + 1);
+    let text;
+    try {
+        text = header.includes(';base64') ? atob(payload) : decodeURIComponent(payload);
+    } catch (_) {
+        return false;
+    }
+    return /@keyframes|<animate\b|<animateTransform\b|<animateMotion\b|<set\b/i.test(text);
+}
+
+async function buildContactSheet(entries, { columns = 0, thumb = 256, aspect = 1, maxSide = 1568, numbered = true, format = 'jpeg', quality = 0.8 } = {}) {
+    const n = entries.length;
+    const gutter = 4, captionH = 20;
+    const asp = Math.max(0.5, Math.min(2, Number(aspect) || 1));
+    const thumbPx = Math.max(1, Number(thumb) || 256);
+    const side = Math.max(64, Number(maxSide) || 1568);
+    const tileWidthFor = (c) => {
+        const r = Math.max(1, Math.ceil(n / c));
+        return Math.floor(Math.min(
+            thumbPx,
+            (side - (c - 1) * gutter) / c,
+            ((side - (r - 1) * gutter) / r - captionH) / asp
+        ));
+    };
+    let cols, tw;
+    if (columns && columns > 0) {
+        cols = Math.max(1, Math.floor(columns));
+        tw = tileWidthFor(cols);
+    } else {
+        cols = 1; tw = -Infinity;
+        let bestSkew = Infinity;
+        for (let c = 1; c <= Math.max(1, n); c++) {
+            const r = Math.max(1, Math.ceil(n / c));
+            const w = tileWidthFor(c);
+            const skew = Math.abs(c - r * asp);
+            if (w > tw || (w === tw && skew < bestSkew)) { cols = c; tw = w; bestSkew = skew; }
+        }
+    }
+    const rows = Math.max(1, Math.ceil(n / cols));
+    const tileW = Math.max(32, tw);
+    const tileH = Math.round(tileW * asp);
+    const canvas = document.createElement('canvas');
+    canvas.width = cols * tileW + (cols - 1) * gutter;
+    canvas.height = rows * (tileH + captionH) + (rows - 1) * gutter;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#666'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const failed = [], tiles = [];
+    const drawErrorTile = (x, y, msg) => {
+        ctx.fillStyle = '#a22'; ctx.fillRect(x, y, tileW, tileH);
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif';
+        const tw2 = ctx.measureText(msg).width;
+        ctx.fillText(msg, x + Math.max(4, (tileW - tw2) / 2), y + tileH / 2 + 4);
+    };
+    for (let i = 0; i < n; i++) {
+        const e = entries[i] || {};
+        const x = (i % cols) * (tileW + gutter), y = Math.floor(i / cols) * (tileH + captionH + gutter);
+        const markError = (err) => {
+            const errMsg = String(err || 'unreadable');
+            const short = /protected|hidden|private/i.test(errMsg) ? 'blocked' : 'unreadable';
+            failed.push(i + 1);
+            drawErrorTile(x, y, short);
+            tiles.push({ index: i + 1, label: e.label, error: errMsg });
+        };
+        if (e.error || !e.dataUrl) {
+            markError(e.error || 'unreadable');
+        } else {
+            const img = new Image();
+            let loaded = false;
+            try {
+                await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = e.dataUrl; });
+                loaded = true;
+            } catch (_) {
+                markError('unreadable');
+            }
+            if (loaded) {
+                const nw = img.naturalWidth, nh = img.naturalHeight;
+                if (!nw || !nh) {
+                    try {
+                        ctx.drawImage(img, x, y, tileW, tileH);
+                        tiles.push({ index: i + 1, label: e.label, sourceWidth: null, sourceHeight: null, noIntrinsicSize: true });
+                    } catch (err) {
+                        markError('unreadable');
+                    }
+                } else {
+                    try {
+                        const scale = Math.min(tileW / nw, tileH / nh);
+                        const w = nw * scale, h = nh * scale;
+                        ctx.drawImage(img, x + (tileW - w) / 2, y + (tileH - h) / 2, w, h);
+                        tiles.push({ index: i + 1, label: e.label, sourceWidth: nw, sourceHeight: nh });
+                    } catch (err) {
+                        markError('unreadable');
+                    }
+                }
+            }
+        }
+        const base = e.caption ?? e.label ?? '';
+        const text = numbered ? `${i + 1}. ${base}` : String(base);
+        ctx.fillStyle = '#222'; ctx.fillRect(x, y + tileH, tileW, captionH);
+        ctx.fillStyle = '#fff'; ctx.font = '12px sans-serif';
+        ctx.fillText(fitCaption(ctx, text, tileW - 8), x + 4, y + tileH + 14);
+    }
+    const encoded = encodeCanvas(canvas, format, quality), comma = encoded.dataUrl.indexOf(',');
+    return {
+        dataUrl: encoded.dataUrl,
+        width: canvas.width,
+        height: canvas.height,
+        bytes: Math.round((encoded.dataUrl.length - comma - 1) * 3 / 4),
+        tileWidth: tileW,
+        tileHeight: tileH,
+        columns: cols,
+        rows,
+        failed,
+        tiles
+    };
+}
+
+// --- AST_EXPORTS_START ---
+window.buildContactSheet = buildContactSheet;
+window.svgDataUrlIsAnimated = svgDataUrlIsAnimated;
 // --- AST_EXPORTS_END ---
 
 // --- dataUrlByteSize.js ---

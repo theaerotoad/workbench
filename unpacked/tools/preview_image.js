@@ -1,7 +1,7 @@
 // preview_image - tool definition.
 const TOOL_META = {
     "name": "preview_image",
-    "description": "View one or more image files as actual images (png/jpg/jpeg/gif/bmp/webp/svg/ico). Pass filepath alone to see the whole image, or add top-level x/y/width/height to zoom into a specific region — useful for reading small text or inspecting detail in a screenshot. Alternatively pass files: a list of { filepath, x?, y?, width?, height? } to view multiple images in one call, each with its own optional crop (crop fields then belong on each entry, not at the top level). Coordinates are normalized fractions in the range 0.0-1.0 relative to the image dimensions (0.0 is left/top, 1.0 is right/bottom). Number of images per call is capped by the maxImages setting; per-image output size is capped by maxMegapixels (applied after the standard 1568px long-side limit).",
+    "description": "View one or more image files as actual images (png/jpg/jpeg/gif/bmp/webp/svg/ico). Pass filepath alone to see the whole image, or add top-level x/y/width/height to zoom into a specific region — useful for reading small text or inspecting detail in a screenshot. Alternatively pass files: a list of { filepath, x?, y?, width?, height? } to view multiple images in one call, each with its own optional crop (crop fields then belong on each entry, not at the top level). Coordinates are normalized fractions in the range 0.0-1.0 relative to the image dimensions (0.0 is left/top, 1.0 is right/bottom). Number of images per call is capped by the maxImages setting; per-image output size is capped by maxMegapixels (applied after the standard 1568px long-side limit). To browse more than a few images, start with contact_sheet, then use preview_image on the ones that need detail.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -65,10 +65,38 @@ const TOOL_META = {
             "key": "maxMegapixels",
             "label": "Max Megapixels Per Image",
             "type": "number",
-            "default": 4,
+            "default": 1.5,
             "min": 0.25,
             "max": 50,
-            "description": "Additional per-image size budget in megapixels. The image is capped at the 1568px long-side limit first; this only shrinks it further when set below ~2.5MP."
+            "step": "any",
+            "description": "Additional per-image size budget. 1.5 MP is about 1224px on the long side, after the 1568px cap."
+        },
+        {
+            "key": "format",
+            "label": "Image Encoding",
+            "type": "select",
+            "options": ["jpeg", "png", "auto"],
+            "default": "jpeg",
+            "description": "jpeg: smallest for photos (transparency flattened to white). png: lossless. auto: sends the smaller encoding."
+        },
+        {
+            "key": "jpegQuality",
+            "label": "JPEG Quality (%)",
+            "type": "number",
+            "default": 85,
+            "min": 30,
+            "max": 100,
+            "description": "Used for jpeg/auto encoding."
+        },
+        {
+            "key": "maxTotalMB",
+            "label": "Max Total Image Data Per Call (MB)",
+            "type": "number",
+            "default": 4,
+            "min": 0.5,
+            "max": 50,
+            "step": "any",
+            "description": "Images beyond this encoded-size budget are skipped."
         }
     ]
 };
@@ -122,13 +150,37 @@ function clampNum(v, lo, hi, dflt) {
 
 // --- Handler -----------------------------------------------------------------
 
+// Follow-up advice for images that were not sent. Crop requests need full-resolution
+// regions, which contact_sheet cannot provide, so only suggest it for whole images.
+function nextStepHint(skipped, requestedTotal, { withSurvey = true } = {}) {
+    const hasCrop = skipped.some(t => ['x', 'y', 'width', 'height'].some(k => t[k] !== undefined && t[k] !== null));
+    if (hasCrop) return 'Call preview_image again with those entries.';
+    const survey = withSurvey && requestedTotal > 1
+        ? ` To survey many images at once, use contact_sheet(files=[...]) (numbered thumbnails, up to its maxTiles setting per sheet), then preview_image on the few that need full detail — thumbnails are for browsing, not for reading small text.`
+        : '';
+    return `Call preview_image again with those files.${survey}`;
+}
+
+// Comma-separated path list, capped so a huge request can't flood the output.
+function listPaths(paths, max = 50) {
+    return paths.length > max
+        ? `${paths.slice(0, max).join(', ')}, … and ${paths.length - max} more`
+        : paths.join(', ');
+}
+
 async function handler(args, api) {
     const maxImages = clampNum(await api.getSetting('maxImages'), 1, 64, 8);
-    const maxMegapixels = clampNum(await api.getSetting('maxMegapixels'), 0.25, 50, 4);
+    const maxMegapixels = clampNum(await api.getSetting('maxMegapixels'), 0.25, 50, 1.5);
+    const formatSetting = await api.getSetting('format');
+    const format = ['jpeg', 'png', 'auto'].includes(formatSetting) ? formatSetting : 'jpeg';
+    const quality = clampNum(await api.getSetting('jpegQuality'), 30, 100, 85) / 100;
+    const maxTotalMB = clampNum(await api.getSetting('maxTotalMB'), 0.5, 50, 4);
+    const budgetBytes = maxTotalMB * 1024 * 1024;
     const hasTopCrop = ['x', 'y', 'width', 'height'].some(k => args[k] !== undefined && args[k] !== null);
 
     let targets = [];          // [{ filepath, x?, y?, width?, height? }]
     let truncatedNote = null;
+    let overflowTargets = [];  // entries dropped by the maxImages cap
     if (Array.isArray(args.files)) {
         if (hasTopCrop) return fail(api, (args.files[0] && args.files[0].filepath) || '', 'When using files, put x/y/width/height on each entry, not at top level.');
         for (const e of args.files) {
@@ -140,8 +192,12 @@ async function handler(args, api) {
         }
         if (!targets.length) return { output: 'ERROR: files must be a non-empty list of { filepath, ... } entries.' };
         if (targets.length > maxImages) {
+            const requested = targets.length;
+            overflowTargets = targets.slice(maxImages);
             targets = targets.slice(0, maxImages);
-            truncatedNote = `[note: maxImages limit of ${maxImages} reached; only the first ${maxImages} image(s) were sent.]`;
+            truncatedNote = `[note: maxImages limit of ${maxImages} reached; only the first ${maxImages} of ${requested} image(s) were sent.`
+                + ` Not shown (${overflowTargets.length}): ${listPaths(overflowTargets.map(t => t.filepath))}.`
+                + ` ${nextStepHint(overflowTargets, requested)}]`;
         }
     } else if (args.filepath) {
         const t = { filepath: args.filepath };
@@ -160,17 +216,29 @@ async function handler(args, api) {
     // since decoding and re-encoding images needs the DOM, which a tool worker doesn't have.
     // One bad path must not abort the others — each failure is reported per-image.
     const results = [];   // { filepath, x?, ..., img? }
+    let totalBytes = 0;
+    const budgetSkipped = [];
     for (let i = 0; i < targets.length; i++) {
         const t = targets[i];
         const cropArgs = {};
         ['x', 'y', 'width', 'height'].forEach(k => { if (t[k] !== undefined && t[k] !== null) cropArgs[k] = t[k]; });
         let img;
+        if (budgetSkipped.length) {
+            budgetSkipped.push(t.filepath);
+            continue;
+        }
         try {
-            img = await api.readImage(t.filepath, cropArgs, { maxMegapixels });
+            img = await api.readImage(t.filepath, cropArgs, { maxMegapixels, format, quality });
         } catch (e) {
             img = { error: e.message };
         }
         if (!img || img.error) img = { error: (img && img.error) || 'Failed to read image' };
+        const imgBytes = img.bytes || Math.round((img.dataUrl || '').length * 0.75);
+        if (!img.error && results.length && totalBytes + imgBytes > budgetBytes) {
+            budgetSkipped.push(t.filepath);
+            continue;
+        }
+        if (!img.error) totalBytes += imgBytes;
         results.push({ ...t, img });
         if (targets.length > 1) await api.setHeaderMsg(`Previewing ${i + 1}/${targets.length}: ${t.filepath}`);
     }
@@ -178,6 +246,12 @@ async function handler(args, api) {
     // This text is what the model reads; the images themselves are passed separately via `images`.
     const lines = [];
     if (truncatedNote) lines.push(truncatedNote);
+    if (budgetSkipped.length) {
+        const skippedTargets = targets.filter(t => budgetSkipped.includes(t.filepath));
+        // If the maxImages note already suggested contact_sheet, don't repeat it.
+        const hint = nextStepHint(skippedTargets, targets.length + overflowTargets.length, { withSurvey: !overflowTargets.length });
+        lines.push(`[note: per-call image budget of ${maxTotalMB} MB reached; skipped: ${listPaths(budgetSkipped)}. ${hint}]`);
+    }
     const images = [];
     for (const r of results) {
         const { filepath: fp, img } = r;
@@ -189,6 +263,7 @@ async function handler(args, api) {
         lines.push(crop
             ? `Cropped region ${crop.x},${crop.y} ${crop.width}x${crop.height} of ${fp} (full image is ${sourceWidth}x${sourceHeight}), shown below at ${width}x${height}.`
             : `Full image ${fp} (${sourceWidth}x${sourceHeight}), shown below${(width !== sourceWidth || height !== sourceHeight) ? ` scaled to ${width}x${height}` : ''}.`);
+        if (img.noIntrinsicSize) lines[lines.length - 1] += ' [no intrinsic size; rendered at 1024x1024]';
         const base = String(fp).split('/').pop().split('\\').pop() || 'image';
         images.push({ url: dataUrl, label: `${base}${crop ? ' (region)' : ''}` });
     }
@@ -247,6 +322,7 @@ async function handler(args, api) {
                 </div>`);
     }
     if (truncatedNote) footerBits.push(`<span>${badge(`truncated to ${maxImages}`, 'var(--yellow)')}`);
+    if (budgetSkipped.length) footerBits.push(`<span>${badge(`budget: skipped ${budgetSkipped.length}`, 'var(--yellow)')}</span>`);
 
     const displayHtml = `
         <div class="tool-ui-wrap">

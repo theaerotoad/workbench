@@ -110,7 +110,7 @@ def create_app(
         result, status_code, resp_headers, is_sse = await run_in_threadpool(_make_request)
         
         if isinstance(result, Exception) and not isinstance(result, urllib.error.HTTPError):
-            return JSONResponse({"error": str(result)}, status_code=500)
+            return JSONResponse({"error": {"message": f"Upstream unreachable: {result}"}}, status_code=502, headers={"x-proxy-error": "unreachable"})
             
         if is_sse:
             def generate():

@@ -773,10 +773,14 @@ function registerToolsVirtualFiles() {
 
     BUILTIN_TOOL_NAMES.forEach(name => {
         const fp = toolFilePath(name);
-        if (registry.files[fp] === undefined && persisted[name] === undefined && !wasToolEverDeleted(name)) {
+        const currentSource = registry.files[fp];
+        const hasCurrentSource = typeof currentSource === 'string' && currentSource.trim();
+        if (!hasCurrentSource && !wasToolEverDeleted(name)) {
             // Unmodified builtin tools are kept only in memory (the in-agent source) and
             // deliberately NOT persisted to localStorage, so we can tell apart a builtin the
             // user actually modified from one that is still the latest shipped version.
+            // Also heal an empty placeholder left by an earlier load where the built-in's
+            // script tag/source was not available yet; otherwise it remains marked broken.
             registry.files[fp] = seeded[name] || '';
             if (!registry.files[fp].trim()) {
                 needsAsyncFetch = true;

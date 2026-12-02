@@ -30,8 +30,12 @@ const CONFIG_DEFAULTS = {
     'bg-image-blur': '10',
     'bg-image-brightness': '100',
     'notify-workspace-changes': 'true',
-    'notify-workspace-changes-max': '25'
-   };
+    'notify-workspace-changes-max': '25',
+    'image-retention-enabled': 'false',
+    'image-retention-keep': '8',
+    'image-size-guard-enabled': 'true',
+    'max-request-chars': '10000000'
+    };
 
 const CONFIG_FILE = '.agent/config.json';
 const TOOLS_FILE = '.agent/tools.json';
@@ -48,6 +52,7 @@ function toolsDefaults() {
             rename: 'ask',
             delete: 'ask',
             preview_image: 'always',
+            contact_sheet: 'always',
             view_pdf: 'always',
             load_skill: 'always',
             changes: 'always'
@@ -61,6 +66,7 @@ function toolsDefaults() {
             rename: false,
             delete: false,
             preview_image: false,
+            contact_sheet: false,
             view_pdf: false,
             load_skill: false,
             changes: false
@@ -148,7 +154,7 @@ const BINARY_MAGIC = [
     [0x66, 0x4C, 0x61, 0x43],                        // fLaC
     [0x52, 0x49, 0x46, 0x46]                         // RIFF (wav, avi, webp)
 ];
-const BUILTIN_TOOL_NAMES = ['read', 'edit', 'write', 'grep', 'find', 'rename', 'delete', 'preview_image', 'view_pdf', 'load_skill', 'map', 'changes'];
+const BUILTIN_TOOL_NAMES = ['read', 'edit', 'write', 'grep', 'find', 'rename', 'delete', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'map', 'changes'];
 const CLEARDATA_LS_KEYS = {
     models: ['models_json', 'selected_model'],
     customTools: ['tool_files_json', 'tool_lock_state', 'tool_deleted_names', 'tool_perm_state', 'tool_settings_state'],
@@ -756,11 +762,38 @@ const TOOL_API_METHODS = {
         try {
             return await window.cropAndEncodeImage(dataUrl, {
                 ...(crop || {}),
-                maxMegapixels: (opts && typeof opts.maxMegapixels === 'number') ? opts.maxMegapixels : null
+                maxMegapixels: (opts && typeof opts.maxMegapixels === 'number') ? opts.maxMegapixels : null,
+                format: opts && typeof opts.format === 'string' ? opts.format : undefined,
+                quality: opts && typeof opts.quality === 'number' ? opts.quality : undefined
             });
         } catch (e) {
             return { error: `ERROR: Failed to preview ${fp}: ${e.message}` };
         }
+    },
+    contactSheet: async (toolName, [paths, opts = {}]) => {
+        if (!Array.isArray(paths) || paths.length > 64) return { error: 'ERROR: paths must be an array of at most 64 files.' };
+        if (typeof window.buildContactSheet !== 'function') return { error: 'ERROR: contact sheet renderer not loaded.' };
+        // One entry per requested path, in order; failures become error tiles so numbering stays aligned.
+        const entries = [];
+        for (const fp of paths) {
+            if (typeof fp !== 'string') continue;
+            const caption = fp.split('/').pop();
+            let guard = null;
+            if (window.isSecurityProtectedPath(fp)) guard = { error: `ERROR: ${fp} is a protected path and cannot be read by a tool call.` };
+            else if (window.isSensitiveUserFile(fp)) guard = { error: `ERROR: ${fp} is a private user settings file and cannot be read by a tool call.` };
+            else if (window.shouldHideFromTools(fp)) guard = { error: `ERROR: ${fp} has .agent extension and is hidden from tool access.` };
+            else if (window.isAgentPath(fp) && !window.isVirtualAgentFile(fp) && !window.isSkillPath?.(fp)) guard = { error: `ERROR: ${fp} is inside .agent and cannot be read by a tool call.` };
+            if (guard) { entries.push({ label: fp, caption, error: guard.error }); continue; }
+            try {
+                const dataUrl = await window.readImageDataUrl(fp);
+                if (!dataUrl) { entries.push({ label: fp, caption, error: 'not a readable image' }); continue; }
+                const entry = { dataUrl, label: fp, caption };
+                if (/\.svg$/i.test(fp)) entry.animated = window.svgDataUrlIsAnimated?.(dataUrl) || false;
+                entries.push(entry);
+            } catch (e) { entries.push({ label: fp, caption, error: e?.message || 'not a readable image' }); }
+        }
+        const sheet = await window.buildContactSheet(entries, { ...(opts || {}), numbered: true });
+        return { ...sheet, tiles: sheet.tiles.map((t, i) => ({ ...t, filepath: entries[i].label, animated: !!entries[i].animated })) };
     },
     pdfInfo: async (toolName, [fp, opts = {}], sessionId, runEntry) => {
         if (!window.pdfHost || typeof window.pdfHost.pdfInfo !== 'function') {
@@ -779,6 +812,12 @@ const TOOL_API_METHODS = {
             return { error: 'ERROR: PDF host module is not loaded.' };
         }
         return await window.pdfHost.pdfRenderPage(fp, pageNum, opts || {}, runEntry?.abortCtrl?.signal);
+    },
+    pdfContactSheet: async (toolName, [fp, pages, opts = {}], sessionId, runEntry) => {
+        if (!window.pdfHost || typeof window.pdfHost.pdfContactSheet !== 'function') {
+            return { error: 'ERROR: PDF host module is not loaded.' };
+        }
+        return await window.pdfHost.pdfContactSheet(fp, pages, opts || {}, runEntry?.abortCtrl?.signal);
     },
     readFileBytes: async (toolName, [fp]) => {
         const MAX_BYTES = 64 * 1024 * 1024; // 64 MB
@@ -1632,7 +1671,7 @@ const TOOL_API_METHODS = {
     }
 };
 
-const TOOL_IO_READ_ONLY = new Set(['read', 'grep', 'find', 'preview_image', 'view_pdf', 'load_skill', 'changes']);
+const TOOL_IO_READ_ONLY = new Set(['read', 'grep', 'find', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'changes']);
 const TOOL_IO_WRITE = new Set(['edit', 'write', 'rename', 'delete']);
 const TOOLS_DIR = '.agent/tools';
 const TOOL_SETTING_TYPES = ['number', 'text', 'boolean', 'select', 'model'];

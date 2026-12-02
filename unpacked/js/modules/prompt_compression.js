@@ -262,6 +262,26 @@ function estimateCurrentContextTokens(sessionId) {
 window.estimateCurrentContextTokens = estimateCurrentContextTokens;
 // --- AST_EXPORTS_END ---
 
+// --- estimateImagePartTokens.js ---
+function estimateImagePartTokens(part) {
+    const url = part?.image_url?.url || '';
+    const m = url.match(/^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/]{1,65536})/);
+    if (!m) return 765;
+    let w = 0, h = 0;
+    try {
+        const raw = atob(m[2].slice(0, m[2].length - (m[2].length % 4)));
+        if (m[1] === 'png' && raw.length >= 24) {
+            const b = i => raw.charCodeAt(i);
+            w = b(16) * 0x1000000 + b(17) * 0x10000 + b(18) * 0x100 + b(19);
+            h = b(20) * 0x1000000 + b(21) * 0x10000 + b(22) * 0x100 + b(23);
+        }
+    } catch (_) { return 765; }
+    if (!w || !h) return 765;
+    const scale = Math.min(1, 2048 / Math.max(w, h), 768 / Math.min(w, h));
+    w *= scale; h *= scale;
+    return 85 + 170 * Math.ceil(w / 512) * Math.ceil(h / 512);
+}
+
 // --- estimateMessagesTokens.js ---
 function estimateMessagesTokens(msgs) {
     let total = 0;
@@ -271,6 +291,7 @@ function estimateMessagesTokens(msgs) {
         else if (Array.isArray(m.content)) {
             for (const c of m.content) {
                 if (c.type === 'text') total += estimateStringTokens(c.text);
+                else if (c.type === 'image_url') total += estimateImagePartTokens(c);
                 else total += 256;
             }
         }
@@ -287,6 +308,18 @@ function estimateMessagesTokens(msgs) {
 
 // --- AST_EXPORTS_START ---
 window.estimateMessagesTokens = estimateMessagesTokens;
+window.estimateMessagesChars = function estimateMessagesChars(msgs) {
+    let total = 0;
+    const add = v => { if (typeof v === 'string') total += v.length; };
+    for (const m of msgs || []) {
+        if (!m) continue;
+        if (typeof m.content === 'string') add(m.content);
+        else if (Array.isArray(m.content)) for (const p of m.content) add(p?.text || p?.image_url?.url);
+        if (Array.isArray(m.tool_calls)) for (const c of m.tool_calls) { add(c?.function?.name); add(c?.function?.arguments); }
+        add(m.tool_call_id); add(m.name); total += 50;
+    }
+    return total;
+};
 // --- AST_EXPORTS_END ---
 
 // --- estimateStringTokens.js ---
@@ -464,10 +497,17 @@ function updateTokenStatus(usage) {
     const { url: apiUrl, model, key: apiKey, contextWindow: cw, useProxy } = getCurrentModelInfo();
     const contextWindow = cw || DEFAULT_CONTEXT_WINDOW;
     const pct = contextWindow > 0 ? total / contextWindow : 0;
+    const sid = state.activeSessionId;
+    const session = state.sessions[sid];
+    const chars = session?.lastRequestChars || window.estimateMessagesChars(sessionCtx(sid).messages);
+    const charLimit = parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0;
+    const charPct = charLimit > 0 ? chars / charLimit : 0;
+    const meterPct = Math.max(pct, charPct);
 
     el.style.display = 'inline-flex';
-    el.innerHTML = `${buildContextFillIcon(pct)}<span>${formatCompactTokens(total)}</span>`;
-    el.title = `Model: ${model || '?'} | Prompt: ${prompt.toLocaleString()} | Gen: ${gen.toLocaleString()} | Total: ${total.toLocaleString()} / ${contextWindow.toLocaleString()} tokens (${Math.round(pct * 100)}% of context)`;
+    el.innerHTML = `${buildContextFillIcon(meterPct)}<span>${formatCompactTokens(total)}</span>`;
+    const requestText = charLimit > 0 ? ` | Request: ${formatCompactTokens(chars)} / ${formatCompactTokens(charLimit)} chars` : '';
+    el.title = `Model: ${model || '?'} | Prompt: ${prompt.toLocaleString()} | Gen: ${gen.toLocaleString()} | Total: ${total.toLocaleString()} / ${contextWindow.toLocaleString()} tokens (${Math.round(pct * 100)}% of context)${requestText}`;
 
     modelEl.style.display = 'inline-block';
     modelEl.innerText = shortenModelName(model) || '?';

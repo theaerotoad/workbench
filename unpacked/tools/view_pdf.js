@@ -1,7 +1,7 @@
 // view_pdf - tool definition.
 const TOOL_META = {
     "name": "view_pdf",
-    "description": "Inspect a PDF file in the workspace by extracting per-page text, metadata, table of contents (outline), and/or rendered page images. Omit `pages` on your first call to get document metadata, page count, table of contents (if present), and the first few pages. Use `mode=\"text\"` (default, fast, works on all models) for reading/searching prose and tables; use `mode=\"image\"` or `mode=\"both\"` (vision models only; gracefully falls back to text on non-vision models) for diagrams, schematics, figures, or scanned pages with no embedded text. For dense schematics or small labels on a single page, pass normalized crop coordinates `x`, `y`, `width`, `height` (0.0-1.0) in image/both mode.",
+    "description": "Inspect a PDF file in the workspace by extracting per-page text, metadata, table of contents (outline), and/or rendered page images. Omit `pages` on your first call to get document metadata, page count, table of contents (if present), and the first few pages. Use `mode=\"text\"` (default, fast, works on all models) for reading/searching prose and tables; use `mode=\"image\"` or `mode=\"both\"` (vision models only; gracefully falls back to text on non-vision models) for diagrams, schematics, figures, or scanned pages with no embedded text. For dense schematics or small labels on a single page, pass normalized crop coordinates `x`, `y`, `width`, `height` (0.0-1.0) in image/both mode. To find a page visually in a long document, use `mode=\"thumbnails\"` (vision models only), optionally with `pages` (e.g. \"25-48\"), then render the chosen page with `mode=\"image\"`.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -11,12 +11,12 @@ const TOOL_META = {
             },
             "pages": {
                 "type": "string",
-                "description": "Optional 1-based page selection, e.g. \"3\", \"1-5\", or \"1,3,7-9\". Omit to get metadata, outline, and the first few pages."
+                "description": "Optional 1-based page selection, e.g. \"3\", \"1-5\", or \"1,3,7-9\". Omit to get metadata, outline, and the first few pages. In thumbnails mode, omitting pages shows the first maxThumbnails pages."
             },
             "mode": {
                 "type": "string",
-                "enum": ["text", "image", "both"],
-                "description": "Output mode: \"text\" (default), \"image\" (rendered pages for vision models), or \"both\"."
+                "enum": ["text", "image", "both", "thumbnails"],
+                "description": "Output mode: \"text\" (default), \"image\" (rendered pages for vision models), or \"both\". \"thumbnails\" (one grid image of many pages labelled by page number, plus a one-line text snippet per page; use to locate figures/pages, then mode=\"image\" on the chosen page)"
             },
             "password": {
                 "type": "string",
@@ -97,6 +97,24 @@ const TOOL_META = {
             "min": 0.25,
             "max": 10,
             "description": "Per-page pixel budget in megapixels (applied alongside the 1568px long-side cap)."
+        },
+        {
+            "key": "maxThumbnails",
+            "label": "Max Thumbnail Pages Per Call",
+            "type": "number",
+            "default": 24,
+            "min": 4,
+            "max": 64,
+            "description": "Maximum pages in one thumbnails-mode sheet."
+        },
+        {
+            "key": "thumbSize",
+            "label": "Thumbnail Width (px)",
+            "type": "number",
+            "default": 220,
+            "min": 96,
+            "max": 512,
+            "description": "Requested tile width; tiles shrink automatically so the sheet fits 1568px."
         },
         {
             "key": "previewLines",
@@ -246,6 +264,186 @@ async function fail(api, fp, msg) {
     return { output: `ERROR: ${clean}` };
 }
 
+// --- Shared output sections --------------------------------------------------
+
+function buildMetaSection(info, fp, numPages, sizeStr) {
+    const metaLines = [`PDF: ${fp} (${numPages} page${numPages === 1 ? '' : 's'}${sizeStr ? `, ${sizeStr}` : ''})`];
+    if (info.title) metaLines.push(`Title: ${info.title}`);
+    if (info.author) metaLines.push(`Author: ${info.author}`);
+    if (info.subject) metaLines.push(`Subject: ${info.subject}`);
+    return metaLines.join('\n');
+}
+
+// Printed page label (e.g. "iii") for a 1-based PDF index, or null when absent / identical.
+function printedLabel(info, n) {
+    const labels = info && Array.isArray(info.pageLabels) ? info.pageLabels : null;
+    const l = labels ? labels[n - 1] : '';
+    return l && l !== String(n) ? l : null;
+}
+
+function buildTocSection(info) {
+    if (!Array.isArray(info.outline) || info.outline.length === 0) return '';
+    const tocLines = ['Table of Contents:'];
+    for (const item of info.outline) {
+        const indent = '  '.repeat(Math.min(item.level || 0, 4));
+        const printed = item.page ? printedLabel(info, item.page) : null;
+        const pg = item.page ? ` (p. ${item.page}${printed ? `, printed ${printed}` : ''})` : '';
+        tocLines.push(`${indent}- ${item.title}${pg}`);
+    }
+    if (info.outlineTruncated) {
+        tocLines.push('  (outline truncated)');
+    }
+    return tocLines.join('\n');
+}
+
+// Lines that carry no identifying content: bare page numbers, roman numerals,
+// "Page 3", "3 of 120", "- 3 -", or fragments with almost no letters.
+function isFillerLine(line) {
+    if (/^[-–—\s]*\d+[-–—\s]*$/.test(line)) return true;
+    if (/^m{0,4}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})\.?$/i.test(line)) return true;
+    if (/^(page|p\.?|pg\.?)\s*(\d+|[ivxlcdm]+)(\s*(of|\/)\s*\d+)?$/i.test(line)) return true;
+    if (/^\d+\s*(of|\/)\s*\d+$/i.test(line)) return true;
+    return (line.match(/\p{L}/gu) || []).length < 4;
+}
+
+function clipSnippet(line) {
+    return line.length > 90 ? line.slice(0, 89) + '…' : line;
+}
+
+// One-line description of a page for thumbnails mode. Always returns a string.
+// Prefers the first line with real words (>= 2 words, >= 8 letters), skipping
+// running page numbers; falls back to any non-filler line, then a bracketed marker.
+function pageSnippet(p) {
+    if (!p) return '[text unavailable]';
+    if (p.lowText) return '[little/no text — figure or scan]';
+    const lines = String(p.text || '').split('\n')
+        .map(raw => raw.replace(/\s+/g, ' ').trim())
+        .filter(line => line && !isFillerLine(line));
+    const strong = lines.find(line => line.split(' ').length >= 2 && (line.match(/\p{L}/gu) || []).length >= 8);
+    if (strong) return clipSnippet(strong);
+    if (lines.length) return clipSnippet(lines[0]);
+    return '[no text]';
+}
+
+// --- Thumbnails mode -----------------------------------------------------------
+
+async function handleThumbnails(ctx) {
+    const { api, fp, info, numPages, requestedPages, isOverview, topNotices, password, maxThumbnails, thumbSize } = ctx;
+    const tilePages = requestedPages.slice(0, maxThumbnails);
+    const overflow = requestedPages.slice(maxThumbnails);
+    const pagesSpec = formatPageList(tilePages);
+
+    await api.setHeaderMsg(`Building page thumbnails: ${fp} (p. ${pagesSpec})`);
+    let sheet;
+    try {
+        sheet = await api.pdfContactSheet(fp, tilePages, { password, thumb: thumbSize, format: 'jpeg', quality: 0.8 });
+    } catch (e) {
+        sheet = { error: e?.message || String(e) };
+    }
+    if (!sheet || sheet.error || !sheet.dataUrl) {
+        return fail(api, fp, (sheet && sheet.error) || 'Failed to build page thumbnails.');
+    }
+
+    // Best-effort per-page snippets; never fatal. No maxChars budget here: only ~90
+    // chars per page are kept, and a shared budget would starve the later pages.
+    const snippets = new Map();
+    try {
+        await api.setHeaderMsg(`Extracting snippets: ${fp} (p. ${pagesSpec})`);
+        const textRes = await api.pdfText(fp, { pages: tilePages, password });
+        if (textRes && !textRes.error && Array.isArray(textRes.pages)) {
+            for (const p of textRes.pages) snippets.set(p.page, pageSnippet(p));
+        }
+    } catch (_) { /* snippets are optional */ }
+
+    const notices = [...topNotices];
+    if (overflow.length) {
+        notices.push(`[TRUNCATED: maxThumbnails limit of ${maxThumbnails} reached. Continue with view_pdf(filepath="${fp}", pages="${formatPageList(overflow.slice(0, maxThumbnails))}", mode="thumbnails").]`);
+    }
+    if (isOverview && numPages > tilePages.length) {
+        const a = tilePages.length + 1;
+        const b = Math.min(numPages, tilePages.length + maxThumbnails);
+        notices.push(`[note: showing first ${tilePages.length} of ${numPages} pages. Next: view_pdf(filepath="${fp}", pages="${a}${b > a ? `-${b}` : ''}", mode="thumbnails").]`);
+    }
+
+    const outSections = [];
+    if (notices.length) outSections.push(notices.join('\n'));
+    const sizeStr = formatBytes(info.fileSize);
+    outSections.push(buildMetaSection(info, fp, numPages, sizeStr));
+    if (isOverview) {
+        const toc = buildTocSection(info);
+        if (toc) outSections.push(toc);
+    }
+
+    const tiles = sheet.tiles || [];
+    const anyPrinted = tiles.some((t, i) => t.pageLabel || printedLabel(info, t.page ?? tilePages[i]));
+    const tileLines = [`Page thumbnails attached as one image (pages ${pagesSpec} of ${numPages}; each tile is captioned "p. N" with its PDF page index${anyPrinted ? ' and, in parentheses, the printed page label where it differs' : ''}; read left-to-right, top-to-bottom, ${sheet.columns} per row):`];
+    if (anyPrinted) {
+        tileLines.push('[note: printed page numbers differ from PDF page indexes in this document; "p. 11 (1)" means PDF index 11, printed page 1. The pages= parameter always uses the PDF index (the first number).]');
+    }
+    let errorCount = 0;
+    tiles.forEach((t, i) => {
+        const pg = t.page ?? tilePages[i];
+        const printed = t.pageLabel || printedLabel(info, pg);
+        // Same form as the tile caption ("p. 3 (iii)") so text and image match.
+        const head = `- p. ${pg}${printed ? ` (${printed})` : ''}`;
+        if (t.error) {
+            errorCount++;
+            tileLines.push(`${head}: ERROR ${String(t.error).replace(/^ERROR:\s*/, '')}`);
+            return;
+        }
+        const s = snippets.get(pg) || '[text unavailable]';
+        tileLines.push(s.startsWith('[') ? `${head}: ${s}` : `${head}: "${s}"`);
+    });
+    outSections.push(tileLines.join('\n'));
+    outSections.push(`Thumbnails are for locating pages by layout, figures and headings; body text is NOT legible at this size, so do not try to read or quote it from the sheet. To read a page, call view_pdf(filepath="${fp}", pages="N", mode="image") (or mode="text"); add x/y/width/height to zoom into a region of a single page.`);
+
+    const output = api.cleanupText(outSections.join('\n\n'), { preserveTrailingWhitespace: true });
+
+    const baseName = fp.split('/').pop() || fp;
+    const label = `pages ${pagesSpec} of ${baseName}`;
+    const attId = `pdfsheet_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const truncated = overflow.length > 0;
+    const footerParts = [`${tilePages.length} page${tilePages.length === 1 ? '' : 's'}`, '1 sheet sent'];
+    if (errorCount) footerParts.push(`${errorCount} failed`);
+
+    const displayHtml = `
+        <div class="tool-ui-wrap">
+            <div class="tool-ui-bar">
+                <div class="tool-ui-header-info">
+                    <span class="icon" style="font-size:13px; color:var(--red); flex-shrink:0;">picture_as_pdf</span>
+                    ${pathHtml(fp)}
+                    ${badge(`p. ${pagesSpec}`, 'var(--primary)')}
+                    ${badge('thumbnails', 'var(--green)')}
+                    ${truncated ? badge('truncated', 'var(--yellow)') : ''}
+                </div>
+                <div class="tool-ui-header-stats">
+                    <span>${numPages} page${numPages === 1 ? '' : 's'}${sizeStr ? ` · ${esc(sizeStr)}` : ''}</span>
+                </div>
+            </div>
+            <div style="padding:6px 2px;">
+                <div class="tool-preview-image-thumb" data-attachment-id="${attId}" title="Click to open in a tab: ${esc(label)}">
+                    <img src="${sheet.dataUrl}" alt="${esc(label)}" style="max-width:480px; max-height:420px; border-radius:6px; border:1px solid var(--border); display:block; background:#fff;">
+                </div>
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; font-size:10.5px; color:var(--dim); padding:0 2px;">
+                <div style="display:flex; align-items:center; gap:4px;">
+                    <span class="icon" style="font-size:12px; color:var(--green);">check_circle</span>
+                    <span>${esc(footerParts.join(' · '))}</span>
+                </div>
+                ${info.outline && info.outline.length ? `<span style="opacity:0.7;">${info.outline.length} TOC entries</span>` : ''}
+            </div>
+        </div>`;
+
+    await api.showUI(displayHtml);
+
+    return {
+        output,
+        summary: `${fp} (p. ${pagesSpec} of ${numPages}, thumbnails)`,
+        images: [{ url: sheet.dataUrl, label }],
+        image: sheet.dataUrl
+    };
+}
+
 // --- Handler -----------------------------------------------------------------
 
 async function handler(args, api) {
@@ -255,8 +453,8 @@ async function handler(args, api) {
     const requestedMode = args.mode === undefined || args.mode === null || args.mode === ''
         ? 'text'
         : String(args.mode).trim().toLowerCase();
-    if (!['text', 'image', 'both'].includes(requestedMode)) {
-        return fail(api, fp, `Invalid mode "${args.mode}". Must be "text", "image", or "both".`);
+    if (!['text', 'image', 'both', 'thumbnails'].includes(requestedMode)) {
+        return fail(api, fp, `Invalid mode "${args.mode}". Must be "text", "image", "both", or "thumbnails".`);
     }
 
     const password = typeof args.password === 'string' && args.password.length > 0 ? args.password : undefined;
@@ -283,10 +481,16 @@ async function handler(args, api) {
     const maxImages = Math.floor(clampNum(await api.getSetting('maxImages'), 1, 32, 6));
     const maxMegapixels = clampNum(await api.getSetting('maxMegapixels'), 0.25, 10, 2.5);
     const previewLines = Math.floor(clampNum(await api.getSetting('previewLines'), 0, 200, 12));
+    const maxThumbnails = Math.floor(clampNum(await api.getSetting('maxThumbnails'), 4, 64, 24));
+    const thumbSize = Math.floor(clampNum(await api.getSetting('thumbSize'), 96, 512, 220));
+
+    if (requestedMode === 'thumbnails' && cropObj) {
+        return fail(api, fp, 'Crop coordinates cannot be used with mode="thumbnails"; use mode="image" on a single page.');
+    }
 
     const topNotices = [];
     let effectiveMode = requestedMode;
-    if ((requestedMode === 'image' || requestedMode === 'both') && !api.hasVision) {
+    if ((requestedMode === 'image' || requestedMode === 'both' || requestedMode === 'thumbnails') && !api.hasVision) {
         effectiveMode = 'text';
         topNotices.push('[note: active model does not support vision; fell back to mode="text".]');
         if (cropObj) {
@@ -312,7 +516,9 @@ async function handler(args, api) {
     const isOverview = args.pages === undefined || args.pages === null || String(args.pages).trim() === '';
     let requestedPages = [];
     if (isOverview) {
-        const count = Math.min(defaultPages, numPages);
+        const count = effectiveMode === 'thumbnails'
+            ? Math.min(maxThumbnails, numPages)
+            : Math.min(defaultPages, numPages);
         for (let p = 1; p <= count; p++) requestedPages.push(p);
     } else {
         const parsed = parsePagesSpec(args.pages, numPages);
@@ -322,6 +528,10 @@ async function handler(args, api) {
             return fail(api, fp, `No requested pages exist in ${fp} (document has ${numPages} page${numPages === 1 ? '' : 's'}).`);
         }
         requestedPages = parsed.pages;
+    }
+
+    if (effectiveMode === 'thumbnails') {
+        return handleThumbnails({ api, fp, info, numPages, requestedPages, isOverview, topNotices, password, maxThumbnails, thumbSize });
     }
 
     const wantText = effectiveMode === 'text' || effectiveMode === 'both';
@@ -406,37 +616,27 @@ async function handler(args, api) {
     if (topNotices.length) outSections.push(topNotices.join('\n'));
 
     const sizeStr = formatBytes(info.fileSize);
-    const metaLines = [`PDF: ${fp} (${numPages} page${numPages === 1 ? '' : 's'}${sizeStr ? `, ${sizeStr}` : ''})`];
-    if (info.title) metaLines.push(`Title: ${info.title}`);
-    if (info.author) metaLines.push(`Author: ${info.author}`);
-    if (info.subject) metaLines.push(`Subject: ${info.subject}`);
-    outSections.push(metaLines.join('\n'));
+    outSections.push(buildMetaSection(info, fp, numPages, sizeStr));
 
-    if (isOverview && Array.isArray(info.outline) && info.outline.length > 0) {
-        const tocLines = ['Table of Contents:'];
-        for (const item of info.outline) {
-            const indent = '  '.repeat(Math.min(item.level || 0, 4));
-            const pg = item.page ? ` (p. ${item.page})` : '';
-            tocLines.push(`${indent}- ${item.title}${pg}`);
-        }
-        if (info.outlineTruncated) {
-            tocLines.push('  (outline truncated)');
-        }
-        outSections.push(tocLines.join('\n'));
+    if (isOverview) {
+        const toc = buildTocSection(info);
+        if (toc) outSections.push(toc);
     }
 
     const lowTextPages = [];
     if (wantText && textRes && Array.isArray(textRes.pages)) {
         const pageBlocks = [];
         for (const p of textRes.pages) {
+            const printed = printedLabel(info, p.page);
+            const pageHead = `--- Page ${p.page} / ${numPages}${printed ? ` (printed ${printed})` : ''} ---`;
             if (p.lowText) {
                 lowTextPages.push(p.page);
                 const hint = `[Page ${p.page}: little/no extractable text — likely a scanned page or diagram; call view_pdf(filepath="${fp}", pages="${p.page}", mode="image") to inspect visually.]`;
                 pageBlocks.push(p.text
-                    ? `--- Page ${p.page} / ${numPages} ---\n${hint}\n${p.text}`
-                    : `--- Page ${p.page} / ${numPages} ---\n${hint}`);
+                    ? `${pageHead}\n${hint}\n${p.text}`
+                    : `${pageHead}\n${hint}`);
             } else {
-                pageBlocks.push(`--- Page ${p.page} / ${numPages} ---\n${p.text}`);
+                pageBlocks.push(`${pageHead}\n${p.text}`);
             }
         }
         if (pageBlocks.length) outSections.push(pageBlocks.join('\n\n'));
@@ -453,9 +653,11 @@ async function handler(args, api) {
                 continue;
             }
             attachIdx++;
+            const printed = r.pageLabel || printedLabel(info, r.page);
+            const pageName = `page ${r.page}${printed ? ` (printed ${printed})` : ''}`;
             const label = r.crop
-                ? `page ${r.page} of ${baseName} (cropped region)`
-                : `page ${r.page} of ${baseName}`;
+                ? `${pageName} of ${baseName} (cropped region)`
+                : `${pageName} of ${baseName}`;
             images.push({ url: r.dataUrl, label });
             imgLines.push(r.crop
                 ? `- Image ${attachIdx}: ${label} (${r.width}x${r.height}, crop ${r.crop.x},${r.crop.y} of ${r.sourceWidth}x${r.sourceHeight})`

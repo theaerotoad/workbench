@@ -732,9 +732,86 @@ function restoreSessionAttachments(sessionId) {
 window.restoreSessionAttachments = restoreSessionAttachments;
 // --- AST_EXPORTS_END ---
 
+// --- repairToolBlocks.js ---
+function repairToolBlocks(msgs) {
+    const out = [];
+    let i = 0;
+    while (i < msgs.length) {
+        const m = msgs[i];
+        if (!m || m.role !== 'assistant' || !Array.isArray(m.tool_calls) || !m.tool_calls.length) {
+            out.push(m);
+            i++;
+            continue;
+        }
+
+        out.push(m);
+        const ids = m.tool_calls.map(tc => tc.id);
+        let j = i + 1;
+        while (j < msgs.length) {
+            const next = msgs[j];
+            const isMatchingTool = next && next.role === 'tool' && ids.includes(next.tool_call_id);
+            if (!isMatchingTool && (!next || next.role !== 'user')) break;
+            j++;
+        }
+
+        let lastTool = -1;
+        for (let k = i + 1; k < j; k++) {
+            if (msgs[k] && msgs[k].role === 'tool') lastTool = k;
+        }
+        const end = lastTool >= 0 ? lastTool + 1 : i + 1;
+        const tools = [];
+        const deferred = [];
+        const seenIds = new Set();
+        for (let k = i + 1; k < end; k++) {
+            const item = msgs[k];
+            if (item.role === 'tool') {
+                if (!seenIds.has(item.tool_call_id)) {
+                    seenIds.add(item.tool_call_id);
+                    tools.push({ ...item });
+                }
+            } else if (item.role === 'user') {
+                deferred.push(item);
+            }
+        }
+        out.push(...tools);
+        for (const tc of m.tool_calls) {
+            if (!seenIds.has(tc.id)) {
+                out.push({
+                    role: 'tool',
+                    tool_call_id: tc.id,
+                    name: tc.function?.name,
+                    content: 'ERROR: Tool call was not executed (run aborted).'
+                });
+            }
+        }
+        if (deferred.length) {
+            if (deferred.length === 1) {
+                out.push({ ...deferred[0] });
+            } else {
+                const parts = [];
+                for (const user of deferred) {
+                    if (Array.isArray(user.content)) parts.push(...user.content.map(part => ({ ...part })));
+                    else parts.push({ type: 'text', text: user.content == null ? '' : String(user.content) });
+                }
+                const textOnly = parts.every(part => part.type === 'text');
+                out.push({
+                    ...deferred[0],
+                    content: textOnly ? parts.map(part => part.text).join('\\n') : parts
+                });
+            }
+        }
+        i = end;
+    }
+    return out;
+}
+
+// --- AST_EXPORTS_START ---
+window.repairToolBlocks = repairToolBlocks;
+// --- AST_EXPORTS_END ---
+
 // --- sanitizeMessages.js ---
 function sanitizeMessages(msgs) {
-    const clean = [];
+    let clean = [];
     for (let i = 0; i < msgs.length; i++) {
         const m = msgs[i];
         if (!m) continue;
@@ -773,6 +850,7 @@ function sanitizeMessages(msgs) {
     while (clean.length > 0 && clean[clean.length - 1].role === 'assistant') {
         clean.pop();
     }
+    clean = repairToolBlocks(clean);
     return clean;
 }
 
@@ -910,8 +988,35 @@ function stripImagesFromMessages(msgs) {
     });
 }
 
+// --- limitImagesInMessages.js ---
+function limitImagesInMessages(msgs, keep, { exact = false } = {}) {
+    const all = [];
+    msgs.forEach((m, mi) => (Array.isArray(m?.content) ? m.content : []).forEach((p, pi) => {
+        if (p?.type === 'image_url') all.push({ mi, pi });
+    }));
+    const k = Math.max(0, Number(keep) || 0);
+    const step = Math.max(1, Math.ceil(k / 2));
+    const drop = all.length <= k ? 0 : exact ? all.length - k : (Math.floor((all.length - k) / step) + 1) * step;
+    if (!drop) return msgs;
+    let seen = 0;
+    return msgs.map((m, mi) => {
+        if (!Array.isArray(m?.content)) return m;
+        let prior = 'earlier image';
+        const parts = m.content.map((p, pi) => {
+            if (p?.type === 'text' && p.text) prior = p.text;
+            if (p?.type !== 'image_url') return p;
+            const index = seen++;
+            return index < drop ? { type: 'text', text: `[image no longer in context: ${prior}. Call preview_image again if you need to see it.]` } : p;
+        });
+        const changed = parts.some((p, i) => p !== m.content[i]);
+        if (!changed) return m;
+        return { ...m, content: parts.every(p => p?.type === 'text') ? parts.map(p => p.text).join('\\n') : parts };
+    });
+}
+
 // --- AST_EXPORTS_START ---
 window.stripImagesFromMessages = stripImagesFromMessages;
+window.limitImagesInMessages = limitImagesInMessages;
 // --- AST_EXPORTS_END ---
 
 // --- submitPrompt.js ---

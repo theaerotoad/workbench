@@ -70,9 +70,11 @@ async function runTool(runId, toolMeta, args) {
         readFileBytes: (fp) => callApi(runId, 'readFileBytes', [fp]),
         // Reads an image (path-safety checked) and returns it cropped/scaled: { dataUrl, width, height, sourceWidth, sourceHeight, crop } or { error }.
         readImage: (fp, crop, opts) => callApi(runId, 'readImage', [fp, crop || {}, opts || {}]),
+        contactSheet: (paths, opts) => callApi(runId, 'contactSheet', [paths || [], opts || {}]),
         pdfInfo: (fp, opts) => callApi(runId, 'pdfInfo', [fp, opts || {}]),
         pdfText: (fp, opts) => callApi(runId, 'pdfText', [fp, opts || {}]),
         pdfRenderPage: (fp, pageNum, opts) => callApi(runId, 'pdfRenderPage', [fp, pageNum, opts || {}]),
+        pdfContactSheet: (fp, pages, opts) => callApi(runId, 'pdfContactSheet', [fp, pages || [], opts || {}]),
         writeFile: (fp, content) => callApi(runId, 'writeFile', [fp, content]),
         renameFile: (oldPath, newPath) => callApi(runId, 'renameFile', [oldPath, newPath]),
         deleteFile: (fp, opts) => callApi(runId, 'deleteFile', [fp, opts || {}]),

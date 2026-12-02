@@ -1,5 +1,7 @@
 import './workspace_changes.js';
 
+const MAX_NETWORK_RETRIES = 5; // backoff 5s,10s,20s,40s,80s (~2.5 min)
+
 // --- runTask.js ---
 async function runTask(task, msgId, imageUrls, sessionId) {
     if (window.isWorkspaceReadOnly?.()) {
@@ -18,6 +20,8 @@ async function runTask(task, msgId, imageUrls, sessionId) {
     const isRunLive = () => runSessionId === state.activeSessionId;
     const mySeq = runGen.runSeq = (runGen.runSeq || 0) + 1;
     const isSuperseded = () => runGen.runSeq !== mySeq;
+    // Tags an error as a transient network/availability failure (retryable) or fatal.
+    const tagErr = (err, retryable, status) => { err.retryable = !!retryable; if (status != null) err.status = status; return err; };
 
     runGen.isRunning = true;
     runGen.retryCancelled = false;
@@ -83,6 +87,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
         runModeSession.systemPromptMode = runMode;
     }
     runGen.retryAttempt = 0;
+    runGen.effortRetried = false;
     runGen.retryCancelled = false;
 
         let firstIteration = true;
@@ -126,9 +131,14 @@ async function runTask(task, msgId, imageUrls, sessionId) {
             let renderPending = false;
 
             try {
+            const retentionOn = AppConfig.get('image-retention-enabled', 'false') === 'true';
+            const keepImages = Math.max(1, Math.min(64, parseInt(AppConfig.get('image-retention-keep', '8'), 10) || 8));
+            const outgoingMessages = runModelVision && retentionOn
+                ? limitImagesInMessages(runCtx.messages, keepImages)
+                : (runModelVision ? runCtx.messages : stripImagesFromMessages(runCtx.messages));
             const reqMessages = sanitizeMessages([
                 { role: "system", content: currentSystemPrompt },
-                ...(runModelVision ? runCtx.messages : stripImagesFromMessages(runCtx.messages))
+                ...outgoingMessages
             ]);
 
             const headers = { "Content-Type": "application/json" };
@@ -137,10 +147,10 @@ async function runTask(task, msgId, imageUrls, sessionId) {
             }
 
             let resp;
+            if (!apiUrl) {
+                throw tagErr(new Error(`No endpoint URL configured for model "${model || 'unknown'}" (${providerName || 'unknown provider'}). Check Settings -> Models.`), false);
+            }
             try {
-                if (!apiUrl) {
-                    throw new Error(`No endpoint URL configured for model "${model || 'unknown'}" (${providerName || 'unknown provider'}). Check Settings -> Models.`);
-                }
                 const targetUrl = `${apiUrl}/chat/completions`;
                 const reqUrl = useProxy ? '/proxy' : targetUrl;
                 if (useProxy) headers["x-proxy-target"] = targetUrl;
@@ -156,12 +166,19 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                 // Thinking level: 'Default' (or empty) sends nothing; otherwise the lowercase value.
                 const wireEffort = typeof getReasoningEffortWireValue === 'function' ? getReasoningEffortWireValue() : '';
                 if (wireEffort) requestBody.reasoning_effort = wireEffort;
+                const bodyStr = JSON.stringify(requestBody);
+                const session = state.sessions[runSessionId];
+                if (session) session.lastRequestChars = bodyStr.length;
+                const charLimit = typeof getRequestCharLimit === 'function' ? getRequestCharLimit(providerName, model) : (parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0);
+                if (charLimit > 0 && bodyStr.length > charLimit) {
+                    throw tagErr(new Error(`Request too large: ${bodyStr.length.toLocaleString()} characters exceeds the ${charLimit.toLocaleString()} limit for ${model}. Options: run /compress, start a new session, lower preview_image size settings, or enable Settings → Image Context → Only send the most recent images.`), false);
+                }
 
                 resp = await fetch(reqUrl, {
                     method: "POST",
                     headers: headers,
                     signal: runGen.activeController.signal,
-                    body: JSON.stringify(requestBody)
+                    body: bodyStr
                 });
             } catch(fetchErr) {
                 if (fetchErr.name === 'AbortError') {
@@ -172,18 +189,22 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                     runGen.isThinkingNow = false;
                     break;
                 }
-                throw new Error(`Connection reset or server unreachable at ${apiUrl}. Verify local LLM server is running and CORS is enabled.`);
+                throw tagErr(new Error(`Connection reset or server unreachable at ${apiUrl}. Verify local LLM server is running and CORS is enabled.`), true);
             }
 
             if (!resp.ok) {
                 const errJson = await resp.json().catch(() => ({}));
-                const errMsg = errJson.error?.message || `HTTP ${resp.status}`;
-                // A model rejecting the reasoning_effort level ("supported levels: low, medium, xhigh")
-                // teaches us its capability list and reverts to a supported level before the retry.
+                const detail = errJson.error?.message || (typeof errJson.error === 'string' ? errJson.error : '') || resp.statusText || '';
+                const errMsg = `HTTP ${resp.status}${detail ? ': ' + detail : ''}`;
+                // Only transient availability statuses retry. 500 is deliberately fatal.
+                let retryable = [408, 425, 429, 502, 503, 504].includes(resp.status)
+                    || resp.headers.get('x-proxy-error') === 'unreachable';
                 if (typeof handleReasoningEffortError === 'function' && /reasoning_effort/i.test(errMsg)) {
-                    try { handleReasoningEffortError(errMsg, providerName, model); } catch (_) {}
+                    let fixed = false;
+                    try { fixed = !!handleReasoningEffortError(errMsg, providerName, model); } catch (_) {}
+                    if (fixed && !runGen.effortRetried) { runGen.effortRetried = true; retryable = true; }
                 }
-                throw new Error(errMsg);
+                throw tagErr(new Error(errMsg), retryable, resp.status);
             }
 
             // Reconnected: strip the retry/reconnect message.
@@ -254,9 +275,8 @@ async function runTask(task, msgId, imageUrls, sessionId) {
             }
 
             while (true) {
-                // Abort check before blocking on the reader: if the controller was
-                // aborted (user pressed Esc / Stop), cancel the body stream so the
-                // connection is actually torn down, not just logically stopped.
+                // Abort check before blocking on the reader: cancel the body stream
+                // so the connection is actually torn down, not just logically stopped.
                 if (!runGen.activeController || runGen.activeController.signal.aborted) {
                     try { reader.cancel(); } catch (_) {}
                     break;
@@ -267,7 +287,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                     chunk = await reader.read();
                 } catch(readErr) {
                     if (runGen.skipThinkingRequested || runGen.activeController === null) break;
-                    throw readErr;
+                    throw tagErr(readErr instanceof Error ? readErr : new Error(String(readErr)), true);
                 }
                 const { done, value } = chunk;
                 if (done) break;
@@ -285,7 +305,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                         const json = JSON.parse(dataStr);
 
                         if (json.error) {
-                            throw new Error(json.error.message || JSON.stringify(json.error));
+                            throw tagErr(new Error(json.error.message || JSON.stringify(json.error)), false);
                         }
 
                         let hasUsage = false;
@@ -389,7 +409,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                                 smartScroll();
                             }
                         }
-                    } catch(e) {}
+                    } catch(e) { if (e && e.retryable !== undefined) throw e; }
                 }
 
                 if (renderPending && performance.now() - lastRenderTime > 50) {
@@ -674,9 +694,13 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                     return { call, args, resObj, resStr, aborted: false };
                 };
 
+                // Defer image user parts until every tool result is committed.
+                const pendingImageParts = [];
+                const committedIds = new Set();
                 // Pushes the "tool" result message(s) for one processSingleCall() outcome.
                 const commitCallResult = async ({ call, args, resObj, resStr }) => {
                     runCtx.messages.push({ role: "tool", tool_call_id: call.id, name: call.function.name, content: resStr });
+                    committedIds.add(call.id);
                     if (resObj && runModelVision) {
                         const imgs = (resObj.__imagesDataUrls && resObj.__imagesDataUrls.length)
                             ? resObj.__imagesDataUrls
@@ -696,7 +720,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                             }
                             content.push({ type: "text", text });
                             for (const im of imgs) content.push({ type: "image_url", image_url: { url: im.url } });
-                            runCtx.messages.push({ role: "user", content });
+                            pendingImageParts.push(...content);
                         }
                     }
                     await saveSession(runSessionId);
@@ -739,6 +763,19 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                         isDone = true;
                         break;
                     }
+                }
+                if (!isSuperseded()) {
+                    // Strict OpenAI: every tool_call_id needs a tool message right after the assistant message.
+                    for (const call of toolCalls) {
+                        if (!committedIds.has(call.id)) {
+                            runCtx.messages.push({ role: "tool", tool_call_id: call.id, name: call.function.name, content: "ERROR: Tool call was not executed (run aborted)." });
+                        }
+                    }
+                    // Images go in ONE user message after the whole tool block.
+                    if (pendingImageParts.length) {
+                        runCtx.messages.push({ role: "user", content: pendingImageParts });
+                    }
+                    await saveSession(runSessionId);
                 }
             } else {
                 if (runGen.genFinishReason === 'length') {
@@ -818,7 +855,8 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                 break;
             }
 
-            if (assistantText === "" && !runGen.retryCancelled) {
+            const isRetryable = !!(e && e.retryable === true);
+            if (isRetryable && assistantText === "" && !runGen.retryCancelled && runGen.retryAttempt < MAX_NETWORK_RETRIES) {
                 runGen.retryAttempt++;
                 const delayMs = 5000 * Math.pow(2, runGen.retryAttempt - 1);
                 await waitForRetry(delayMs, runGen.retryAttempt, errMsg, runSessionId);
@@ -845,7 +883,8 @@ async function runTask(task, msgId, imageUrls, sessionId) {
 
             clearRetryStatus(runSessionId);
             runGen.genFinishReason = 'error';
-            print(`[error] ${escapeHTML(e.message)}`, "red", runSessionId);
+            const gaveUp = isRetryable && runGen.retryAttempt >= MAX_NETWORK_RETRIES ? ` (gave up after ${MAX_NETWORK_RETRIES} retries)` : '';
+            print(`[error] ${escapeHTML(e.message)}${gaveUp}`, "red", runSessionId);
             renderGenStats(runSessionId);
             saveSession(runSessionId);
             break;

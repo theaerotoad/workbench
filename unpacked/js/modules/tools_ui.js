@@ -159,7 +159,8 @@ function buildToolSettingRow(tool, def) {
     } else if (def.type === 'number') {
         const minAttr = def.min !== undefined ? ` min="${def.min}"` : '';
         const maxAttr = def.max !== undefined ? ` max="${def.max}"` : '';
-        controlHTML = `<input type="number" data-setting-input="${escapeHTML(def.key)}" value="${escapeHTML(String(value))}"${minAttr}${maxAttr}>`;
+        const stepAttr = def.step !== undefined ? ` step="${escapeHTML(String(def.step))}"` : '';
+        controlHTML = `<input type="number" data-setting-input="${escapeHTML(def.key)}" value="${escapeHTML(String(value))}"${minAttr}${maxAttr}${stepAttr}>`;
     } else {
         controlHTML = `<input type="text" data-setting-input="${escapeHTML(def.key)}" value="${escapeHTML(String(value))}">`;
     }

@@ -125,6 +125,7 @@ function describeToolAction(name, args) {
             const hasCrop = [args.x, args.y, args.width, args.height].some(v => v !== undefined && v !== null);
             return `Preview ${args.filepath || ''}${hasCrop ? ` (region ${args.x || 0},${args.y || 0} ${args.width || '?'}x${args.height || '?'})` : ''}`;
         }
+        case 'contact_sheet': return `Contact sheet ${args.files ? args.files.length + ' file(s)' : (args.path || '/')}${args.pattern ? ' ' + args.pattern : ''}${args.offset ? ' from #' + (args.offset + 1) : ''}`;
         case 'view_pdf': {
             const parts = [];
             if (args.pages) parts.push(`pages ${args.pages}`);

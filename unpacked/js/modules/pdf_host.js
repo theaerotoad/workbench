@@ -613,6 +613,28 @@ function reconstructPageText(textContent) {
         .trim();
 }
 
+// Printed page labels (e.g. "i", "ii", "1") from the PDF's /PageLabels tree.
+// Returns an array indexed by (pageIndex - 1), or null when the document has no
+// labels or every label equals its 1-based index. Cached on the doc entry.
+async function getPageLabelsCached(entry) {
+    if (entry.pageLabels !== undefined) return entry.pageLabels;
+    let labels = null;
+    try {
+        const raw = await entry.doc.getPageLabels();
+        if (Array.isArray(raw) && raw.length) {
+            const norm = raw.map(l => (typeof l === 'string' ? l.trim() : ''));
+            if (norm.some((l, i) => l && l !== String(i + 1))) labels = norm;
+        }
+    } catch (_) {}
+    entry.pageLabels = labels;
+    return labels;
+}
+
+function labelForPage(labels, n) {
+    const l = labels ? labels[n - 1] : '';
+    return l && l !== String(n) ? l : null;
+}
+
 async function pdfInfo(fp, opts = {}, signal = null) {
     const password = typeof opts?.password === 'string' ? opts.password : undefined;
     return withPdfDoc(fp, password, signal, async (entry) => {
@@ -624,6 +646,7 @@ async function pdfInfo(fp, opts = {}, signal = null) {
         } catch (_) {}
 
         const outlineRes = await extractOutline(doc);
+        const pageLabels = await getPageLabelsCached(entry);
         const cleanStr = (v) => (typeof v === 'string' && v.trim()) ? v.trim() : null;
 
         return {
@@ -636,7 +659,8 @@ async function pdfInfo(fp, opts = {}, signal = null) {
             producer: cleanStr(metaInfo.Producer),
             encrypted: Boolean(password),
             outline: outlineRes.items,
-            outlineTruncated: outlineRes.truncated
+            outlineTruncated: outlineRes.truncated,
+            pageLabels
         };
     });
 }
@@ -827,6 +851,9 @@ async function pdfRenderPage(fp, pageNum, opts = {}, signal = null) {
         ? opts.maxMegapixels
         : null;
     const crop = (opts && opts.crop && typeof opts.crop === 'object') ? opts.crop : null;
+    const maxSide = (typeof opts?.maxSide === 'number' && opts.maxSide >= 32)
+        ? Math.min(opts.maxSide, MAX_RENDER_SIDE)
+        : MAX_RENDER_SIDE;
 
     return withPdfDoc(fp, password, signal, async (entry) => {
         const doc = entry.doc;
@@ -834,6 +861,7 @@ async function pdfRenderPage(fp, pageNum, opts = {}, signal = null) {
             return { error: `ERROR: Page ${n} out of range (document has ${doc.numPages} page${doc.numPages === 1 ? '' : 's'}).` };
         }
         if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+        const pageLabel = labelForPage(await getPageLabelsCached(entry), n);
 
         let page = null;
         let canvas = null;
@@ -855,9 +883,9 @@ async function pdfRenderPage(fp, pageNum, opts = {}, signal = null) {
             const regionW = Math.max(1, baseW * cw);
             const regionH = Math.max(1, baseH * ch);
 
-            // Compute dynamic scale to hit MAX_RENDER_SIDE on longest edge, bounded by maxMegapixels.
-            let scale = MAX_RENDER_SIDE / Math.max(regionW, regionH);
-            scale = clampVal(scale, 0.1, 4.0);
+            // Compute dynamic scale to hit maxSide (default MAX_RENDER_SIDE) on longest edge, bounded by maxMegapixels.
+            let scale = maxSide / Math.max(regionW, regionH);
+            scale = clampVal(scale, 0.02, 4.0);
 
             if (maxMegapixels) {
                 const maxPx = maxMegapixels * 1e6;
@@ -914,6 +942,7 @@ async function pdfRenderPage(fp, pageNum, opts = {}, signal = null) {
             const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
             return {
                 page: n,
+                pageLabel,
                 numPages: doc.numPages,
                 dataUrl,
                 width: outW,
@@ -932,6 +961,61 @@ async function pdfRenderPage(fp, pageNum, opts = {}, signal = null) {
             }
         }
     });
+}
+
+// Renders many pages as small thumbnails and composites them into one labelled
+// contact sheet (via window.buildContactSheet). Returns the sheet plus per-tile
+// { page, error? } info, or { error }.
+async function pdfContactSheet(fp, pages, opts = {}, signal = null) {
+    if (!Array.isArray(pages) || pages.length < 1 || pages.length > 64
+        || !pages.every(p => Number.isInteger(p) && p >= 1)) {
+        return { error: 'ERROR: pages must be an array of 1-64 positive page numbers.' };
+    }
+    if (typeof window.buildContactSheet !== 'function') {
+        return { error: 'ERROR: contact sheet renderer not loaded.' };
+    }
+    const password = typeof opts?.password === 'string' ? opts.password : undefined;
+    const thumbRaw = Number(opts?.thumb);
+    const thumb = Number.isFinite(thumbRaw) ? clampVal(Math.round(thumbRaw), 64, 512) : 220;
+    const format = typeof opts?.format === 'string' ? opts.format : 'jpeg';
+    const qRaw = Number(opts?.quality);
+    const quality = Number.isFinite(qRaw) ? qRaw : 0.8;
+
+    const entries = [];
+    const aspects = [];
+    const pageLabels = [];
+    let firstError = null;
+    try {
+        for (const p of pages) {
+            if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+            const res = await pdfRenderPage(fp, p, { password, maxSide: Math.round(thumb * 1.5) }, signal);
+            if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+            const printed = res?.pageLabel || null;
+            pageLabels.push(printed);
+            // Caption: PDF index, plus the printed label when it differs (e.g. "p. 3 (iii)").
+            const label = printed ? `p. ${p} (${printed})` : `p. ${p}`;
+            if (!res || res.error || !res.dataUrl) {
+                const err = res?.error || 'ERROR: page could not be rendered.';
+                if (!firstError) firstError = err;
+                entries.push({ label, caption: label, error: err });
+                continue;
+            }
+            entries.push({ dataUrl: res.dataUrl, label, caption: label });
+            if (res.width > 0 && res.height > 0) aspects.push(res.height / res.width);
+        }
+    } catch (err) {
+        return { error: formatPdfError(normalizeFp(fp), err, signal) };
+    }
+    if (!aspects.length) {
+        return { error: firstError || 'ERROR: no pages could be rendered.' };
+    }
+    aspects.sort((a, b) => a - b);
+    const mid = Math.floor(aspects.length / 2);
+    const median = aspects.length % 2 ? aspects[mid] : (aspects[mid - 1] + aspects[mid]) / 2;
+    const aspect = clampVal(median || 1.294, 0.5, 2);
+
+    const sheet = await window.buildContactSheet(entries, { thumb, aspect, numbered: false, format, quality });
+    return { ...sheet, tiles: sheet.tiles.map((t, i) => ({ ...t, page: pages[i], pageLabel: pageLabels[i] || null })) };
 }
 
 // Opens a PDF for the in-tab viewer: acquires a ref-counted PDFDocumentProxy,
@@ -1003,10 +1087,11 @@ const pdfHost = {
     pdfInfo,
     pdfText,
     pdfRenderPage,
+    pdfContactSheet,
     openPdfForViewer,
     clearCache: clearPdfCache
 };
 
 window.pdfHost = pdfHost;
 
-export { pdfHost, pdfInfo, pdfText, pdfRenderPage, openPdfForViewer, clearPdfCache };
+export { pdfHost, pdfInfo, pdfText, pdfRenderPage, pdfContactSheet, openPdfForViewer, clearPdfCache };

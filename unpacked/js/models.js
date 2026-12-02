@@ -344,6 +344,13 @@ function getEffortCaps() {
     } catch (e) { return {}; }
 }
 
+function getRequestCharCaps() {
+    try { const raw = localStorage.getItem('request_char_limits'); const obj = raw ? JSON.parse(raw) : {}; return obj && typeof obj === 'object' ? obj : {}; } catch (_) { return {}; }
+}
+function getLearnedRequestCharLimit(providerName, modelName) { return getRequestCharCaps()[`${providerName || ''}::${modelName || ''}`] || 0; }
+function setLearnedRequestCharLimit(providerName, modelName, n) { const caps = getRequestCharCaps(); caps[`${providerName || ''}::${modelName || ''}`] = n; localStorage.setItem('request_char_limits', JSON.stringify(caps)); }
+function getRequestCharLimit(providerName, modelName) { const learned = getLearnedRequestCharLimit(providerName, modelName); return learned ? Math.floor(learned * 0.95) : (parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0); }
+
 function getSupportedEfforts(providerName, modelName) {
     const list = getEffortCaps()[`${providerName || ''}::${modelName || ''}`];
     return Array.isArray(list) && list.length ? list : null;
@@ -683,6 +690,10 @@ window.getReasoningEffort = getReasoningEffort;
 window.setReasoningEffort = setReasoningEffort;
 window.getReasoningEffortWireValue = getReasoningEffortWireValue;
 window.getSupportedEfforts = getSupportedEfforts;
+window.getRequestCharCaps = getRequestCharCaps;
+window.getLearnedRequestCharLimit = getLearnedRequestCharLimit;
+window.setLearnedRequestCharLimit = setLearnedRequestCharLimit;
+window.getRequestCharLimit = getRequestCharLimit;
 window.setSupportedEfforts = setSupportedEfforts;
 window.clearSupportedEfforts = clearSupportedEfforts;
 window.getEffortOptions = getEffortOptions;
