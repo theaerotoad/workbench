@@ -15,10 +15,23 @@
         '--font-mono', '--font-sans'
     ];
 
-    // filepath -> { fp, viewerId, iframe, token, ready, actions, dirty, closed, lastUsedAt, _suppressEcho, activeStreams }
+    // filepath -> { fp, viewerId, iframe, token, ready, actions, dirty, closed, lastUsedAt, _suppressEcho, activeStreams, busy }
     const views = new Map();
     let activeKey = null;
     let messageBound = false;
+
+    function isViewBusy(vs) {
+        return !!(vs && !vs.closed && (vs.busy || (vs.activeStreams && vs.activeStreams.size > 0)));
+    }
+
+    function notifyBusyChanged() {
+        if (typeof window.updateTabBusyStates === 'function') {
+            window.updateTabBusyStates();
+        }
+        if (typeof window.updateGenGlow === 'function') {
+            window.updateGenGlow();
+        }
+    }
 
     function baseEl() {
         return document.getElementById(CONTAINER_ID);
@@ -342,6 +355,7 @@
         const ctrl = new AbortController();
         const streamRec = { ctrl, abortedByUser: false };
         vs.activeStreams.set(streamId, streamRec);
+        notifyBusyChanged();
 
         const startedAt = performance.now();
 
@@ -556,6 +570,7 @@
                 if (vs.activeStreams && vs.activeStreams.get(streamId) === streamRec) {
                     vs.activeStreams.delete(streamId);
                 }
+                notifyBusyChanged();
             }
         })();
 
@@ -839,6 +854,7 @@ html, body {
                     return callHost('writeFile', [content]);
                 },
                 setDirty: (dirty) => callHost('setDirty', [!!dirty]),
+                setBusy: (busy) => callHost('setBusy', [!!busy]),
                 setActions: (actions) => callHost('setActions', [actions || []]),
                 getSetting: (key) => callHost('getSetting', [key]),
                 getAllSettings: () => callHost('getAllSettings'),
@@ -1008,6 +1024,7 @@ html, body {
                     rec.abortedByUser = true;
                     try { rec.ctrl.abort(); } catch (_) {}
                     vs.activeStreams.delete(sid);
+                    notifyBusyChanged();
                     return { value: true };
                 }
                 return { value: false };
@@ -1080,6 +1097,14 @@ html, body {
                     window.clearFileDirty(vs.fp);
                 }
                 return { value: isDirty };
+            }
+            case 'setBusy': {
+                const nextBusy = !!args[0];
+                if (vs.busy !== nextBusy) {
+                    vs.busy = nextBusy;
+                    notifyBusyChanged();
+                }
+                return { value: nextBusy };
             }
             case 'setActions': {
                 const raw = Array.isArray(args[0]) ? args[0] : [];
@@ -1230,7 +1255,9 @@ html, body {
 
     function destroyView(vs) {
         if (!vs) return;
+        const wasBusy = isViewBusy(vs);
         vs.closed = true;
+        vs.busy = false;
         if (vs.activeStreams && vs.activeStreams.size > 0) {
             for (const rec of vs.activeStreams.values()) {
                 rec.abortedByUser = true;
@@ -1252,12 +1279,13 @@ html, body {
         }
         views.delete(vs.fp);
         if (activeKey === vs.fp) activeKey = null;
+        if (wasBusy) notifyBusyChanged();
     }
 
     function enforceLruLimit(keepFp) {
         if (views.size <= MAX_LIVE_VIEWS) return;
         const candidates = Array.from(views.values())
-            .filter(v => v.fp !== keepFp && !v.dirty && !(v.activeStreams && v.activeStreams.size > 0))
+            .filter(v => v.fp !== keepFp && !v.dirty && !isViewBusy(v))
             .sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0));
         while (views.size > MAX_LIVE_VIEWS && candidates.length) {
             destroyView(candidates.shift());
@@ -1303,7 +1331,8 @@ html, body {
                 closed: false,
                 lastUsedAt: Date.now(),
                 _suppressEcho: false,
-                activeStreams: new Map()
+                activeStreams: new Map(),
+                busy: false
             };
             views.set(filepath, vs);
             enforceLruLimit(filepath);
@@ -1403,6 +1432,17 @@ html, body {
         return !!(vs && !vs.closed && vs.dirty);
     }
 
+    function isBusy(filepath) {
+        return isViewBusy(views.get(filepath));
+    }
+
+    function isAnyBusy() {
+        for (const vs of views.values()) {
+            if (isViewBusy(vs)) return true;
+        }
+        return false;
+    }
+
     window.viewerHost = {
         open,
         hide,
@@ -1415,6 +1455,8 @@ html, body {
         notifyThemeChanged,
         notifyReadOnlyChanged,
         notifySettingsChanged,
-        hasDirtyViewer
+        hasDirtyViewer,
+        isBusy,
+        isAnyBusy
     };
 })();

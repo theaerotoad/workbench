@@ -126,6 +126,41 @@ body.split-view-active .editor-tab[data-tab-id="chat"] {
 .editor-tab:hover .tab-close.has-dirty-dot { display: flex; }
 .editor-tab:hover .tab-dirty-dot { display: none; }
 
+/* Active / Busy Tab Icon Pulse & Glow */
+@keyframes tabIconPulse {
+    0%, 100% {
+        opacity: 1;
+        transform: scale(1);
+        filter: drop-shadow(0 0 2px rgba(var(--primary-rgb), 0.35));
+    }
+    50% {
+        opacity: 0.48;
+        transform: scale(1.16);
+        filter: drop-shadow(0 0 6px rgba(var(--primary-rgb), 0.95));
+    }
+}
+.editor-tab.is-busy > .icon:first-child,
+.tabs-overflow-item.is-busy .tabs-overflow-item-icon {
+    color: var(--primary) !important;
+    animation: tabIconPulse 1.35s ease-in-out infinite;
+    will-change: transform, opacity, filter;
+}
+.editor-tab.is-busy:not(.active) {
+    color: var(--fg);
+}
+.btn-tabs-overflow.has-busy-overflow .icon {
+    color: var(--primary);
+    animation: tabIconPulse 1.35s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+    .editor-tab.is-busy > .icon:first-child,
+    .tabs-overflow-item.is-busy .tabs-overflow-item-icon,
+    .btn-tabs-overflow.has-busy-overflow .icon {
+        animation: none;
+        filter: drop-shadow(0 0 4px rgba(var(--primary-rgb), 0.85));
+    }
+}
+
 /* Tabs Actions & Overflow Menu */
 #tabs-actions {
     display: flex; align-items: center; gap: 4px;

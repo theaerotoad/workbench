@@ -260,6 +260,9 @@ function startSpinner(text, sessionId, resume) {
     gen.currentAssistantDiv = null;
     gen._lastSpinnerText = text;
 
+    if (typeof updateGenGlow === 'function') updateGenGlow();
+    else if (typeof updateTabBusyStates === 'function') updateTabBusyStates();
+
     if (isLive) {
         // Never allow more than one live spinner in the terminal.
         term.querySelectorAll('[data-live-spinner]').forEach(el => el.remove());
@@ -309,6 +312,8 @@ function stopSpinner(sessionId) {
             statusModeBadge.style.backgroundColor = '';
         }
     }
+    if (typeof updateGenGlow === 'function') updateGenGlow();
+    else if (typeof updateTabBusyStates === 'function') updateTabBusyStates();
 }
 
 // --- AST_EXPORTS_START ---

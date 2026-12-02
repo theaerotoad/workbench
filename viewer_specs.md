@@ -200,6 +200,8 @@ Write operations on the opened file require `"write"`; writes to other workspace
   - `sidecar` (`boolean`, default `false`): When `true`, writes via `rawWrite` (auto-creating parent directories and refreshing the Explorer) without recording a Session Checkpoint entry—ideal for run-state sidecars. When `false`, writes via `writeDisk` so outputs are tracked and revertible in Session Checkpoints.
 - **`api.setDirty(dirty) -> Promise<boolean>`**
   Sets or clears the tab's dirty indicator. For `mode: "binary"` viewers with `"write"`, setting `dirty = true` also reveals the doc-bar Save button.
+- **`api.setBusy(busy) -> Promise<boolean>`**
+  Marks the viewer tab as actively working (`true`) or idle (`false`), pulsing/glowing the tab icon (and the top-bar brand icon) and preventing LRU eviction while busy. Active `api.chatStream()` calls also mark the tab busy automatically; calling `setBusy(true)` around multi-step runs prevents flicker between steps.
 
 ### LLM Model & Streaming API *(requires `"model"`)*
 

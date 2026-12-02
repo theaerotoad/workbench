@@ -2072,6 +2072,7 @@ async function mount(root, api) {
         isRunning = true;
         runAbortRequested = false;
         pausedCursor = null;
+        api.setBusy?.(true);
 
         const isFreshRunAll = !isContinue && !singleStep && startTemplateIndex === 0 && startChildIndex <= 0;
         if (isFreshRunAll) {
@@ -2163,6 +2164,7 @@ async function mount(root, api) {
         } finally {
             isRunning = false;
             activeStreamHandle = null;
+            api.setBusy?.(false);
             updateDocBarActions();
             render();
         }

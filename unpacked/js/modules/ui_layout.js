@@ -1109,6 +1109,46 @@ function getVisibleTabsList() {
     return isSplit ? tabs.filter(t => t !== 'chat') : tabs.slice();
 }
 
+function isTabBusy(tabId) {
+    if (!tabId) return false;
+    if (tabId === 'chat') {
+        const activeGen = typeof getGenState === 'function' ? getGenState(state.activeSessionId) : null;
+        if (activeGen && (activeGen.isRunning || activeGen.compressionInFlight || activeGen.retryStatusActive)) {
+            return true;
+        }
+        return !!(typeof isAnySessionRunning === 'function' && isAnySessionRunning());
+    }
+    return !!(window.viewerHost && typeof window.viewerHost.isBusy === 'function' && window.viewerHost.isBusy(tabId));
+}
+
+function updateTabBusyStates() {
+    if (typeof tabsListContainer !== 'undefined' && tabsListContainer) {
+        Array.from(tabsListContainer.children).forEach(el => {
+            const tid = el.getAttribute('data-tab-id');
+            if (!tid) return;
+            el.classList.toggle('is-busy', isTabBusy(tid));
+        });
+    }
+
+    const overflowMenu = typeof tabsOverflowMenu !== 'undefined' && tabsOverflowMenu
+        ? tabsOverflowMenu
+        : document.getElementById('tabs-overflow-menu');
+    if (overflowMenu && overflowMenu.style.display === 'block') {
+        overflowMenu.querySelectorAll('.tabs-overflow-item[data-tab-id]').forEach(row => {
+            const tid = row.getAttribute('data-tab-id');
+            if (tid) row.classList.toggle('is-busy', isTabBusy(tid));
+        });
+    }
+
+    const overflowBtn = typeof btnTabsOverflow !== 'undefined' && btnTabsOverflow
+        ? btnTabsOverflow
+        : document.getElementById('btn-tabs-overflow');
+    if (overflowBtn) {
+        const hasBusyOffscreen = getVisibleTabsList().some(tid => isTabBusy(tid) && isTabClippedInStrip(tid));
+        overflowBtn.classList.toggle('has-busy-overflow', hasBusyOffscreen);
+    }
+}
+
 function describeTabEntry(tabId) {
     if (tabId === 'chat') {
         return { icon: 'chat', color: '', label: 'chat', sublabel: '', title: 'Chat', closable: false, isDirty: false };
@@ -1204,6 +1244,8 @@ function updateTabsOverflowState() {
         const showBtn = visibleTabs.length > 1;
         overflowBtn.style.display = showBtn ? 'inline-flex' : 'none';
         overflowBtn.classList.toggle('has-overflow', isOverflowing);
+        const hasBusyOffscreen = visibleTabs.some(tid => isTabBusy(tid) && isTabClippedInStrip(tid));
+        overflowBtn.classList.toggle('has-busy-overflow', hasBusyOffscreen);
         overflowBtn.title = isOverflowing
             ? `${visibleTabs.length} open tabs (some scrolled off-screen)`
             : `${visibleTabs.length} open tabs`;
@@ -1264,7 +1306,9 @@ function renderTabsOverflowMenu() {
         const isClipped = isTabClippedInStrip(tabId);
 
         const row = document.createElement('div');
-        row.className = `tabs-overflow-item ${isActive ? 'active' : ''} ${isClipped ? 'offscreen' : ''}`;
+        const isBusy = isTabBusy(tabId);
+        row.className = `tabs-overflow-item ${isActive ? 'active' : ''} ${isClipped ? 'offscreen' : ''} ${isBusy ? 'is-busy' : ''}`;
+        row.setAttribute('data-tab-id', tabId);
         row.setAttribute('role', 'menuitem');
         row.title = meta.title;
 
@@ -1356,7 +1400,8 @@ function renderTabs() {
         const isFileDiff = tabId.startsWith('filediff:');
         const isAttachment = tabId.startsWith('attachment:');
         const isPlan = tabId === PLAN_FILE;
-        tab.className = `editor-tab ${isFileDiff ? 'diff-tab' : ''} ${isPlan ? 'plan-tab' : ''} ${state.activeTab === tabId ? 'active' : ''}`;
+        const isBusy = isTabBusy(tabId);
+        tab.className = `editor-tab ${isFileDiff ? 'diff-tab' : ''} ${isPlan ? 'plan-tab' : ''} ${state.activeTab === tabId ? 'active' : ''} ${isBusy ? 'is-busy' : ''}`;
 
         if (tabId === 'chat') {
             tab.innerHTML = `<span class="icon" style="font-size: 13px;">chat</span><span class="tab-label">chat</span>`;
@@ -1436,6 +1481,8 @@ function renderTabs() {
 
 // --- AST_EXPORTS_START ---
 window.renderTabs = renderTabs;
+window.isTabBusy = isTabBusy;
+window.updateTabBusyStates = updateTabBusyStates;
 window.updateTabsOverflowState = updateTabsOverflowState;
 window.scrollActiveTabIntoView = scrollActiveTabIntoView;
 window.toggleTabsOverflowMenu = toggleTabsOverflowMenu;
@@ -2657,16 +2704,22 @@ function updateGenGlow() {
     if (status) glowEl.style.setProperty('--glow-rgb', GLOW_STATUS_COLORS[status]);
     else glowEl.style.removeProperty('--glow-rgb');
 
-    const logoActive = !!status && (status === 'generating' || status === 'asking' || status === 'retrying');
+    const anyViewerBusy = !!(window.viewerHost && typeof window.viewerHost.isAnyBusy === 'function' && window.viewerHost.isAnyBusy());
+    const anyChatBusy = (!!status && (status === 'generating' || status === 'asking' || status === 'retrying'))
+        || !!(typeof isAnySessionRunning === 'function' && isAnySessionRunning());
+    const logoActive = anyChatBusy || anyViewerBusy;
     setBrandLogoActive(logoActive);
 
     const logoEl = document.getElementById('ion-logo');
     if (logoEl) {
         logoEl.classList.toggle('active', logoActive);
-        if (logoActive && status) {
-            logoEl.style.setProperty('--glow-rgb', GLOW_STATUS_COLORS[status]);
+        if (logoActive) {
+            const logoRgb = (status && GLOW_STATUS_COLORS[status]) || GLOW_STATUS_COLORS.generating;
+            logoEl.style.setProperty('--glow-rgb', logoRgb);
         }
     }
+
+    updateTabBusyStates();
 }
 
 // --- AST_EXPORTS_START ---
