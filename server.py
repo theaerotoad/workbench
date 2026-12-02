@@ -512,40 +512,53 @@ def create_app(
 
     routes.append(Route("/api/webdav/events", webdav_events, methods=["GET"]))
 
-    # 2.5 JS Utils File Serving & API
+    # 2.5 JS Utils & Filetype Viewers File Serving & API
     jsutils_path = os.path.abspath(jsutils_dir)
+    viewers_path = os.path.join(jsutils_path, "viewers")
     os.makedirs(jsutils_path, exist_ok=True)
-    logger.info(f"Configuring JS Utils serving for directory: {jsutils_path} at /jsutils and /api/jsutils")
+    os.makedirs(viewers_path, exist_ok=True)
+    logger.info(f"Configuring JS Utils serving for directory: {jsutils_path} at /jsutils, /api/jsutils, and /api/viewers")
+
+    def _list_js_dir(target_dir: str, url_prefix: str):
+        if not os.path.exists(target_dir):
+            return []
+        items = []
+        for entry in sorted(os.listdir(target_dir)):
+            if entry.endswith(".js") and os.path.isfile(os.path.join(target_dir, entry)):
+                fp = os.path.join(target_dir, entry)
+                try:
+                    with open(fp, "rb") as f:
+                        content = f.read()
+                    header = f"blob {len(content)}\0".encode("utf-8")
+                    sha = hashlib.sha1(header + content).hexdigest()
+                    items.append({
+                        "name": entry,
+                        "type": "file",
+                        "size": len(content),
+                        "sha": sha,
+                        "download_url": f"{url_prefix}/{entry}"
+                    })
+                except Exception as fe:
+                    logger.warning(f"Could not read {entry}: {fe}")
+        return items
 
     async def list_jsutils(request: Request):
         try:
-            if not os.path.exists(jsutils_path):
-                return JSONResponse([])
-            items = []
-            for entry in sorted(os.listdir(jsutils_path)):
-                if entry.endswith(".js") and os.path.isfile(os.path.join(jsutils_path, entry)):
-                    fp = os.path.join(jsutils_path, entry)
-                    try:
-                        with open(fp, "rb") as f:
-                            content = f.read()
-                        header = f"blob {len(content)}\0".encode("utf-8")
-                        sha = hashlib.sha1(header + content).hexdigest()
-                        items.append({
-                            "name": entry,
-                            "type": "file",
-                            "size": len(content),
-                            "sha": sha,
-                            "download_url": f"/jsutils/{entry}"
-                        })
-                    except Exception as fe:
-                        logger.warning(f"Could not read {entry}: {fe}")
-            return JSONResponse(items)
+            return JSONResponse(_list_js_dir(jsutils_path, "/jsutils"))
         except Exception as e:
             logger.error(f"Failed to list jsutils: {e}")
             return JSONResponse({"error": str(e)}, status_code=500)
 
+    async def list_viewers(request: Request):
+        try:
+            return JSONResponse(_list_js_dir(viewers_path, "/jsutils/viewers"))
+        except Exception as e:
+            logger.error(f"Failed to list viewers: {e}")
+            return JSONResponse({"error": str(e)}, status_code=500)
+
     routes.append(Route("/api/jsutils", list_jsutils, methods=["GET"]))
     routes.append(Route("/api/tools", list_jsutils, methods=["GET"]))
+    routes.append(Route("/api/viewers", list_viewers, methods=["GET"]))
     routes.append(Mount("/jsutils", app=StaticFiles(directory=jsutils_path), name="jsutils"))
 
     # 2.6 Persistent State KV API (registered before catch-all StaticFiles mount)
