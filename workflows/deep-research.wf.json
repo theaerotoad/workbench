@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "title": "Deep Research Brief & Cover Art",
+  "description": "Plans targeted web searches, runs DuckDuckGo queries concurrently, synthesizes a cited Markdown brief, generates cover art, and optionally inspects the cover with a vision model.",
+  "defaults": {
+    "model": "active",
+    "autoProceed": false,
+    "params": {
+      "temperature": 0.4,
+      "max_completion_tokens": 4096
+    }
+  },
+  "inputs": [
+    {
+      "id": "topic",
+      "label": "Research Topic",
+      "type": "textarea",
+      "required": true,
+      "default": "State of WebAssembly component model adoption in browsers and edge runtimes in 2026",
+      "placeholder": "Enter the research question or topic to investigate..."
+    },
+    {
+      "id": "slug",
+      "label": "Output Slug",
+      "type": "text",
+      "required": true,
+      "default": "wasm-component-model",
+      "description": "Filename stem used under research/<slug>.md and research/<slug>-cover.png"
+    },
+    {
+      "id": "results_per_query",
+      "label": "Results Per Query",
+      "type": "number",
+      "default": 5,
+      "min": 1,
+      "max": 10,
+      "step": 1
+    },
+    {
+      "id": "width",
+      "label": "Cover Image Width",
+      "type": "number",
+      "default": 1024,
+      "min": 256,
+      "max": 1536,
+      "step": 64
+    }
+  ],
+  "steps": [
+    {
+      "id": "plan",
+      "name": "1. Plan Search Queries",
+      "model": "active",
+      "system": "You are a research strategist. Reply with valid raw JSON ONLY—no markdown fences or commentary.",
+      "prompt": "Break the following research topic into 4 distinct, high-signal web search queries covering technical fundamentals, recent adoption, benchmarks/tradeoffs, and ecosystem tooling.\n\nTopic:\n{{inputs.topic}}\n\nReturn a JSON object with:\n- \"angle\": string (1-sentence framing of the research brief)\n- \"queries\": array of exactly 4 concise search query strings",
+      "params": {
+        "temperature": 0.3
+      },
+      "pauseAfter": true,
+      "output": {
+        "format": "json",
+        "retryOnInvalidJson": 2
+      }
+    },
+    {
+      "id": "search",
+      "name": "2. Run Web Searches",
+      "forEach": {
+        "from": "steps.plan.json.queries",
+        "maxSteps": 8,
+        "concurrency": 3,
+        "itemName": "Search {{index}}/{{count}}: {{item}}"
+      },
+      "tool": "duckduckgo_search",
+      "args": {
+        "query": "{{item}}",
+        "max_results": "{{inputs.results_per_query}}"
+      },
+      "onError": "continue",
+      "output": {
+        "format": "auto"
+      }
+    },
+    {
+      "id": "report",
+      "name": "3. Synthesize Cited Research Brief",
+      "model": "active",
+      "system": "You are a rigorous technical analyst. Cite concrete URLs and titles from the search results; do not invent sources. Reply with valid raw JSON ONLY—no markdown fences or commentary.",
+      "prompt": "Synthesize the search results below into a crisp, cited Markdown research brief on:\n{{inputs.topic}}\n\nFraming: {{steps.plan.json.angle}}\n\n--- Search Results ---\n{{steps.search.output}}\n\nReturn a JSON object with:\n- \"brief_markdown\": string (well-structured Markdown report with Executive Summary, Key Findings, Tradeoffs/Risks, and Sources with links)\n- \"image_prompt\": string (detailed visual art prompt for a clean editorial cover illustration representing this topic; no text or words in the image)",
+      "params": {
+        "temperature": 0.4
+      },
+      "pauseAfter": true,
+      "output": {
+        "format": "json",
+        "retryOnInvalidJson": 2,
+        "saveTo": "research/{{inputs.slug}}.md",
+        "saveField": "brief_markdown",
+        "autoSave": true
+      }
+    },
+    {
+      "id": "cover",
+      "name": "4. Generate Cover Art",
+      "tool": "generate_image",
+      "args": {
+        "prompt": "{{steps.report.json.image_prompt}}",
+        "filepath": "research/{{inputs.slug}}-cover.png",
+        "width": "{{inputs.width}}",
+        "height": 768
+      },
+      "timeoutSec": 180,
+      "onError": "fail",
+      "pauseAfter": true,
+      "output": {
+        "format": "auto"
+      }
+    },
+    {
+      "id": "review_cover",
+      "name": "5. Inspect Cover Art (Vision)",
+      "model": "active",
+      "images": [
+        "file:research/{{inputs.slug}}-cover.png"
+      ],
+      "system": "You are an editorial art director. Give brief, concrete visual feedback.",
+      "prompt": "Inspect the generated cover image for the research brief on \"{{inputs.topic}}\".\n\nOriginal image prompt:\n{{steps.report.json.image_prompt}}\n\nEvaluate composition, visual clarity, absence of garbled text/artifacts, and thematic fit with the report. Suggest 1–2 concrete prompt refinements if a re-roll would improve it.",
+      "params": {
+        "temperature": 0.3
+      },
+      "output": {
+        "format": "markdown"
+      }
+    }
+  ]
+}
