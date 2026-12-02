@@ -6,7 +6,7 @@ This document describes the architecture, metadata schema, sandboxed iframe runt
 
 ## 1. Overview & Architecture
 
-File-type viewer plugins let workspaces attach custom, interactive in-tab views to specific file formats (for example: spreadsheet editors for `.csv`/`.tsv`, 3D WebGL viewers for `.stl`/`.glb`/`.gltf`, or alternate game HUDs for `.html`) without modifying core code.
+File-type viewer plugins let workspaces attach custom, interactive in-tab views to specific file formats (for example: spreadsheet editors for `.csv`/`.tsv`, 3D WebGL viewers for `.stl`/`.glb`/`.gltf`, multi-step LLM workflow runners for `.wf.json`, or alternate game HUDs for `.html`) without modifying core code.
 
 Viewers follow the same security boundary as Ion's agent tools, using a visible sandboxed iframe per open tab instead of a Web Worker:
 
@@ -25,16 +25,15 @@ Viewers follow the same security boundary as Ion's agent tools, using a visible 
 │  - Full DOM, CSS, Canvas, WebGL, and CDN ES module imports  │
 │  - Automatically receives Ion theme CSS variables           │
 └─────────────────────────────────────────────────────────────┘
-
 ```
 
 ### Key Characteristics
 
-* **Per-Workspace Storage:** Installed viewers live in `.agent/viewers/<id>.js` with workspace configuration in `.agent/viewers.json` (enabled flags, locks, and per-viewer settings). Both persist to `localStorage` (`viewer_files_<wsKey>`, `viewers_config_<wsKey>`) and automatically sync across devices when `server.py --data-dir` is enabled, as well as in Data → Backup & Restore.
-* **Distribution:** Optional server-hosted viewers live in `jsutils/viewers/*.js` and are served via `/api/viewers` and `/jsutils/viewers/<file>.js`. Users can also install from GitHub repositories, drop local `.js` files, or author plugins directly in Settings → File Viewers → Blank (or edit `.agent/viewers/<id>.js` in Monaco with hot-reload on save).
-* **Zero Host Evaluation:** `VIEWER_META` is parsed with a strict static literal parser on the host. No plugin JavaScript ever runs in Ion's main `window`.
-* **Persistent Tab State:** Switching to Chat or another tab hides the iframe (`display: none`) rather than destroying it, so table scroll/filters, WebGL cameras, and running games stay intact. Up to **8 live viewer iframes** are retained simultaneously (LRU-evicted on overflow; dirty tabs are never evicted).
-* **Zero-Copy Binary Transfer:** `api.readBytes()` and `api.readRelatedBytes()` transfer `ArrayBuffer`s over `postMessage` up to **64 MB** per file.
+- **Per-Workspace Storage:** Installed viewers live in `.agent/viewers/<id>.js` with workspace configuration in `.agent/viewers.json` (enabled flags, locks, and per-viewer settings). Both persist to `localStorage` (`viewer_files_<wsKey>`, `viewers_config_<wsKey>`) and automatically sync across devices when `server.py --data-dir` is enabled, as well as in Data → Backup & Restore.
+- **Distribution:** Optional server-hosted viewers live in `jsutils/viewers/*.js` and are served via `/api/viewers` and `/jsutils/viewers/<file>.js`. Users can also install from GitHub repositories, drop local `.js` files, or author plugins directly in Settings → File Viewers → Blank (or edit `.agent/viewers/<id>.js` in Monaco with hot-reload on save).
+- **Zero Host Evaluation:** `VIEWER_META` is parsed with a strict static literal parser on the host. No plugin JavaScript ever runs in Ion's main `window`.
+- **Persistent Tab State:** Switching to Chat or another tab hides the iframe (`display: none`) rather than destroying it, so table scroll/filters, WebGL cameras, and running workflows stay intact. Up to **8 live viewer iframes** are retained simultaneously (LRU-evicted on overflow; dirty tabs and tabs with active LLM streams are never evicted).
+- **Zero-Copy Binary Transfer:** `api.readBytes()` and `api.readRelatedBytes()` transfer `ArrayBuffer`s over `postMessage` up to **64 MB** per file.
 
 ---
 
@@ -71,15 +70,14 @@ async function mount(root, api) {
         // Optional teardown invoked when the tab closes or reloads
     };
 }
-
 ```
 
 ### Static Literal Requirement for `VIEWER_META`
 
 Because the host parses `VIEWER_META` without `eval`, it must contain only static literals:
 
-* **Allowed:** Plain objects (`{}`), arrays (`[]`), double/single/backtick strings (no `${...}` interpolation), numbers, booleans, `null`, trailing commas, and `//` or `/* */` comments.
-* **Not allowed:** Function calls, regex literals (use escaped regex strings for `contentPattern`), variable references, arithmetic expressions, or template literal interpolation.
+- **Allowed:** Plain objects (`{}`), arrays (`[]`), double/single/backtick strings (no `${...}` interpolation), numbers, booleans, `null`, trailing commas, and `//` or `/* */` comments.
+- **Not allowed:** Function calls, regex literals (use escaped regex strings for `contentPattern`), variable references, arithmetic expressions, or template literal interpolation.
 
 ---
 
@@ -92,20 +90,20 @@ Because the host parses `VIEWER_META` without `eval`, it must contain only stati
 | `description` | `string` | `""` | Short summary displayed in Settings → Browse/Import and tooltips. |
 | `icon` | `string` | `"preview"` | Material Symbols Outlined icon name (used in Explorer, tabs, doc-bar, and Settings). |
 | `color` | `string` | `"var(--primary)"` | CSS color or Ion CSS variable for the viewer icon. |
-| `extensions` | `string[]` | `[]` | Case-insensitive extensions (e.g. `[".csv", ".tsv"]` or `[".stl", ".glb"]`). Leading `.` is normalized if omitted. |
+| `extensions` | `string[]` | `[]` | Case-insensitive extensions (e.g. `[".csv", ".tsv"]` or `[".wf.json"]`). Leading `.` is normalized if omitted. |
 | `pathPatterns` | `string[]` | `[]` | Optional case-insensitive workspace-relative glob patterns supporting `*`, `**`, and `?` (e.g. `["games/**/*.html"]`). |
 | `contentPattern` | `string` | `""` | Optional case-insensitive regex string tested against the first 4,096 characters of text files (e.g. `"<!--\\s*@game\\b"`). |
-| `mode` | `"text" | "binary"` | `"text"` | `"text"` shares the tab with Monaco Editor (Edit/Render toggle, `Ctrl+S`, dirty dot). `"binary"` replaces the Binary notice without Monaco. |
-| `defaultView` | `"viewer" | "edit" | "manual"` | `"viewer"` | `"viewer"` opens directly in the plugin; `"edit"` opens in Monaco with the plugin one click away; `"manual"` never auto-activates (selectable from the doc-bar viewer switcher). |
-| `capabilities` | `string[]` | `["read"]` | Host-enforced permissions: `"read"` (always granted), `"write"`, and `"relatedFiles"`. |
+| `mode` | `"text" \| "binary" \| "any"` | `"text"` | `"text"` shares the tab with Monaco Editor (Edit/Render toggle, `Ctrl+S`, dirty dot). `"binary"` replaces the Binary notice without Monaco. `"any"` matches both text and binary files (e.g., ASCII and binary `.stl` or `.gltf`/`.glb`). |
+| `defaultView` | `"viewer" \| "edit" \| "manual"` | `"viewer"` | `"viewer"` opens directly in the plugin; `"edit"` opens in Monaco with the plugin one click away; `"manual"` never auto-activates (selectable from the doc-bar viewer switcher). |
+| `capabilities` | `string[]` | `["read"]` | Host-enforced permissions: `"read"` (always granted), `"write"`, `"relatedFiles"`, `"writeRelated"`, `"listFiles"`, and `"model"`. |
 | `settings` | `object[]` | `[]` | User-configurable settings rendered in Settings → File Viewers → Installed. |
 
 ### Matching Rules
 
-* A viewer must declare **at least one** of `extensions`, `pathPatterns`, or `contentPattern` (otherwise it is marked `broken` and disabled).
-* Within each array (`extensions`, `pathPatterns`), entries are combined with **OR**.
-* Across matcher types (`extensions` + `pathPatterns` + `contentPattern`), declared matchers are combined with **AND**. For example, `extensions: [".html"]` plus `contentPattern: "<!--\\s*@game\\b"` only matches `.html` files whose header contains `<!-- @game`.
-* Viewer files themselves (`.agent/viewers/*.js`) are never matched by viewers, so editing a viewer source file always opens in Monaco.
+- A viewer must declare **at least one** of `extensions`, `pathPatterns`, or `contentPattern` (otherwise it is marked `broken` and disabled).
+- Within each array (`extensions`, `pathPatterns`), entries are combined with **OR**.
+- Across matcher types (`extensions` + `pathPatterns` + `contentPattern`), declared matchers are combined with **AND**. For example, `extensions: [".html"]` plus `contentPattern: "<!--\\s*@game\\b"` only matches `.html` files whose header contains `<!-- @game`.
+- Viewer files themselves (`.agent/viewers/*.js`) are never matched by viewers, so editing a viewer source file always opens in Monaco.
 
 ### Multiple Matching Viewers (Alternate Interfaces)
 
@@ -115,7 +113,7 @@ When more than one text renderer or plugin matches a file (for instance, built-i
 
 ## 4. Viewer Settings (`VIEWER_META.settings`)
 
-Viewers share Ion's tool settings UI (`text`, `number`, `boolean`, `select`; `"model"` is not available to viewers):
+Viewers share Ion's tool settings UI (`text`, `number`, `boolean`, `select`; `"model"` is not available as a setting type):
 
 ```javascript
 settings: [
@@ -144,7 +142,6 @@ settings: [
         description: "Maximum rows rendered per page."
     }
 ]
-
 ```
 
 | Type | Extra Properties | Returned by `api.getSetting(key)` |
@@ -172,69 +169,91 @@ api.file = {
     size: 482304,            // Size in bytes (0 if unknown)
     readOnly: false          // Reflects multi-tab workspace lease state
 };
-
 ```
 
 ### Reading Files
 
-* **`api.readText() -> Promise<string>`**
-Reads the opened file as text. If a Monaco model is open for the file (including unsaved edits), returns the live Monaco buffer.
-* **`api.readBytes() -> Promise<Uint8Array>`**
-Reads the opened file as raw bytes (up to 64 MB, transferred zero-copy). Works for Local FSA, Virtual FS, and WebDAV workspaces.
-* **`api.readRelatedText(relPath) -> Promise<string>`** *(requires `"relatedFiles"`)*
-Reads another workspace file as text. Paths without a leading `/` resolve relative to the opened file's directory; paths starting with `/` resolve from workspace root. Path traversal outside root, protected paths, and `.agent/` paths are rejected.
-* **`api.readRelatedBytes(relPath) -> Promise<Uint8Array>`** *(requires `"relatedFiles"`)*
-Reads another workspace file as raw bytes (up to 64 MB, transferable). Useful for `.gltf` loading sibling `.bin` buffers/textures or HTML games loading local assets.
+- **`api.readText() -> Promise<string>`**
+  Reads the opened file as text. If a Monaco model is open for the file (including unsaved edits), returns the live Monaco buffer.
+- **`api.readBytes() -> Promise<Uint8Array>`**
+  Reads the opened file as raw bytes (up to 64 MB, transferred zero-copy). Works for Local FSA, Virtual FS, and WebDAV workspaces.
+- **`api.readRelatedText(relPath, opts?) -> Promise<string>`** *(requires `"relatedFiles"`)*
+  Reads another workspace file as text (throws if the file does not exist or is a directory). Paths without a leading `/` resolve relative to the opened file's directory unless `{ rootRelative: true }` is passed; paths starting with `/` always resolve from workspace root. Path traversal outside root, protected paths, and `.agent/` paths are rejected.
+- **`api.readRelatedBytes(relPath, opts?) -> Promise<Uint8Array>`** *(requires `"relatedFiles"`)*
+  Reads another workspace file as raw bytes (up to 64 MB, transferable). Supports `{ rootRelative: true }`. Useful for `.gltf` loading sibling `.bin` buffers/textures or HTML games loading local assets.
+- **`api.listFiles(opts?) -> Promise<string[]>`** *(requires `"listFiles"`)*
+  Returns sorted workspace-relative file paths filtered by Ion's path security guards (excluding protected paths, sensitive user files, and `.agent/`). Optional `opts`:
+  - `prefix` (`string`): Filter to files under a directory prefix (workspace-root-relative by default; pass `relative: true` to resolve relative to the opened file's directory).
+  - `extensions` (`string[]`): Case-insensitive suffix filter (e.g. `[".md", ".wf.run.json"]`).
 
 ### Editing & Saving Files
 
-All write operations require `"write"` in `VIEWER_META.capabilities` and are rejected host-side when the workspace is read-only.
+Write operations on the opened file require `"write"`; writes to other workspace files require `"writeRelated"`. All write operations are rejected host-side when the workspace is read-only.
 
-* **`api.updateContent(text, opts?) -> Promise<boolean>`** *(for `mode: "text"`)*
-Updates the tab's Monaco model with `text` and marks the tab dirty (showing the dirty dot and highlighting the doc-bar Save button). Pass `{ save: true }` to also save to disk immediately. Does not echo back to `api.onFileChanged`.
-* **`api.writeFile(content) -> Promise<boolean>`**
-Writes a `string`, `Uint8Array`, or `ArrayBuffer` directly to disk via Ion's `writeDisk` (recording session checkpoints and syncing Monaco if present), then clears dirty state.
-* **`api.setDirty(dirty) -> Promise<boolean>`**
-Sets or clears the tab's dirty indicator. For `mode: "binary"` viewers with `"write"`, setting `dirty = true` also reveals the doc-bar Save button.
+- **`api.updateContent(text, opts?) -> Promise<boolean>`** *(requires `"write"`, for `mode: "text"`)*
+  Updates the tab's Monaco model with `text` and marks the tab dirty (showing the dirty dot and highlighting the doc-bar Save button). Pass `{ save: true }` to also save to disk immediately. Does not echo back to `api.onFileChanged`.
+- **`api.writeFile(content) -> Promise<boolean>`** *(requires `"write"`)*
+  Writes a `string`, `Uint8Array`, or `ArrayBuffer` directly to disk via Ion's `writeDisk` (recording session checkpoints and syncing Monaco if present), then clears dirty state.
+- **`api.writeRelatedFile(relPath, content, opts?) -> Promise<{ path: string }>`** *(requires `"writeRelated"`)*
+  Writes a `string`, `Uint8Array`, or `ArrayBuffer` to another path in the workspace (subject to path guards and read-only lease enforcement). Optional `opts`:
+  - `rootRelative` (`boolean`, default `false`): Resolve bare paths from workspace root instead of the opened file's directory.
+  - `sidecar` (`boolean`, default `false`): When `true`, writes via `rawWrite` (auto-creating parent directories and refreshing the Explorer) without recording a Session Checkpoint entry—ideal for run-state sidecars. When `false`, writes via `writeDisk` so outputs are tracked and revertible in Session Checkpoints.
+- **`api.setDirty(dirty) -> Promise<boolean>`**
+  Sets or clears the tab's dirty indicator. For `mode: "binary"` viewers with `"write"`, setting `dirty = true` also reveals the doc-bar Save button.
+
+### LLM Model & Streaming API *(requires `"model"`)*
+
+All model requests are routed host-side using the provider's configured endpoint URL, `Authorization` header, and `/proxy` setting. API keys and endpoint URLs never enter the sandboxed iframe, and keys are redacted from error messages. Closing or reloading the tab automatically aborts all active streams.
+
+- **`api.listModels() -> Promise<Array<{ id, uuid, provider, name, displayName, contextWindow, vision }>>`**
+  Returns public metadata for all configured models in Settings → Models.
+- **`api.getActiveModel() -> Promise<{ id, uuid, provider, name, displayName, contextWindow, vision } | null>`**
+  Returns public metadata for Ion's currently selected active model (or `null` if none is configured).
+- **`api.chatStream(req, callbacks?) -> { streamId, abort, promise }`**
+  Starts a clean-room chat-completion request with only the messages and parameters passed in `req` (no Ion system prompt, chat history, or tool definitions):
+  - `req.model` (`string`, optional): `"active"` (default), a model `id`/UUID, `"provider::model"`, `"provider/model"`, or model name.
+  - `req.messages` (`Array<{ role: "system" | "user" | "assistant", content: string }>`): Required non-empty message list.
+  - `req.params` (`object`, optional): Standard OpenAI-compatible fields (`temperature`, `top_p`, `max_completion_tokens`, `max_tokens`, `reasoning_effort`, `stop`, `response_format`, `presence_penalty`, `frequency_penalty`, `seed`) plus optional `extra` object spread onto the wire body.
+  - `callbacks`: Optional `{ onChunk({ streamId, delta, reasoningDelta }), onDone(result), onError({ streamId, error, status, elapsedMs }) }`.
+  - Returns `{ streamId, abort: () => Promise<boolean>, promise }` where `promise` resolves with `{ streamId, text, reasoning, usage, finishReason, elapsedMs, model, aborted }`.
+- **`api.abortChat(streamId) -> Promise<boolean>`**
+  Aborts an in-flight stream started by `api.chatStream`.
 
 ### Doc-Bar Actions & Host Utilities
 
-* **`api.setActions(actions) -> Promise<boolean>`**
-Registers up to **6** buttons in `#doc-bar-extra-actions` while this viewer is visible:
-```javascript
-api.setActions([
-    { id: "reset_cam", label: "Reset View", icon: "center_focus_strong", title: "Reset camera" },
-    { id: "wireframe", label: "Wireframe", icon: "grid_4x4", active: false }
-]);
-
-```
-
-
-* **`api.getSetting(key) -> Promise<any>`** / **`api.getAllSettings() -> Promise<Object>`**
-Fetches coerced setting values declared in `VIEWER_META.settings`.
-* **`api.showToast(message, kind?) -> Promise<boolean>`**
-Shows a host toast (`"info"`, `"success"`, or `"error"`).
-* **`api.copyText(text) -> Promise<boolean>`**
-Copies text via the host Clipboard API (use this instead of `navigator.clipboard` inside the sandboxed iframe).
-* **`api.openFile(relPath, opts?) -> Promise<boolean>`**
-Opens a workspace file in a tab (path-guarded; supports `{ line, heading, viewMode, viewerId }`).
+- **`api.setActions(actions) -> Promise<boolean>`**
+  Registers up to **6** buttons in `#doc-bar-extra-actions` while this viewer is visible:
+  ```javascript
+  api.setActions([
+      { id: "reset_cam", label: "Reset View", icon: "center_focus_strong", title: "Reset camera" },
+      { id: "wireframe", label: "Wireframe", icon: "grid_4x4", active: false }
+  ]);
+  ```
+- **`api.getSetting(key) -> Promise<any>`** / **`api.getAllSettings() -> Promise<Object>`**
+  Fetches coerced setting values declared in `VIEWER_META.settings`.
+- **`api.showToast(message, kind?) -> Promise<boolean>`**
+  Shows a host toast (`"info"`, `"success"`, or `"error"`).
+- **`api.copyText(text) -> Promise<boolean>`**
+  Copies text via the host Clipboard API (use this instead of `navigator.clipboard` inside the sandboxed iframe).
+- **`api.openFile(relPath, opts?) -> Promise<boolean>`**
+  Opens a workspace file in a tab (path-guarded; supports `{ rootRelative, line, heading, viewMode, viewerId }`).
 
 ### Lifecycle Events
 
 Every `api.on*` listener returns an `unsubscribe()` function.
 
-* **`api.onAction(({ id }) => void)`**
-Called when the user clicks a doc-bar action registered via `api.setActions`. *(For `mode: "binary"` viewers, clicking the doc-bar Save button triggers `{ id: "__save" }`.)*
-* **`api.onFileChanged(({ path, source }) => void)`**
-Called when the file changes outside the viewer (Monaco save, diff save, agent tool write, or WebDAV/workspace sync). Self-originated writes are suppressed to avoid echo loops.
-* **`api.onThemeChanged(({ theme, vars }) => void)`**
-Called when the user switches Light/Dark theme or accent color. The iframe's `html.theme-light` class and `:root` CSS variables are updated automatically before this fires (use this hook to update Canvas/WebGL clear colors).
-* **`api.onReadOnlyChanged(({ readOnly }) => void)`**
-Called when multi-tab lease ownership changes. `api.file.readOnly` is updated before this fires.
-* **`api.onSettingsChanged(({ settings }) => void)`**
-Called when the user changes any setting for this viewer in Settings.
-* **`api.onSaveRequested(() => void)`**
-Called when the user presses `Ctrl+S` / `Cmd+S` inside a `mode: "binary"` viewer. *(In `mode: "text"` viewers, `Ctrl+S` triggers host `saveEditorFile()` directly.)*
+- **`api.onAction(({ id }) => void)`**
+  Called when the user clicks a doc-bar action registered via `api.setActions`. *(For `mode: "binary"` viewers, clicking the doc-bar Save button triggers `{ id: "__save" }`.)*
+- **`api.onFileChanged(({ path, source }) => void)`**
+  Called when the file changes outside the viewer (Monaco save, diff save, agent tool write, or WebDAV/workspace sync). Self-originated writes are suppressed to avoid echo loops.
+- **`api.onThemeChanged(({ theme, vars }) => void)`**
+  Called when the user switches Light/Dark theme or accent color. The iframe's `html.theme-light` class and `:root` CSS variables are updated automatically before this fires (use this hook to update Canvas/WebGL clear colors).
+- **`api.onReadOnlyChanged(({ readOnly }) => void)`**
+  Called when multi-tab lease ownership changes. `api.file.readOnly` is updated before this fires.
+- **`api.onSettingsChanged(({ settings }) => void)`**
+  Called when the user changes any setting for this viewer in Settings.
+- **`api.onSaveRequested(() => void)`**
+  Called when the user presses `Ctrl+S` / `Cmd+S` inside a `mode: "binary"` viewer. *(In `mode: "text"` viewers, `Ctrl+S` triggers host `saveEditorFile()` directly.)*
 
 ---
 
@@ -244,10 +263,10 @@ Called when the user presses `Ctrl+S` / `Cmd+S` inside a `mode: "binary"` viewer
 
 The iframe bootstrap injects Ion's active CSS variables into `:root` and keeps them synchronized live:
 
-* **Surfaces:** `var(--bg-main)`, `var(--bg-panel)`, `var(--bg-input)`, `var(--bg-hover)`
-* **Borders:** `var(--border)`, `var(--border-highlight)`
-* **Text & Fonts:** `var(--fg)`, `var(--dim)`, `var(--font-mono)`, `var(--font-sans)`
-* **Accents & Status:** `var(--primary)`, `var(--primary-rgb)`, `var(--accent)`, `var(--green)`, `var(--red)`, `var(--yellow)`, `var(--blue)`, `var(--magenta)`, `var(--orange)`, `var(--purple)`
+- **Surfaces:** `var(--bg-main)`, `var(--bg-panel)`, `var(--bg-input)`, `var(--bg-hover)`
+- **Borders:** `var(--border)`, `var(--border-highlight)`
+- **Text & Fonts:** `var(--fg)`, `var(--dim)`, `var(--font-mono)`, `var(--font-sans)`
+- **Accents & Status:** `var(--primary)`, `var(--primary-rgb)`, `var(--accent)`, `var(--green)`, `var(--red)`, `var(--yellow)`, `var(--blue)`, `var(--magenta)`, `var(--orange)`, `var(--purple)`
 
 The root element also receives `class="theme-light"` in light mode.
 
@@ -257,7 +276,6 @@ Ion's Content Security Policy permits scripts and styles from **`https://cdn.jsd
 
 ```javascript
 const THREE = await import("[https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js](https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js)");
-
 ```
 
 Pin explicit versions and handle offline/network failures gracefully with a clear fallback message inside `root`.
@@ -266,10 +284,11 @@ Pin explicit versions and handle offline/network failures gracefully with a clea
 
 ## 7. Security & Workspace Guardrails
 
-* **Opaque Sandbox:** Viewers run inside `<iframe sandbox="allow-scripts">` (no `allow-same-origin`). They cannot read Ion's `localStorage`, IndexedDB, cookies, API keys, or parent DOM.
-* **Path Protection:** All file RPCs enforce `isSecurityProtectedPath` (`.git`, `.env`, keys, `.gitignore`), `isSensitiveUserFile` (`models.json`, `config.json`, `tools.json`, `viewers.json`), and block `.agent/` access.
-* **Read-Only Leases:** In multi-tab/multi-device read-only mode, `updateContent` and `writeFile` are rejected host-side regardless of UI state.
-* **Locking Viewer Files:** Users can click the lock icon in Settings → File Viewers → Installed to prevent LLM tools from modifying `.agent/viewers/<id>.js`.
+- **Opaque Sandbox:** Viewers run inside `<iframe sandbox="allow-scripts">` (no `allow-same-origin`). They cannot read Ion's `localStorage`, IndexedDB, cookies, API keys, or parent DOM.
+- **Path Protection:** All file RPCs (`readRelated*`, `writeRelatedFile`, `listFiles`, `openFile`) enforce `isSecurityProtectedPath` (`.git`, `.env`, keys, `.gitignore`), `isSensitiveUserFile` (`models.json`, `config.json`, `tools.json`, `viewers.json`), and block `.agent/` access.
+- **Read-Only Leases:** In multi-tab/multi-device read-only mode, `updateContent`, `writeFile`, and `writeRelatedFile` are rejected host-side regardless of UI state.
+- **Model Credential Isolation:** Viewers declaring `"model"` only receive public model metadata (`id`, `provider`, `name`, `vision`). Endpoints, API keys, and `/proxy` routing stay strictly on the host, API keys are redacted from error text, and active HTTP streams are aborted immediately if the tab is closed or evicted.
+- **Locking Viewer Files:** Users can click the lock icon in Settings → File Viewers → Installed to prevent LLM tools from modifying `.agent/viewers/<id>.js`.
 
 ---
 
@@ -312,7 +331,6 @@ async function mount(root, api) {
         if (rafId) cancelAnimationFrame(rafId);
     };
 }
-
 ```
 
 ### Example 2: Alternate Interface for Specific HTML Files (`defaultView: "manual"`)
@@ -336,20 +354,19 @@ async function mount(root, api) {
     const html = await api.readText();
     // ... build custom chrome + nested sandboxed frame ...
 }
-
 ```
 
 ---
 
 ## 9. Authoring Checklist
 
-* [ ] Is `VIEWER_META` a pure static object literal (no functions, variables, or regex literals)?
-* [ ] Does `VIEWER_META.id` match `^[a-zA-Z_][a-zA-Z0-9_]*$` and the filename `<id>.js`?
-* [ ] Is at least one matcher (`extensions`, `pathPatterns`, or `contentPattern`) declared?
-* [ ] Is `mode` set appropriately (`"text"` for Monaco-backed formats like CSV/HTML, `"binary"` for STL/GLB)?
-* [ ] If the viewer is an alternate interface for a common extension like `.html`, is `defaultView: "manual"` or a narrow `pathPatterns`/`contentPattern` used?
-* [ ] Are `"write"` and `"relatedFiles"` declared in `capabilities` only when needed?
-* [ ] Does `mount` respect `api.file.readOnly` and subscribe to `api.onReadOnlyChanged`?
-* [ ] Does `mount` return a teardown function to cancel `requestAnimationFrame` loops, dispose WebGL renderers/textures, and revoke `URL.createObjectURL` blobs?
-* [ ] Are all user/file strings escaped or assigned via `textContent` (avoiding raw `innerHTML` injection)?
-* [ ] Do styles use Ion theme CSS variables (`var(--bg-main)`, `var(--fg)`, `var(--border)`, `var(--primary)`) so both dark and light themes look native?
+- [ ] Is `VIEWER_META` a pure static object literal (no functions, variables, or regex literals)?
+- [ ] Does `VIEWER_META.id` match `^[a-zA-Z_][a-zA-Z0-9_]*\$` and the filename `<id>.js`?
+- [ ] Is at least one matcher (`extensions`, `pathPatterns`, or `contentPattern`) declared?
+- [ ] Is `mode` set appropriately (`"text"` for Monaco-backed formats like CSV/HTML, `"binary"` for pure binary formats, `"any"` for hybrid formats like STL/GLB/glTF)?
+- [ ] If the viewer is an alternate interface for a common extension like `.html`, is `defaultView: "manual"` or a narrow `pathPatterns`/`contentPattern` used?
+- [ ] Are elevated capabilities (`"write"`, `"relatedFiles"`, `"writeRelated"`, `"listFiles"`, `"model"`) declared only when needed?
+- [ ] Does `mount` respect `api.file.readOnly` and subscribe to `api.onReadOnlyChanged`?
+- [ ] Does `mount` return a teardown function to cancel `requestAnimationFrame` loops, dispose WebGL renderers/textures, abort streams, and revoke `URL.createObjectURL` blobs?
+- [ ] Are all user/file strings escaped or assigned via `textContent` (avoiding raw `innerHTML` injection)?
+- [ ] Do styles use Ion theme CSS variables (`var(--bg-main)`, `var(--fg)`, `var(--border)`, `var(--primary)`) so both dark and light themes look native?
