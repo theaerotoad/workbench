@@ -143,6 +143,9 @@
         if (caps.includes('model')) {
             capBadges.push('<span class="ct-item-badge" title="Can invoke configured LLM models">model</span>');
         }
+        if (caps.includes('tools')) {
+            capBadges.push('<span class="ct-item-badge" title="Can invoke installed workspace tools">tools</span>');
+        }
         if (caps.includes('write') || caps.includes('writeRelated')) {
             const writeTip = caps.includes('writeRelated')
                 ? 'Can write to this file and related workspace files'

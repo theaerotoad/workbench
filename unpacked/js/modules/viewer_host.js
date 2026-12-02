@@ -15,13 +15,17 @@
         '--font-mono', '--font-sans'
     ];
 
-    // filepath -> { fp, viewerId, iframe, token, ready, actions, dirty, closed, lastUsedAt, _suppressEcho, activeStreams, busy }
+    // filepath -> { fp, viewerId, iframe, token, ready, actions, dirty, closed, lastUsedAt, _suppressEcho, activeStreams, activeToolRuns, toolGrants, busy }
     const views = new Map();
     let activeKey = null;
     let messageBound = false;
 
     function isViewBusy(vs) {
-        return !!(vs && !vs.closed && (vs.busy || (vs.activeStreams && vs.activeStreams.size > 0)));
+        return !!(vs && !vs.closed && (
+            vs.busy ||
+            (vs.activeStreams && vs.activeStreams.size > 0) ||
+            (vs.activeToolRuns && vs.activeToolRuns.size > 0)
+        ));
     }
 
     function notifyBusyChanged() {
@@ -222,16 +226,255 @@
         }
         const allowedRoles = new Set(['system', 'user', 'assistant']);
         const out = [];
+        let imageCount = 0;
         for (const m of rawMessages) {
             if (!m || typeof m !== 'object') throw new Error('Each message must be an object.');
             const role = String(m.role || '').trim().toLowerCase();
             if (!allowedRoles.has(role)) {
                 throw new Error(`Unsupported message role: "${m.role}". Allowed: system, user, assistant.`);
             }
-            const content = typeof m.content === 'string' ? m.content : String(m.content ?? '');
-            out.push({ role, content });
+            if (Array.isArray(m.content)) {
+                const parts = [];
+                for (const part of m.content) {
+                    if (!part || typeof part !== 'object') {
+                        throw new Error('Each message content part must be an object.');
+                    }
+                    if (part.type === 'text') {
+                        parts.push({ type: 'text', text: typeof part.text === 'string' ? part.text : String(part.text ?? '') });
+                    } else if (part.type === 'image_url') {
+                        const url = part.image_url && typeof part.image_url === 'object' ? part.image_url.url : '';
+                        if (typeof url !== 'string' || !url.startsWith('data:image/')) {
+                            throw new Error('Invalid image_url part: url must be a data:image/ data URL.');
+                        }
+                        imageCount++;
+                        parts.push({ type: 'image_url', image_url: { url } });
+                    } else {
+                        throw new Error(`Unsupported message content part type: "${part.type}".`);
+                    }
+                }
+                if (!parts.length) {
+                    throw new Error('Message content array cannot be empty.');
+                }
+                out.push({ role, content: parts });
+            } else {
+                const content = typeof m.content === 'string' ? m.content : String(m.content ?? '');
+                out.push({ role, content });
+            }
         }
-        return out;
+        return { messages: out, imageCount };
+    }
+
+    function resolveToolPermission(toolName, toolObj) {
+        const tool = toolObj || window.toolRegistry?.[toolName] || null;
+        let level = tool ? (tool.permission || 'ask') : 'ask';
+        if (typeof window.getWorkspaceToolsConfig === 'function') {
+            const cfg = window.getWorkspaceToolsConfig();
+            if (cfg && cfg.permissions && cfg.permissions[toolName]) {
+                level = cfg.permissions[toolName];
+            }
+        } else if (typeof window.loadToolPermState === 'function') {
+            const perms = window.loadToolPermState();
+            if (perms && perms[toolName]) level = perms[toolName];
+        }
+        return ['always', 'ask', 'never'].includes(level) ? level : 'ask';
+    }
+
+    function inspectWorkspaceTool(toolName) {
+        const name = String(toolName || '').trim();
+        const tool = (window.toolRegistry && window.toolRegistry[name])
+            || (typeof window.getAllTools === 'function' ? window.getAllTools().find(t => t && t.name === name) : null)
+            || null;
+        if (!tool) {
+            return {
+                exists: false,
+                tool: null,
+                name,
+                description: '',
+                ioKind: 'unknown',
+                permission: 'missing',
+                builtin: false,
+                error: null,
+                parameters: { type: 'object', properties: {} }
+            };
+        }
+        const ioKind = typeof window.getToolIOKind === 'function' ? window.getToolIOKind(name) : 'read';
+        const permission = resolveToolPermission(name, tool);
+        const rawParams = tool.parameters || { type: 'object', properties: {} };
+        const parameters = typeof window.stripSchemaExtensions === 'function'
+            ? window.stripSchemaExtensions(rawParams)
+            : rawParams;
+        return {
+            exists: true,
+            tool,
+            name: tool.name,
+            description: tool.description || '',
+            ioKind,
+            permission,
+            builtin: !!tool.builtin,
+            error: tool.error || null,
+            parameters
+        };
+    }
+
+    function toPublicToolInfo(info) {
+        return {
+            name: info.name,
+            description: info.description,
+            ioKind: info.ioKind,
+            permission: info.permission,
+            builtin: !!info.builtin,
+            error: info.error || null,
+            parameters: info.parameters
+        };
+    }
+
+    function startViewerToolRun(vs, req) {
+        if (!req || typeof req !== 'object') {
+            throw new Error('runTool requires a request object.');
+        }
+        const toolName = String(req.tool || '').trim();
+        if (!toolName) {
+            throw new Error('runTool requires a tool name.');
+        }
+        const info = inspectWorkspaceTool(toolName);
+        if (!info.exists) {
+            throw new Error(`Tool "${toolName}" is not installed. Install it in Settings → Tools / MCP.`);
+        }
+        if (info.error) {
+            throw new Error(`Tool "${toolName}" is broken: ${info.error}`);
+        }
+        if (info.permission === 'never') {
+            throw new Error(`Tool "${toolName}" is disabled in Settings → Security (permission: never).`);
+        }
+        if (window.isWorkspaceReadOnly?.() && info.ioKind !== 'read') {
+            throw new Error(`Workspace is read-only; cannot run ${info.ioKind} tool "${toolName}".`);
+        }
+        if (info.permission === 'ask') {
+            const grantId = typeof req.grantId === 'string' ? req.grantId.trim() : '';
+            const granted = grantId && vs.toolGrants ? vs.toolGrants.get(grantId) : null;
+            if (!granted || !granted.has(toolName)) {
+                throw new Error(`Tool "${toolName}" requires run approval before execution.`);
+            }
+        }
+
+        const toolArgs = req.args === undefined ? {} : req.args;
+        if (typeof window.validateToolArgs === 'function') {
+            const validation = window.validateToolArgs(toolName, toolArgs, null, null);
+            if (!validation.valid) {
+                throw new Error(`Invalid arguments for tool "${toolName}":\n- ${validation.errors.join('\n- ')}`);
+            }
+        }
+
+        let timeoutMs;
+        if (typeof req.timeoutSec === 'number' && Number.isFinite(req.timeoutSec) && req.timeoutSec > 0) {
+            timeoutMs = Math.max(5, Math.min(600, req.timeoutSec)) * 1000;
+        }
+
+        const runId = (typeof req.runId === 'string' && req.runId.trim())
+            ? req.runId.trim()
+            : makeToken();
+
+        if (!vs.activeToolRuns) vs.activeToolRuns = new Map();
+        const prev = vs.activeToolRuns.get(runId);
+        if (prev) {
+            prev.abortedByUser = true;
+            try { prev.ctrl.abort(); } catch (_) {}
+            vs.activeToolRuns.delete(runId);
+        }
+
+        const ctrl = new AbortController();
+        const runRec = { ctrl, toolName, abortedByUser: false };
+        vs.activeToolRuns.set(runId, runRec);
+        notifyBusyChanged();
+
+        const startedAt = performance.now();
+        const activeSid = window.state?.activeSessionId || null;
+
+        (async () => {
+            try {
+                if (typeof window.runToolInWorker !== 'function') {
+                    throw new Error('Tool execution worker is unavailable.');
+                }
+                const result = await window.runToolInWorker(
+                    toolName,
+                    info.tool,
+                    toolArgs,
+                    activeSid,
+                    null,
+                    {
+                        headless: true,
+                        mode: 'code',
+                        hasVision: true,
+                        signal: ctrl.signal,
+                        timeoutMs,
+                        onHeaderMsg: (message) => {
+                            if (!vs.closed && !ctrl.signal.aborted) {
+                                postEvent(vs, 'toolStatus', {
+                                    runId,
+                                    message: String(message || '')
+                                });
+                            }
+                        }
+                    }
+                );
+
+                const output = (result && result.output !== undefined) ? String(result.output) : '(no output)';
+                const aborted = !!(result?.aborted || ctrl.signal.aborted || runRec.abortedByUser);
+
+                const images = [];
+                if (Array.isArray(result?.images)) {
+                    for (const it of result.images) {
+                        if (!it) continue;
+                        if (typeof it === 'string' && it.startsWith('data:image/')) {
+                            images.push({ url: it, label: '' });
+                        } else if (typeof it.url === 'string' && it.url.startsWith('data:image/')) {
+                            images.push({ url: it.url, label: typeof it.label === 'string' ? it.label : '' });
+                        }
+                    }
+                }
+                if (images.length === 0 && typeof result?.image === 'string' && result.image.startsWith('data:image/')) {
+                    images.push({ url: result.image, label: '' });
+                }
+
+                const ok = !aborted && !output.startsWith('ERROR:');
+                const summary = (result && typeof result.summary === 'string' && result.summary)
+                    ? result.summary
+                    : (!ok && typeof window.summarizeToolError === 'function'
+                        ? (window.summarizeToolError(output) || '')
+                        : '');
+
+                if (!vs.closed) {
+                    postEvent(vs, 'toolDone', {
+                        runId,
+                        tool: toolName,
+                        ok,
+                        output,
+                        summary,
+                        images,
+                        elapsedMs: Math.round(performance.now() - startedAt),
+                        aborted
+                    });
+                }
+            } catch (err) {
+                if (!vs.closed) {
+                    const errMsg = (err && err.message) ? err.message : String(err);
+                    postEvent(vs, 'toolError', {
+                        runId,
+                        tool: toolName,
+                        error: errMsg,
+                        elapsedMs: Math.round(performance.now() - startedAt),
+                        aborted: !!(err?.aborted || ctrl.signal.aborted || runRec.abortedByUser)
+                    });
+                }
+            } finally {
+                if (vs.activeToolRuns && vs.activeToolRuns.get(runId) === runRec) {
+                    vs.activeToolRuns.delete(runId);
+                }
+                notifyBusyChanged();
+            }
+        })();
+
+        return { runId, tool: toolName, ioKind: info.ioKind };
     }
 
     function buildChatRequestBody(entry, messages, rawParams) {
@@ -332,7 +575,10 @@
             throw new Error(`Unsupported endpoint protocol for model "${entry.name}".`);
         }
 
-        const cleanMessages = sanitizeChatMessages(req.messages);
+        const { messages: cleanMessages, imageCount } = sanitizeChatMessages(req.messages);
+        if (imageCount > 0 && !entry.vision) {
+            throw new Error(`Step attaches ${imageCount} image(s), but "${entry.displayName || entry.name}" does not have vision enabled in Settings → Models.`);
+        }
         const requestBody = buildChatRequestBody(entry, cleanMessages, req.params);
         const targetUrl = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
         const reqUrl = entry.useProxy ? '/proxy' : targetUrl;
@@ -657,8 +903,10 @@ html, body {
     const TOKEN = ${JSON.stringify(token)};
     let reqId = 0;
     let streamSeq = 0;
+    let toolSeq = 0;
     const pending = new Map();
     const activeStreams = new Map();
+    const activeToolRuns = new Map();
     const listeners = {
         fileChanged: new Set(),
         themeChanged: new Set(),
@@ -768,6 +1016,40 @@ html, body {
                 }
                 return;
             }
+            if (msg.name === 'toolStatus') {
+                const p = msg.payload || {};
+                const t = activeToolRuns.get(p.runId);
+                if (t && t.onStatus) {
+                    try { t.onStatus(p); } catch (err) { console.error('[viewer toolStatus]', err); }
+                }
+                return;
+            }
+            if (msg.name === 'toolDone') {
+                const p = msg.payload || {};
+                const t = activeToolRuns.get(p.runId);
+                if (t) {
+                    activeToolRuns.delete(p.runId);
+                    if (t.onDone) {
+                        try { t.onDone(p); } catch (err) { console.error('[viewer toolDone]', err); }
+                    }
+                    t.resolve(p);
+                }
+                return;
+            }
+            if (msg.name === 'toolError') {
+                const p = msg.payload || {};
+                const t = activeToolRuns.get(p.runId);
+                if (t) {
+                    activeToolRuns.delete(p.runId);
+                    if (t.onError) {
+                        try { t.onError(p); } catch (err) { console.error('[viewer toolError]', err); }
+                    }
+                    const err = new Error(p.error || 'Tool run error');
+                    if (p.aborted) err.aborted = true;
+                    t.reject(err);
+                }
+                return;
+            }
             if (msg.name === 'themeChanged') {
                 applyTheme(msg.payload);
             } else if (msg.name === 'readOnlyChanged' && fileState) {
@@ -794,6 +1076,7 @@ html, body {
                 readBytes: () => callHost('readBytes'),
                 readRelatedText: (relPath, opts) => callHost('readRelatedText', [relPath, opts || {}]),
                 readRelatedBytes: (relPath, opts) => callHost('readRelatedBytes', [relPath, opts || {}]),
+                readRelatedImageDataUrl: (relPath, opts) => callHost('readRelatedImageDataUrl', [relPath, opts || {}]),
                 writeRelatedFile: (relPath, content, opts) => {
                     if (content instanceof Uint8Array) {
                         const copy = content.slice();
@@ -809,6 +1092,42 @@ html, body {
                 listModels: () => callHost('listModels'),
                 getActiveModel: () => callHost('getActiveModel'),
                 abortChat: (streamId) => callHost('abortChat', [streamId]),
+                listTools: () => callHost('listTools'),
+                requestToolApproval: (toolNames, opts) => callHost('requestToolApproval', [toolNames || [], opts || {}]),
+                revokeToolApproval: (grantId) => callHost('revokeToolApproval', [grantId]),
+                abortTool: (runId) => callHost('abortTool', [runId]),
+                runTool: (req, callbacks) => {
+                    const rid = 't_' + (++toolSeq) + '_' + Date.now().toString(36);
+                    const cbs = (callbacks && typeof callbacks === 'object') ? callbacks : {};
+                    let resolveFn, rejectFn;
+                    const promise = new Promise((resolve, reject) => {
+                        resolveFn = resolve;
+                        rejectFn = reject;
+                    });
+                    activeToolRuns.set(rid, {
+                        onStatus: typeof cbs.onStatus === 'function' ? cbs.onStatus : null,
+                        onDone: typeof cbs.onDone === 'function' ? cbs.onDone : null,
+                        onError: typeof cbs.onError === 'function' ? cbs.onError : null,
+                        resolve: resolveFn,
+                        reject: rejectFn
+                    });
+                    const payload = Object.assign({}, req || {}, { runId: rid });
+                    callHost('runTool', [payload]).catch((err) => {
+                        const entry = activeToolRuns.get(rid);
+                        if (!entry) return;
+                        activeToolRuns.delete(rid);
+                        const errMsg = (err && err.message) ? err.message : String(err);
+                        if (entry.onError) {
+                            try { entry.onError({ runId: rid, error: errMsg }); } catch (_) {}
+                        }
+                        entry.reject(new Error(errMsg));
+                    });
+                    return {
+                        runId: rid,
+                        abort: () => callHost('abortTool', [rid]),
+                        promise
+                    };
+                },
                 chatStream: (req, callbacks) => {
                     const sid = 's_' + (++streamSeq) + '_' + Date.now().toString(36);
                     const cbs = (callbacks && typeof callbacks === 'object') ? callbacks : {};
@@ -929,6 +1248,22 @@ html, body {
                 const bytes = await readWorkspaceBytes(res.path);
                 return { value: bytes, transfer: [bytes.buffer] };
             }
+            case 'readRelatedImageDataUrl': {
+                if (!hasCap('relatedFiles')) throw new Error('Viewer does not declare "relatedFiles" capability.');
+                const opts = (args[1] && typeof args[1] === 'object') ? args[1] : {};
+                const res = normalizeRelPath(vs.fp, args[0], opts);
+                if (res.error) throw new Error(res.error);
+                const guard = checkPathGuard(res.path);
+                if (guard) throw new Error(guard);
+                if (typeof window.readImageDataUrl !== 'function') {
+                    throw new Error('Workspace image reader is unavailable.');
+                }
+                const dataUrl = await window.readImageDataUrl(res.path);
+                if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+                    throw new Error(`"${res.path}" is not a readable image file in the workspace.`);
+                }
+                return { value: { dataUrl, path: res.path } };
+            }
             case 'writeRelatedFile': {
                 if (!hasCap('writeRelated')) throw new Error('Viewer does not declare "writeRelated" capability.');
                 if (window.isWorkspaceReadOnly?.()) throw new Error('Workspace is read-only.');
@@ -1024,6 +1359,144 @@ html, body {
                     rec.abortedByUser = true;
                     try { rec.ctrl.abort(); } catch (_) {}
                     vs.activeStreams.delete(sid);
+                    notifyBusyChanged();
+                    return { value: true };
+                }
+                return { value: false };
+            }
+            case 'listTools': {
+                if (!hasCap('tools')) throw new Error('Viewer does not declare "tools" capability.');
+                const all = typeof window.getAllTools === 'function'
+                    ? window.getAllTools()
+                    : Object.values(window.toolRegistry || {});
+                const list = all
+                    .filter(t => t && typeof t.name === 'string' && t.name)
+                    .map(t => toPublicToolInfo(inspectWorkspaceTool(t.name)))
+                    .sort((a, b) => a.name.localeCompare(b.name));
+                return { value: list };
+            }
+            case 'requestToolApproval': {
+                if (!hasCap('tools')) throw new Error('Viewer does not declare "tools" capability.');
+                const rawNames = Array.isArray(args[0]) ? args[0] : [];
+                const opts = (args[1] && typeof args[1] === 'object') ? args[1] : {};
+                const uniqueNames = [];
+                const seen = new Set();
+                for (const n of rawNames) {
+                    const s = typeof n === 'string' ? n.trim() : '';
+                    if (s && !seen.has(s)) {
+                        seen.add(s);
+                        uniqueNames.push(s);
+                    }
+                }
+                if (!uniqueNames.length) {
+                    return { value: { approved: true, grantId: null, grantedTools: [] } };
+                }
+
+                const readOnly = !!window.isWorkspaceReadOnly?.();
+                const missing = [];
+                const broken = [];
+                const blockedNever = [];
+                const readOnlyBlocked = [];
+                const askTools = [];
+
+                for (const name of uniqueNames) {
+                    const info = inspectWorkspaceTool(name);
+                    if (!info.exists) {
+                        missing.push(name);
+                    } else if (info.error) {
+                        broken.push({ name, error: info.error });
+                    } else if (info.permission === 'never') {
+                        blockedNever.push(name);
+                    } else if (readOnly && info.ioKind !== 'read') {
+                        readOnlyBlocked.push({ name, ioKind: info.ioKind });
+                    } else if (info.permission === 'ask') {
+                        askTools.push(info);
+                    }
+                }
+
+                if (missing.length || broken.length || blockedNever.length || readOnlyBlocked.length) {
+                    const reasons = [];
+                    if (missing.length) {
+                        reasons.push(`Not installed: ${missing.join(', ')} (install in Settings → Tools / MCP)`);
+                    }
+                    if (broken.length) {
+                        reasons.push(`Broken: ${broken.map(b => `${b.name} (${b.error})`).join(', ')}`);
+                    }
+                    if (blockedNever.length) {
+                        reasons.push(`Disabled (never): ${blockedNever.join(', ')} (change in Settings → Security)`);
+                    }
+                    if (readOnlyBlocked.length) {
+                        reasons.push(`Blocked in read-only workspace: ${readOnlyBlocked.map(b => `${b.name} (${b.ioKind})`).join(', ')}`);
+                    }
+                    return {
+                        value: {
+                            approved: false,
+                            blocked: true,
+                            error: reasons.join('; '),
+                            missing,
+                            broken: broken.map(b => b.name),
+                            never: blockedNever,
+                            readOnlyBlocked: readOnlyBlocked.map(b => b.name)
+                        }
+                    };
+                }
+
+                if (askTools.length > 0) {
+                    const wfLabel = (typeof opts.title === 'string' && opts.title.trim())
+                        ? `${opts.title.trim()} (${vs.fp})`
+                        : vs.fp;
+                    const lines = [
+                        'Allow tools for this workflow run?',
+                        '',
+                        `Workflow: ${wfLabel}`
+                    ];
+                    if (typeof opts.scopeLabel === 'string' && opts.scopeLabel.trim()) {
+                        lines.push(`Scope: ${opts.scopeLabel.trim()}`);
+                    }
+                    lines.push('', 'Tools requesting permission:');
+                    for (const t of askTools) {
+                        lines.push(`• ${t.name} (${t.ioKind})`);
+                    }
+                    lines.push('', 'Approval applies only to this run and is revoked automatically when it finishes or stops.');
+
+                    const confirmed = typeof window.confirmDialog === 'function'
+                        ? await window.confirmDialog(lines.join('\n'), {
+                            confirmLabel: 'Allow for This Run',
+                            cancelLabel: 'Cancel',
+                            danger: askTools.some(t => t.ioKind !== 'read')
+                        })
+                        : false;
+
+                    if (!confirmed || vs.closed) {
+                        return { value: { approved: false, cancelled: true } };
+                    }
+                }
+
+                const grantId = 'tg_' + makeToken();
+                if (!vs.toolGrants) vs.toolGrants = new Map();
+                vs.toolGrants.set(grantId, new Set(uniqueNames));
+                return { value: { approved: true, grantId, grantedTools: uniqueNames } };
+            }
+            case 'revokeToolApproval': {
+                if (!hasCap('tools')) throw new Error('Viewer does not declare "tools" capability.');
+                const grantId = typeof args[0] === 'string' ? args[0].trim() : '';
+                if (grantId && vs.toolGrants) {
+                    vs.toolGrants.delete(grantId);
+                }
+                return { value: true };
+            }
+            case 'runTool': {
+                if (!hasCap('tools')) throw new Error('Viewer does not declare "tools" capability.');
+                return { value: startViewerToolRun(vs, args[0]) };
+            }
+            case 'abortTool': {
+                if (!hasCap('tools')) throw new Error('Viewer does not declare "tools" capability.');
+                const rid = String(args[0] || '');
+                const rec = vs.activeToolRuns?.get(rid);
+                if (rec) {
+                    rec.abortedByUser = true;
+                    try { rec.ctrl.abort(); } catch (_) {}
+                    vs.activeToolRuns.delete(rid);
                     notifyBusyChanged();
                     return { value: true };
                 }
@@ -1265,6 +1738,16 @@ html, body {
             }
             vs.activeStreams.clear();
         }
+        if (vs.activeToolRuns && vs.activeToolRuns.size > 0) {
+            for (const rec of vs.activeToolRuns.values()) {
+                rec.abortedByUser = true;
+                try { rec.ctrl.abort(); } catch (_) {}
+            }
+            vs.activeToolRuns.clear();
+        }
+        if (vs.toolGrants) {
+            vs.toolGrants.clear();
+        }
         if (vs.iframe && vs.iframe.contentWindow) {
             try {
                 vs.iframe.contentWindow.postMessage({
@@ -1332,6 +1815,8 @@ html, body {
                 lastUsedAt: Date.now(),
                 _suppressEcho: false,
                 activeStreams: new Map(),
+                activeToolRuns: new Map(),
+                toolGrants: new Map(),
                 busy: false
             };
             views.set(filepath, vs);
