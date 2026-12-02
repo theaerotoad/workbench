@@ -15,7 +15,7 @@
         '--font-mono', '--font-sans'
     ];
 
-    // filepath -> { fp, viewerId, iframe, token, ready, actions, dirty, closed, lastUsedAt, _suppressEcho }
+    // filepath -> { fp, viewerId, iframe, token, ready, actions, dirty, closed, lastUsedAt, _suppressEcho, activeStreams }
     const views = new Map();
     let activeKey = null;
     let messageBound = false;
@@ -42,13 +42,16 @@
         return { theme, vars };
     }
 
-    function normalizeRelPath(baseFile, relPath) {
+    function normalizeRelPath(baseFile, relPath, opts = {}) {
         if (typeof relPath !== 'string' || !relPath.trim()) return { error: 'Path is required.' };
         const raw = relPath.trim().replace(/\\/g, '/');
         if (raw.includes('\0') || /[\x00-\x1f]/.test(raw)) return { error: 'Invalid characters in path.' };
 
+        const rootRelative = !!(opts && opts.rootRelative);
         const baseDir = baseFile.includes('/') ? baseFile.slice(0, baseFile.lastIndexOf('/')) : '';
-        const combined = raw.startsWith('/') ? raw.slice(1) : (baseDir ? `${baseDir}/${raw}` : raw);
+        const combined = (rootRelative || raw.startsWith('/'))
+            ? raw.replace(/^\/+/, '')
+            : (baseDir ? `${baseDir}/${raw}` : raw);
         const segs = [];
         for (const seg of combined.split('/')) {
             if (!seg || seg === '.') continue;
@@ -61,6 +64,21 @@
         }
         if (!segs.length) return { error: 'Empty path.' };
         return { path: segs.join('/') };
+    }
+
+    function normalizeDirPrefix(baseFile, rawPrefix, opts = {}) {
+        if (typeof rawPrefix !== 'string') return { prefix: '' };
+        const trimmed = rawPrefix.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+        if (!trimmed || trimmed === '.' || trimmed === '/') {
+            if (opts && opts.relative && !trimmed.startsWith('/')) {
+                const baseDir = baseFile.includes('/') ? baseFile.slice(0, baseFile.lastIndexOf('/')) : '';
+                return { prefix: baseDir };
+            }
+            return { prefix: '' };
+        }
+        const res = normalizeRelPath(baseFile, trimmed, { rootRelative: !(opts && opts.relative) });
+        if (res.error) return { error: res.error };
+        return { prefix: res.path };
     }
 
     function checkPathGuard(fp) {
@@ -86,6 +104,462 @@
         return (window.registry && window.registry.files && typeof window.registry.files[fp] === 'string')
             ? window.registry.files[fp]
             : '';
+    }
+
+    async function readRelatedWorkspaceText(fp) {
+        if (typeof window.monacoModels !== 'undefined' && window.monacoModels && window.monacoModels.has(fp)) {
+            return window.monacoModels.get(fp).getValue();
+        }
+        const meta = window.registry?.meta?.[fp];
+        if (meta && meta.kind === 'directory') {
+            throw new Error(`Path is a directory: ${fp}`);
+        }
+        if (window.rootHandle) {
+            if (!meta && typeof window.fileExistsOnDisk === 'function' && !(await window.fileExistsOnDisk(fp))) {
+                throw new Error(`File not found: ${fp}`);
+            }
+            if (typeof window.readFileContent === 'function') {
+                return await window.readFileContent(fp, { throwOnError: true });
+            }
+        }
+        if (window.registry && window.registry.files && typeof window.registry.files[fp] === 'string') {
+            return window.registry.files[fp];
+        }
+        throw new Error(`File not found: ${fp}`);
+    }
+
+    function redactSecret(text, secret) {
+        const str = String(text ?? '');
+        return secret ? str.split(secret).join('[redacted]') : str;
+    }
+
+    function toPublicModelInfo(entry) {
+        if (!entry) return null;
+        return {
+            id: entry.id || entry.uuid || `${entry.providerName || ''}::${entry.name || ''}`,
+            uuid: entry.uuid || '',
+            provider: entry.providerName || '',
+            name: entry.name || '',
+            displayName: entry.displayName || entry.name || '',
+            contextWindow: entry.contextWindow || 0,
+            vision: !!entry.vision
+        };
+    }
+
+    function resolveActiveModelEntry() {
+        const info = typeof window.getCurrentModelInfo === 'function' ? window.getCurrentModelInfo() : null;
+        if (!info || !info.model) return null;
+        const matched = window.findModelEntry?.(info.providerName, info.model)
+            || window.findModelEntryFlexible?.(info.providerName, info.model)
+            || null;
+        if (matched) return matched;
+        return {
+            id: `${info.providerName || ''}::${info.model}`,
+            uuid: '',
+            providerName: info.providerName || '',
+            name: info.model,
+            displayName: info.displayName || info.model,
+            url: info.url || '',
+            key: info.key || '',
+            contextWindow: info.contextWindow || 0,
+            vision: !!info.vision,
+            useProxy: !!info.useProxy
+        };
+    }
+
+    function resolveViewerModelEntry(modelSpec) {
+        if (!modelSpec || modelSpec === 'active') {
+            const active = resolveActiveModelEntry();
+            if (!active) throw new Error('No active model is configured. Check Settings → Models.');
+            return active;
+        }
+        const spec = String(modelSpec).trim();
+        if (!spec || spec.toLowerCase() === 'active') {
+            return resolveViewerModelEntry('active');
+        }
+        let entry = window.findModelEntryById?.(spec) || null;
+        if (!entry && spec.includes('::')) {
+            const idx = spec.indexOf('::');
+            entry = window.findModelEntryFlexible?.(spec.slice(0, idx), spec.slice(idx + 2)) || null;
+        }
+        if (!entry && spec.includes('/')) {
+            const idx = spec.indexOf('/');
+            const provPart = spec.slice(0, idx).trim();
+            const modPart = spec.slice(idx + 1).trim();
+            const all = typeof window.getAllModelEntries === 'function' ? window.getAllModelEntries() : [];
+            const pLower = provPart.toLowerCase();
+            const mLower = modPart.toLowerCase();
+            entry = all.find(e =>
+                e.providerName.toLowerCase() === pLower &&
+                (e.name.toLowerCase() === mLower || (e.displayName || '').toLowerCase() === mLower)
+            ) || null;
+        }
+        if (!entry) {
+            entry = window.findModelEntryFlexible?.('', spec) || null;
+        }
+        if (!entry) {
+            throw new Error(`Model "${spec}" was not found in Settings → Models.`);
+        }
+        return entry;
+    }
+
+    function sanitizeChatMessages(rawMessages) {
+        if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
+            throw new Error('chatStream requires a non-empty messages array.');
+        }
+        const allowedRoles = new Set(['system', 'user', 'assistant']);
+        const out = [];
+        for (const m of rawMessages) {
+            if (!m || typeof m !== 'object') throw new Error('Each message must be an object.');
+            const role = String(m.role || '').trim().toLowerCase();
+            if (!allowedRoles.has(role)) {
+                throw new Error(`Unsupported message role: "${m.role}". Allowed: system, user, assistant.`);
+            }
+            const content = typeof m.content === 'string' ? m.content : String(m.content ?? '');
+            out.push({ role, content });
+        }
+        return out;
+    }
+
+    function buildChatRequestBody(entry, messages, rawParams) {
+        const body = {
+            model: entry.name,
+            messages,
+            stream: true,
+            stream_options: { include_usage: true }
+        };
+        const params = (rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)) ? rawParams : {};
+
+        if (typeof params.temperature === 'number' && Number.isFinite(params.temperature)) {
+            body.temperature = params.temperature;
+        }
+        if (typeof params.top_p === 'number' && Number.isFinite(params.top_p)) {
+            body.top_p = params.top_p;
+        }
+        if (typeof params.max_completion_tokens === 'number' && Number.isFinite(params.max_completion_tokens) && params.max_completion_tokens > 0) {
+            body.max_completion_tokens = Math.floor(params.max_completion_tokens);
+        }
+        if (typeof params.max_tokens === 'number' && Number.isFinite(params.max_tokens) && params.max_tokens > 0) {
+            body.max_tokens = Math.floor(params.max_tokens);
+        }
+        if (typeof params.reasoning_effort === 'string' && params.reasoning_effort.trim()) {
+            body.reasoning_effort = params.reasoning_effort.trim().toLowerCase();
+        }
+        if (typeof params.stop === 'string' && params.stop.length > 0) {
+            body.stop = params.stop;
+        } else if (Array.isArray(params.stop) && params.stop.length > 0) {
+            body.stop = params.stop.map(s => String(s));
+        }
+        if (params.response_format && typeof params.response_format === 'object' && !Array.isArray(params.response_format)) {
+            body.response_format = params.response_format;
+        }
+        if (typeof params.presence_penalty === 'number' && Number.isFinite(params.presence_penalty)) {
+            body.presence_penalty = params.presence_penalty;
+        }
+        if (typeof params.frequency_penalty === 'number' && Number.isFinite(params.frequency_penalty)) {
+            body.frequency_penalty = params.frequency_penalty;
+        }
+        if (typeof params.seed === 'number' && Number.isFinite(params.seed)) {
+            body.seed = Math.floor(params.seed);
+        }
+
+        if (params.extra && typeof params.extra === 'object' && !Array.isArray(params.extra)) {
+            for (const [k, v] of Object.entries(params.extra)) {
+                if (k === 'model' || k === 'messages' || v === undefined) continue;
+                body[k] = v;
+            }
+        }
+
+        if (body.stream === false) {
+            delete body.stream_options;
+        }
+        return body;
+    }
+
+    function extractUsageFromPayload(json, prevUsage) {
+        if (!json || typeof json !== 'object') return prevUsage || null;
+        if (json.usage && typeof json.usage === 'object') {
+            return {
+                prompt_tokens: json.usage.prompt_tokens ?? prevUsage?.prompt_tokens ?? 0,
+                completion_tokens: json.usage.completion_tokens ?? prevUsage?.completion_tokens ?? 0,
+                total_tokens: json.usage.total_tokens ?? (
+                    (json.usage.prompt_tokens ?? prevUsage?.prompt_tokens ?? 0) +
+                    (json.usage.completion_tokens ?? prevUsage?.completion_tokens ?? 0)
+                )
+            };
+        }
+        if (json.timings && typeof json.timings === 'object') {
+            const promptN = json.timings.prompt_n || prevUsage?.prompt_tokens || 0;
+            const predictedN = json.timings.predicted_n || 0;
+            return {
+                prompt_tokens: promptN,
+                completion_tokens: predictedN,
+                total_tokens: promptN + predictedN
+            };
+        }
+        return prevUsage || null;
+    }
+
+    function startViewerChatStream(vs, req) {
+        if (!req || typeof req !== 'object') {
+            throw new Error('chatStream requires a request object.');
+        }
+        const entry = resolveViewerModelEntry(req.model);
+        const base = String(entry.url || '').trim().replace(/\/+$/, '');
+        if (!base) {
+            throw new Error(`No endpoint URL configured for model "${entry.name || 'unknown'}" (${entry.providerName || 'unknown provider'}). Check Settings → Models.`);
+        }
+        let baseUrl;
+        try {
+            baseUrl = new URL(base);
+        } catch (_) {
+            throw new Error(`Invalid endpoint URL for model "${entry.name}" (${entry.providerName}).`);
+        }
+        if (baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') {
+            throw new Error(`Unsupported endpoint protocol for model "${entry.name}".`);
+        }
+
+        const cleanMessages = sanitizeChatMessages(req.messages);
+        const requestBody = buildChatRequestBody(entry, cleanMessages, req.params);
+        const targetUrl = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
+        const reqUrl = entry.useProxy ? '/proxy' : targetUrl;
+        const headers = { 'Content-Type': 'application/json' };
+        if (entry.key) headers['Authorization'] = `Bearer ${entry.key}`;
+        if (entry.useProxy) headers['x-proxy-target'] = targetUrl;
+
+        const streamId = (typeof req.streamId === 'string' && req.streamId.trim())
+            ? req.streamId.trim()
+            : makeToken();
+        const publicModel = toPublicModelInfo(entry);
+
+        if (!vs.activeStreams) vs.activeStreams = new Map();
+        const prev = vs.activeStreams.get(streamId);
+        if (prev) {
+            try { prev.abortedByUser = true; prev.ctrl.abort(); } catch (_) {}
+            vs.activeStreams.delete(streamId);
+        }
+
+        const ctrl = new AbortController();
+        const streamRec = { ctrl, abortedByUser: false };
+        vs.activeStreams.set(streamId, streamRec);
+
+        const startedAt = performance.now();
+
+        (async () => {
+            let fullText = '';
+            let fullReasoning = '';
+            let latestUsage = null;
+            let finishReason = null;
+
+            try {
+                let resp;
+                try {
+                    resp = await fetch(reqUrl, {
+                        method: 'POST',
+                        headers,
+                        signal: ctrl.signal,
+                        body: JSON.stringify(requestBody)
+                    });
+                } catch (fetchErr) {
+                    if (fetchErr && fetchErr.name === 'AbortError') {
+                        if (!vs.closed) {
+                            postEvent(vs, 'chatDone', {
+                                streamId,
+                                text: fullText,
+                                reasoning: fullReasoning,
+                                usage: latestUsage,
+                                finishReason: 'abort',
+                                elapsedMs: Math.round(performance.now() - startedAt),
+                                model: publicModel,
+                                aborted: true
+                            });
+                        }
+                        return;
+                    }
+                    throw new Error(`Connection reset or server unreachable for model "${entry.name}" (${entry.providerName}). Verify endpoint is running and proxy/CORS settings are configured.`);
+                }
+
+                if (!resp.ok) {
+                    let detail = '';
+                    try {
+                        const rawText = await resp.text();
+                        try {
+                            const errJson = JSON.parse(rawText);
+                            detail = errJson.error?.message || (typeof errJson.error === 'string' ? errJson.error : '') || rawText.slice(0, 600);
+                        } catch (_) {
+                            detail = rawText.slice(0, 600);
+                        }
+                    } catch (_) {}
+                    detail = redactSecret(detail || resp.statusText || '', entry.key).trim();
+                    const errMsg = `HTTP ${resp.status}${detail ? ': ' + detail : ''}`;
+                    if (!vs.closed) {
+                        postEvent(vs, 'chatError', {
+                            streamId,
+                            error: errMsg,
+                            status: resp.status,
+                            elapsedMs: Math.round(performance.now() - startedAt)
+                        });
+                    }
+                    return;
+                }
+
+                const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+                if (requestBody.stream === false || contentType.includes('application/json') || !resp.body) {
+                    const rawText = await resp.text();
+                    let json;
+                    try {
+                        json = JSON.parse(rawText);
+                    } catch (_) {
+                        throw new Error(`Invalid JSON response from model endpoint: ${redactSecret(rawText.slice(0, 300), entry.key)}`);
+                    }
+                    if (json.error) {
+                        const msg = json.error.message || (typeof json.error === 'string' ? json.error : JSON.stringify(json.error));
+                        throw new Error(redactSecret(msg, entry.key));
+                    }
+                    const choice = json.choices && json.choices[0];
+                    const msgObj = (choice && choice.message) || {};
+                    fullText = typeof msgObj.content === 'string' ? msgObj.content : '';
+                    fullReasoning = typeof msgObj.reasoning_content === 'string'
+                        ? msgObj.reasoning_content
+                        : (typeof msgObj.reasoning === 'string'
+                            ? msgObj.reasoning
+                            : (typeof msgObj.thinking === 'string' ? msgObj.thinking : ''));
+                    latestUsage = extractUsageFromPayload(json, latestUsage);
+                    finishReason = (choice && choice.finish_reason) || 'stop';
+
+                    if (!vs.closed) {
+                        if (fullText || fullReasoning) {
+                            postEvent(vs, 'chatChunk', {
+                                streamId,
+                                delta: fullText,
+                                reasoningDelta: fullReasoning
+                            });
+                        }
+                        postEvent(vs, 'chatDone', {
+                            streamId,
+                            text: fullText,
+                            reasoning: fullReasoning,
+                            usage: latestUsage,
+                            finishReason,
+                            elapsedMs: Math.round(performance.now() - startedAt),
+                            model: publicModel,
+                            aborted: false
+                        });
+                    }
+                    return;
+                }
+
+                const reader = resp.body.getReader();
+                const decoder = new TextDecoder();
+                let sseBuffer = '';
+
+                const processSseLine = (rawLine) => {
+                    const line = rawLine.trim();
+                    if (!line.startsWith('data:')) return;
+                    const dataStr = line.replace(/^data:\s*/, '').trim();
+                    if (!dataStr || dataStr === '[DONE]') return;
+                    let json;
+                    try {
+                        json = JSON.parse(dataStr);
+                    } catch (_) {
+                        return;
+                    }
+                    if (json.error) {
+                        const msg = json.error.message || (typeof json.error === 'string' ? json.error : JSON.stringify(json.error));
+                        const err = new Error(redactSecret(msg, entry.key));
+                        err.__sseFatal = true;
+                        throw err;
+                    }
+                    latestUsage = extractUsageFromPayload(json, latestUsage);
+                    if (!json.choices || !json.choices.length) return;
+                    const choice = json.choices[0];
+                    if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
+                        finishReason = choice.finish_reason;
+                    }
+                    const delta = choice.delta;
+                    if (!delta) return;
+                    const deltaText = typeof delta.content === 'string' ? delta.content : '';
+                    const reasoningDelta = typeof delta.reasoning_content === 'string'
+                        ? delta.reasoning_content
+                        : (typeof delta.reasoning === 'string'
+                            ? delta.reasoning
+                            : (typeof delta.thinking === 'string' ? delta.thinking : ''));
+                    if (deltaText) fullText += deltaText;
+                    if (reasoningDelta) fullReasoning += reasoningDelta;
+                    if ((deltaText || reasoningDelta) && !vs.closed) {
+                        postEvent(vs, 'chatChunk', {
+                            streamId,
+                            delta: deltaText,
+                            reasoningDelta
+                        });
+                    }
+                };
+
+                while (true) {
+                    if (ctrl.signal.aborted || vs.closed) {
+                        try { reader.cancel(); } catch (_) {}
+                        break;
+                    }
+                    let chunk;
+                    try {
+                        chunk = await reader.read();
+                    } catch (readErr) {
+                        if (ctrl.signal.aborted || (readErr && readErr.name === 'AbortError')) {
+                            break;
+                        }
+                        throw readErr;
+                    }
+                    const { done, value } = chunk;
+                    if (done) break;
+                    sseBuffer += decoder.decode(value, { stream: true });
+                    const lines = sseBuffer.split('\n');
+                    sseBuffer = lines.pop() || '';
+                    for (const rawLine of lines) {
+                        processSseLine(rawLine);
+                    }
+                }
+
+                if (!ctrl.signal.aborted && !vs.closed) {
+                    const tail = decoder.decode();
+                    if (tail) sseBuffer += tail;
+                    if (sseBuffer.trim()) {
+                        for (const rawLine of sseBuffer.split('\n')) {
+                            processSseLine(rawLine);
+                        }
+                    }
+                }
+
+                if (!vs.closed) {
+                    const wasAborted = !!(ctrl.signal.aborted || streamRec.abortedByUser);
+                    postEvent(vs, 'chatDone', {
+                        streamId,
+                        text: fullText,
+                        reasoning: fullReasoning,
+                        usage: latestUsage,
+                        finishReason: wasAborted ? 'abort' : (finishReason || 'stop'),
+                        elapsedMs: Math.round(performance.now() - startedAt),
+                        model: publicModel,
+                        aborted: wasAborted
+                    });
+                }
+            } catch (err) {
+                if (!vs.closed) {
+                    const errMsg = redactSecret((err && err.message) ? err.message : String(err), entry.key);
+                    postEvent(vs, 'chatError', {
+                        streamId,
+                        error: errMsg,
+                        status: err && typeof err.status === 'number' ? err.status : null,
+                        elapsedMs: Math.round(performance.now() - startedAt)
+                    });
+                }
+            } finally {
+                if (vs.activeStreams && vs.activeStreams.get(streamId) === streamRec) {
+                    vs.activeStreams.delete(streamId);
+                }
+            }
+        })();
+
+        return { streamId, model: publicModel };
     }
 
     async function readWorkspaceBytes(fp) {
@@ -167,7 +641,9 @@ html, body {
     "use strict";
     const TOKEN = ${JSON.stringify(token)};
     let reqId = 0;
+    let streamSeq = 0;
     const pending = new Map();
+    const activeStreams = new Map();
     const listeners = {
         fileChanged: new Set(),
         themeChanged: new Set(),
@@ -243,6 +719,40 @@ html, body {
         }
 
         if (msg.type === 'event') {
+            if (msg.name === 'chatChunk') {
+                const p = msg.payload || {};
+                const s = activeStreams.get(p.streamId);
+                if (s && s.onChunk) {
+                    try { s.onChunk(p); } catch (err) { console.error('[viewer chatChunk]', err); }
+                }
+                return;
+            }
+            if (msg.name === 'chatDone') {
+                const p = msg.payload || {};
+                const s = activeStreams.get(p.streamId);
+                if (s) {
+                    activeStreams.delete(p.streamId);
+                    if (s.onDone) {
+                        try { s.onDone(p); } catch (err) { console.error('[viewer chatDone]', err); }
+                    }
+                    s.resolve(p);
+                }
+                return;
+            }
+            if (msg.name === 'chatError') {
+                const p = msg.payload || {};
+                const s = activeStreams.get(p.streamId);
+                if (s) {
+                    activeStreams.delete(p.streamId);
+                    if (s.onError) {
+                        try { s.onError(p); } catch (err) { console.error('[viewer chatError]', err); }
+                    }
+                    const err = new Error(p.error || 'Chat stream error');
+                    if (p.status != null) err.status = p.status;
+                    s.reject(err);
+                }
+                return;
+            }
             if (msg.name === 'themeChanged') {
                 applyTheme(msg.payload);
             } else if (msg.name === 'readOnlyChanged' && fileState) {
@@ -267,8 +777,55 @@ html, body {
                 file: fileState,
                 readText: () => callHost('readText'),
                 readBytes: () => callHost('readBytes'),
-                readRelatedText: (relPath) => callHost('readRelatedText', [relPath]),
-                readRelatedBytes: (relPath) => callHost('readRelatedBytes', [relPath]),
+                readRelatedText: (relPath, opts) => callHost('readRelatedText', [relPath, opts || {}]),
+                readRelatedBytes: (relPath, opts) => callHost('readRelatedBytes', [relPath, opts || {}]),
+                writeRelatedFile: (relPath, content, opts) => {
+                    if (content instanceof Uint8Array) {
+                        const copy = content.slice();
+                        return callHost('writeRelatedFile', [relPath, copy, opts || {}], [copy.buffer]);
+                    }
+                    if (content instanceof ArrayBuffer) {
+                        const copy = content.slice(0);
+                        return callHost('writeRelatedFile', [relPath, new Uint8Array(copy), opts || {}], [copy]);
+                    }
+                    return callHost('writeRelatedFile', [relPath, content, opts || {}]);
+                },
+                listFiles: (opts) => callHost('listFiles', [opts || {}]),
+                listModels: () => callHost('listModels'),
+                getActiveModel: () => callHost('getActiveModel'),
+                abortChat: (streamId) => callHost('abortChat', [streamId]),
+                chatStream: (req, callbacks) => {
+                    const sid = 's_' + (++streamSeq) + '_' + Date.now().toString(36);
+                    const cbs = (callbacks && typeof callbacks === 'object') ? callbacks : {};
+                    let resolveFn, rejectFn;
+                    const promise = new Promise((resolve, reject) => {
+                        resolveFn = resolve;
+                        rejectFn = reject;
+                    });
+                    activeStreams.set(sid, {
+                        onChunk: typeof cbs.onChunk === 'function' ? cbs.onChunk : null,
+                        onDone: typeof cbs.onDone === 'function' ? cbs.onDone : null,
+                        onError: typeof cbs.onError === 'function' ? cbs.onError : null,
+                        resolve: resolveFn,
+                        reject: rejectFn
+                    });
+                    const payload = Object.assign({}, req || {}, { streamId: sid });
+                    callHost('chatStream', [payload]).catch((err) => {
+                        const entry = activeStreams.get(sid);
+                        if (!entry) return;
+                        activeStreams.delete(sid);
+                        const errMsg = (err && err.message) ? err.message : String(err);
+                        if (entry.onError) {
+                            try { entry.onError({ streamId: sid, error: errMsg }); } catch (_) {}
+                        }
+                        entry.reject(new Error(errMsg));
+                    });
+                    return {
+                        streamId: sid,
+                        abort: () => callHost('abortChat', [sid]),
+                        promise
+                    };
+                },
                 updateContent: (text, opts) => callHost('updateContent', [text, opts || {}]),
                 writeFile: (content) => {
                     if (content instanceof Uint8Array) {
@@ -339,20 +896,121 @@ html, body {
             }
             case 'readRelatedText': {
                 if (!hasCap('relatedFiles')) throw new Error('Viewer does not declare "relatedFiles" capability.');
-                const res = normalizeRelPath(vs.fp, args[0]);
+                const opts = (args[1] && typeof args[1] === 'object') ? args[1] : {};
+                const res = normalizeRelPath(vs.fp, args[0], opts);
                 if (res.error) throw new Error(res.error);
                 const guard = checkPathGuard(res.path);
                 if (guard) throw new Error(guard);
-                return { value: await readWorkspaceText(res.path) };
+                return { value: await readRelatedWorkspaceText(res.path) };
             }
             case 'readRelatedBytes': {
                 if (!hasCap('relatedFiles')) throw new Error('Viewer does not declare "relatedFiles" capability.');
-                const res = normalizeRelPath(vs.fp, args[0]);
+                const opts = (args[1] && typeof args[1] === 'object') ? args[1] : {};
+                const res = normalizeRelPath(vs.fp, args[0], opts);
                 if (res.error) throw new Error(res.error);
                 const guard = checkPathGuard(res.path);
                 if (guard) throw new Error(guard);
                 const bytes = await readWorkspaceBytes(res.path);
                 return { value: bytes, transfer: [bytes.buffer] };
+            }
+            case 'writeRelatedFile': {
+                if (!hasCap('writeRelated')) throw new Error('Viewer does not declare "writeRelated" capability.');
+                if (window.isWorkspaceReadOnly?.()) throw new Error('Workspace is read-only.');
+                const opts = (args[2] && typeof args[2] === 'object') ? args[2] : {};
+                const res = normalizeRelPath(vs.fp, args[0], opts);
+                if (res.error) throw new Error(res.error);
+                const targetPath = res.path;
+                const guard = checkPathGuard(targetPath);
+                if (guard) throw new Error(guard);
+                if (window.registry?.meta?.[targetPath]?.kind === 'directory') {
+                    throw new Error(`Cannot write to directory: ${targetPath}`);
+                }
+                const rawContent = args[1];
+                const isBin = (rawContent instanceof Uint8Array)
+                    || (rawContent instanceof ArrayBuffer)
+                    || (typeof Blob !== 'undefined' && rawContent instanceof Blob);
+                const content = isBin ? rawContent : String(rawContent ?? '');
+
+                if (opts.sidecar === true) {
+                    if (window.fs && typeof window.fs.ensureParentDirs === 'function') {
+                        await window.fs.ensureParentDirs(targetPath, { track: false });
+                    }
+                    await window.rawWrite(targetPath, content);
+                    if (!isBin && window.registry?.meta?.[targetPath]) {
+                        window.registry.meta[targetPath].size = new TextEncoder().encode(content).byteLength;
+                        window.registry.meta[targetPath].mtime = Date.now() / 1000;
+                    }
+                    if (!isBin && typeof window.monacoModels !== 'undefined' && window.monacoModels && window.monacoModels.has(targetPath)) {
+                        const model = window.monacoModels.get(targetPath);
+                        if (typeof window.setModelFromDisk === 'function') {
+                            window.setModelFromDisk(targetPath, model, content);
+                        }
+                    }
+                    window.renderExplorerTree?.();
+                    window.updateStatusInfo?.();
+                } else {
+                    const writeRes = await window.writeDisk(targetPath, content);
+                    if (writeRes && writeRes.output && writeRes.output.startsWith('ERROR:')) {
+                        throw new Error(writeRes.output);
+                    }
+                }
+                if (targetPath !== vs.fp) {
+                    notifyFileChanged(targetPath, 'viewer');
+                }
+                return { value: { path: targetPath } };
+            }
+            case 'listFiles': {
+                if (!hasCap('listFiles')) throw new Error('Viewer does not declare "listFiles" capability.');
+                const opts = (args[0] && typeof args[0] === 'object') ? args[0] : {};
+                const prefRes = normalizeDirPrefix(vs.fp, opts.prefix, opts);
+                if (prefRes.error) throw new Error(prefRes.error);
+                const prefix = prefRes.prefix;
+                const exts = Array.isArray(opts.extensions)
+                    ? opts.extensions
+                        .filter(x => typeof x === 'string' && x.trim())
+                        .map(x => {
+                            const s = x.trim().toLowerCase();
+                            return s.startsWith('.') ? s : '.' + s;
+                        })
+                    : null;
+
+                const metaMap = window.registry?.meta || {};
+                const list = Object.keys(metaMap).filter(f => {
+                    if (metaMap[f]?.kind !== 'file') return false;
+                    if (checkPathGuard(f)) return false;
+                    if (prefix && f !== prefix && !f.startsWith(prefix + '/')) return false;
+                    if (exts && exts.length > 0) {
+                        const lower = f.toLowerCase();
+                        if (!exts.some(ext => lower.endsWith(ext))) return false;
+                    }
+                    return true;
+                }).sort();
+                return { value: list };
+            }
+            case 'listModels': {
+                if (!hasCap('model')) throw new Error('Viewer does not declare "model" capability.');
+                const entries = typeof window.getAllModelEntries === 'function' ? window.getAllModelEntries() : [];
+                return { value: entries.map(toPublicModelInfo) };
+            }
+            case 'getActiveModel': {
+                if (!hasCap('model')) throw new Error('Viewer does not declare "model" capability.');
+                return { value: toPublicModelInfo(resolveActiveModelEntry()) };
+            }
+            case 'chatStream': {
+                if (!hasCap('model')) throw new Error('Viewer does not declare "model" capability.');
+                return { value: startViewerChatStream(vs, args[0]) };
+            }
+            case 'abortChat': {
+                if (!hasCap('model')) throw new Error('Viewer does not declare "model" capability.');
+                const sid = String(args[0] || '');
+                const rec = vs.activeStreams?.get(sid);
+                if (rec) {
+                    rec.abortedByUser = true;
+                    try { rec.ctrl.abort(); } catch (_) {}
+                    vs.activeStreams.delete(sid);
+                    return { value: true };
+                }
+                return { value: false };
             }
             case 'updateContent': {
                 if (!hasCap('write')) throw new Error('Viewer does not declare "write" capability.');
@@ -463,12 +1121,13 @@ html, body {
                 throw new Error('Clipboard API unavailable.');
             }
             case 'openFile': {
-                const res = normalizeRelPath(vs.fp, args[0]);
+                const opts = (args[1] && typeof args[1] === 'object') ? args[1] : {};
+                const res = normalizeRelPath(vs.fp, args[0], opts);
                 if (res.error) throw new Error(res.error);
                 const guard = checkPathGuard(res.path);
                 if (guard) throw new Error(guard);
                 if (typeof window.openFileTab === 'function') {
-                    await window.openFileTab(res.path, args[1] || {});
+                    await window.openFileTab(res.path, opts);
                 }
                 return { value: true };
             }
@@ -572,6 +1231,13 @@ html, body {
     function destroyView(vs) {
         if (!vs) return;
         vs.closed = true;
+        if (vs.activeStreams && vs.activeStreams.size > 0) {
+            for (const rec of vs.activeStreams.values()) {
+                rec.abortedByUser = true;
+                try { rec.ctrl.abort(); } catch (_) {}
+            }
+            vs.activeStreams.clear();
+        }
         if (vs.iframe && vs.iframe.contentWindow) {
             try {
                 vs.iframe.contentWindow.postMessage({
@@ -591,7 +1257,7 @@ html, body {
     function enforceLruLimit(keepFp) {
         if (views.size <= MAX_LIVE_VIEWS) return;
         const candidates = Array.from(views.values())
-            .filter(v => v.fp !== keepFp && !v.dirty)
+            .filter(v => v.fp !== keepFp && !v.dirty && !(v.activeStreams && v.activeStreams.size > 0))
             .sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0));
         while (views.size > MAX_LIVE_VIEWS && candidates.length) {
             destroyView(candidates.shift());
@@ -636,7 +1302,8 @@ html, body {
                 dirty: false,
                 closed: false,
                 lastUsedAt: Date.now(),
-                _suppressEcho: false
+                _suppressEcho: false,
+                activeStreams: new Map()
             };
             views.set(filepath, vs);
             enforceLruLimit(filepath);

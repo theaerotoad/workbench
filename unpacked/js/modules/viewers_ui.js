@@ -137,10 +137,21 @@
 
         const hasSettings = Array.isArray(viewer.settings) && viewer.settings.length > 0;
         const extSummary = (viewer.extensions || []).slice(0, 4).join(' ');
-        const modeTag = viewer.mode === 'binary' ? 'binary' : 'text';
+        const modeTag = viewer.mode === 'binary' ? 'binary' : (viewer.mode === 'any' ? 'any' : 'text');
+        const caps = Array.isArray(viewer.capabilities) ? viewer.capabilities : [];
+        const capBadges = [];
+        if (caps.includes('model')) {
+            capBadges.push('<span class="ct-item-badge" title="Can invoke configured LLM models">model</span>');
+        }
+        if (caps.includes('write') || caps.includes('writeRelated')) {
+            const writeTip = caps.includes('writeRelated')
+                ? 'Can write to this file and related workspace files'
+                : 'Can modify this file';
+            capBadges.push(`<span class="ct-item-badge" title="${esc(writeTip)}">write</span>`);
+        }
         const badgesHtml = viewer.error
             ? `<span class="ct-item-badge broken" title="${esc(viewer.error)}">broken</span>`
-            : `${extSummary ? `<span class="ct-item-badge viewer-ext-badge">${esc(extSummary)}</span>` : ''}<span class="ct-item-badge builtin">${esc(modeTag)}</span>`;
+            : `${extSummary ? `<span class="ct-item-badge viewer-ext-badge">${esc(extSummary)}</span>` : ''}<span class="ct-item-badge builtin">${esc(modeTag)}</span>${capBadges.join('')}`;
 
         const titleAttr = viewer.error
             ? viewer.error
@@ -469,6 +480,10 @@
             if (meta && meta.description) parts.push(meta.description);
             if (meta && Array.isArray(meta.extensions) && meta.extensions.length) {
                 parts.push(`Extensions: ${meta.extensions.join(', ')}`);
+            }
+            if (meta && Array.isArray(meta.capabilities)) {
+                const notable = meta.capabilities.filter(c => c !== 'read');
+                if (notable.length) parts.push(`Capabilities: ${notable.join(', ')}`);
             }
             descEl.className = 'newtool-browse-item-desc' + (parts.length ? '' : ' dim-placeholder');
             descEl.textContent = parts.join(' · ') || (meta ? 'No description provided.' : 'No VIEWER_META found in this file.');
