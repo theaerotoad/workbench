@@ -89,6 +89,9 @@
     }
 
     async function readWorkspaceBytes(fp) {
+        if (window.isFileDirty?.(fp) && typeof window.monacoModels !== 'undefined' && window.monacoModels && window.monacoModels.has(fp)) {
+            return new TextEncoder().encode(window.monacoModels.get(fp).getValue());
+        }
         const reg = window.registry;
         const stored = reg && reg.files ? reg.files[fp] : undefined;
         if (typeof Blob !== 'undefined' && stored instanceof Blob) {

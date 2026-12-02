@@ -514,7 +514,7 @@ function rebuildViewerRegistryFromFiles() {
             return;
         }
 
-        const mode = meta.mode === 'binary' ? 'binary' : 'text';
+        const mode = ['text', 'binary', 'any'].includes(meta.mode) ? meta.mode : 'text';
         const defaultView = ['viewer', 'edit', 'manual'].includes(meta.defaultView) ? meta.defaultView : 'viewer';
         const capabilities = _normalizeCapabilities(meta.capabilities);
         const settingsDefs = _normalizeViewerSettings(meta.settings);
@@ -904,7 +904,7 @@ function viewerMatchesFile(viewer, filepath, opts = {}) {
     const normPath = filepath.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
     const lowerPath = normPath.toLowerCase();
 
-    if (opts.mode && viewer.mode !== opts.mode) return false;
+    if (opts.mode && viewer.mode !== 'any' && viewer.mode !== opts.mode) return false;
 
     const hasExt = Array.isArray(viewer.extensions) && viewer.extensions.length > 0;
     const hasPath = Array.isArray(viewer.pathPatterns) && viewer.pathPatterns.length > 0;
