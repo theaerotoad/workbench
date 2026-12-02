@@ -56,6 +56,11 @@ function applyTheme() {
         themeBtn.title = theme === 'light' ? 'Switch to Dark Theme' : 'Switch to Light Theme';
     }
     applyBackgroundImage();
+    requestAnimationFrame(() => {
+        if (window.viewerHost && typeof window.viewerHost.notifyThemeChanged === 'function') {
+            window.viewerHost.notifyThemeChanged();
+        }
+    });
 }
 
 let _currentBgBlobUrl = null;
@@ -256,17 +261,73 @@ const DOCUMENT_RENDERERS = [
 const DOCUMENT_ACTIONS = [];
 const _tabDocMetaCache = new Map();
 
-function getDocumentRenderer(filepath) {
-    if (!filepath || typeof filepath !== 'string') return null;
-    if (filepath.startsWith('attachment:') || filepath.startsWith('filediff:') || filepath === 'chat') return null;
-    return DOCUMENT_RENDERERS.find(r => {
+function _wrapFileTypeTextRenderer(viewer) {
+    return {
+        id: `viewer:${viewer.id}`,
+        viewerId: viewer.id,
+        isFileTypePlugin: true,
+        label: viewer.name || viewer.id,
+        editLabel: 'Edit',
+        editIcon: 'code',
+        renderLabel: viewer.name || 'View',
+        renderIcon: viewer.icon || 'visibility',
+        defaultView: viewer.defaultView === 'viewer' ? 'render' : 'edit',
+        manual: viewer.defaultView === 'manual',
+        containerId: 'filetype-viewer-container',
+        render: async (fp) => {
+            if (window.viewerHost && typeof window.viewerHost.open === 'function') {
+                window.viewerHost.open(fp, viewer.id, { refreshContent: true });
+                if (window.state && window.state.activeTab === fp) {
+                    updateDocumentControlBar(fp);
+                }
+            }
+        }
+    };
+}
+
+function getAllDocumentRenderers(filepath) {
+    if (!filepath || typeof filepath !== 'string') return [];
+    if (filepath.startsWith('attachment:') || filepath.startsWith('filediff:') || filepath === 'chat') return [];
+
+    let sampleText;
+    if (typeof monacoModels !== 'undefined' && monacoModels && monacoModels.has(filepath)) {
+        sampleText = monacoModels.get(filepath).getValue();
+    } else if (typeof registry !== 'undefined' && registry && registry.files && typeof registry.files[filepath] === 'string') {
+        sampleText = registry.files[filepath];
+    }
+
+    const pluginViewers = typeof window.getMatchingFileTypeViewers === 'function'
+        ? window.getMatchingFileTypeViewers(filepath, {
+            mode: 'text',
+            sampleText,
+            allowMissingContent: sampleText === undefined
+        })
+        : [];
+
+    const autoPlugins = pluginViewers.filter(v => v.defaultView !== 'manual').map(_wrapFileTypeTextRenderer);
+    const manualPlugins = pluginViewers.filter(v => v.defaultView === 'manual').map(_wrapFileTypeTextRenderer);
+
+    const builtins = DOCUMENT_RENDERERS.filter(r => {
         try {
             return typeof r.matches === 'function' && r.matches(filepath);
         } catch (e) {
             console.warn('Renderer match error:', r.id, e);
             return false;
         }
-    }) || null;
+    });
+
+    return [...autoPlugins, ...builtins, ...manualPlugins];
+}
+
+function getDocumentRenderer(filepath, preferredId) {
+    const all = getAllDocumentRenderers(filepath);
+    if (!all.length) return null;
+    const pref = preferredId || (state && state.tabViewerIds ? state.tabViewerIds[filepath] : null);
+    if (pref) {
+        const hit = all.find(r => r.id === pref || r.viewerId === pref);
+        if (hit) return hit;
+    }
+    return all[0];
 }
 
 function registerDocumentRenderer(rendererDef) {
@@ -424,6 +485,17 @@ function updateDocumentControlBar(tabId, metaCtx) {
         const size = resolvedMeta.size != null ? resolvedMeta.size : (meta2?.size || 0);
         badgeText = size ? `Media · ${formatFileSize(size)}` : 'Media';
         showMediaControls = true;
+    } else if (resolvedMeta.kind === 'filetype') {
+        kind = 'filetype';
+        const ftViewer = typeof window.getViewerById === 'function' ? window.getViewerById(resolvedMeta.viewerId) : null;
+        iconName = ftViewer?.icon || 'preview';
+        iconColor = ftViewer?.color || 'var(--primary)';
+        const metaFt = (typeof registry !== 'undefined' && registry && registry.meta) ? registry.meta[tabId] : null;
+        const sizeFt = resolvedMeta.size != null ? resolvedMeta.size : (metaFt?.size || 0);
+        const labelFt = ftViewer?.name || 'Viewer';
+        badgeText = sizeFt ? `${labelFt} · ${formatFileSize(sizeFt)}` : labelFt;
+        isDirty = isFileDirty(tabId) || !!(window.viewerHost?.hasDirtyViewer?.(tabId));
+        showSave = !!(ftViewer && Array.isArray(ftViewer.capabilities) && ftViewer.capabilities.includes('write') && isDirty);
     } else if (kind !== 'pdf' && resolvedMeta.kind === 'binary') {
         kind = 'binary';
         const vInfo = typeof getFileVisualInfo === 'function' ? getFileVisualInfo(tabId) : { icon: 'draft', color: 'var(--dim)' };
@@ -501,12 +573,71 @@ function updateDocumentControlBar(tabId, metaCtx) {
     }
     if (extraEl) {
         extraEl.innerHTML = '';
+        const activeViewMode = renderer ? (state.tabViewModes?.[tabId] || renderer.defaultView || 'edit') : 'edit';
+
+        // Multi-viewer switcher when more than one text renderer/plugin matches this file.
+        if (kind === 'text') {
+            const allRenderers = getAllDocumentRenderers(tabId);
+            if (allRenderers.length > 1) {
+                const sel = document.createElement('select');
+                sel.className = 'doc-bar-viewer-select';
+                sel.title = 'Select viewer for this file';
+                sel.setAttribute('aria-label', 'Select viewer');
+                allRenderers.forEach(r => {
+                    const opt = document.createElement('option');
+                    opt.value = r.id;
+                    opt.textContent = r.label || r.renderLabel || r.id;
+                    if (renderer && r.id === renderer.id) opt.selected = true;
+                    sel.appendChild(opt);
+                });
+                sel.addEventListener('change', (e) => {
+                    state.tabViewerIds = state.tabViewerIds || {};
+                    state.tabViewerIds[tabId] = e.target.value;
+                    updateDocumentControlBar(tabId);
+                    setEditorSubView('render', { filepath: tabId });
+                });
+                extraEl.appendChild(sel);
+            }
+        }
+
+        // Plugin-provided doc-bar actions (only while the plugin iframe is active).
+        const pluginActive = (kind === 'filetype') || (kind === 'text' && renderer && renderer.isFileTypePlugin && activeViewMode === 'render');
+        if (pluginActive && window.viewerHost && typeof window.viewerHost.getView === 'function') {
+            const viewInfo = window.viewerHost.getView(tabId);
+            if (viewInfo && Array.isArray(viewInfo.actions)) {
+                viewInfo.actions.forEach(action => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'doc-bar-btn' + (action.active ? ' active' : '');
+                    if (action.title) btn.title = action.title;
+                    if (action.icon) {
+                        const ic = document.createElement('span');
+                        ic.className = 'icon';
+                        ic.style.fontSize = '14px';
+                        ic.textContent = action.icon;
+                        btn.appendChild(ic);
+                    }
+                    if (action.label) {
+                        const lbl = document.createElement('span');
+                        lbl.textContent = action.label;
+                        btn.appendChild(lbl);
+                    }
+                    btn.addEventListener('click', (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        window.viewerHost.triggerAction(tabId, action.id);
+                    });
+                    extraEl.appendChild(btn);
+                });
+            }
+        }
+
         const ctx = {
             tabId,
             filepath: kind === 'attachment' ? null : tabId,
             kind,
             renderer,
-            viewMode: renderer ? (state.tabViewModes?.[tabId] || renderer.defaultView || 'edit') : 'edit',
+            viewMode: activeViewMode,
             isDirty
         };
         DOCUMENT_ACTIONS.forEach(action => {
@@ -545,6 +676,7 @@ function updateDocumentControlBar(tabId, metaCtx) {
 // --- AST_EXPORTS_START ---
 window.DOCUMENT_RENDERERS = DOCUMENT_RENDERERS;
 window.DOCUMENT_ACTIONS = DOCUMENT_ACTIONS;
+window.getAllDocumentRenderers = getAllDocumentRenderers;
 window.getDocumentRenderer = getDocumentRenderer;
 window.registerDocumentRenderer = registerDocumentRenderer;
 window.registerDocumentAction = registerDocumentAction;
@@ -600,12 +732,16 @@ async function closeTab(tabId) {
     }
     state.openTabs = state.openTabs.filter(t => t !== tabId);
     if (state.tabViewModes) delete state.tabViewModes[tabId];
+    if (state.tabViewerIds) delete state.tabViewerIds[tabId];
     _tabDocMetaCache.delete(tabId);
     if (typeof isPdfTab === 'function' && isPdfTab(tabId) && typeof window.pdfViewer?.close === 'function') {
         window.pdfViewer.close(tabId);
     }
     if (typeof isMediaTab === 'function' && isMediaTab(tabId) && typeof window.mediaViewer?.close === 'function') {
         try { window.mediaViewer.close(tabId); } catch (_) {}
+    }
+    if (window.viewerHost && typeof window.viewerHost.close === 'function') {
+        try { window.viewerHost.close(tabId); } catch (_) {}
     }
     if (state.activeTab === tabId) {
         switchTab(state.openTabs[state.openTabs.length - 1] || 'chat');
@@ -624,12 +760,16 @@ function closeTabNoConfirm(tabId) {
     if (!state.openTabs.includes(tabId)) return;
     state.openTabs = state.openTabs.filter(t => t !== tabId);
     if (state.tabViewModes) delete state.tabViewModes[tabId];
+    if (state.tabViewerIds) delete state.tabViewerIds[tabId];
     _tabDocMetaCache.delete(tabId);
     if (typeof isPdfTab === 'function' && isPdfTab(tabId) && typeof window.pdfViewer?.close === 'function') {
         window.pdfViewer.close(tabId);
     }
     if (typeof isMediaTab === 'function' && isMediaTab(tabId) && typeof window.mediaViewer?.close === 'function') {
         try { window.mediaViewer.close(tabId); } catch (_) {}
+    }
+    if (window.viewerHost && typeof window.viewerHost.close === 'function') {
+        try { window.viewerHost.close(tabId); } catch (_) {}
     }
     if (state.activeTab === tabId) {
         const prevTab = state.openTabs[state.openTabs.length - 1] || 'chat';
@@ -683,6 +823,10 @@ function disposeWorkspaceModels({ keepDirty = false } = {}) {
     if (typeof window.mediaViewer !== 'undefined' && window.mediaViewer) {
         try { window.mediaViewer.pauseAll(); } catch (e) {}
         try { window.mediaViewer.closeAll(); } catch (e) {}
+    }
+    // Tear down all sandboxed filetype viewer iframes.
+    if (typeof window.viewerHost !== 'undefined' && window.viewerHost) {
+        try { window.viewerHost.closeAll(); } catch (e) {}
     }
 }
 
@@ -1338,6 +1482,7 @@ async function saveDiffModifiedFile() {
         const modEditor = monacoDiffEditor.getModifiedEditor();
         const content = modEditor.getValue();
         const isToolsConfig = state.currentDiffFilepath === (typeof TOOLS_FILE !== 'undefined' ? TOOLS_FILE : window.TOOLS_FILE) || state.currentDiffFilepath === '.agent/tools.json';
+        const isViewersConfig = state.currentDiffFilepath === (typeof VIEWERS_FILE !== 'undefined' ? VIEWERS_FILE : window.VIEWERS_FILE) || state.currentDiffFilepath === '.agent/viewers.json';
 
         if (isToolsConfig) {
             let parsed;
@@ -1365,6 +1510,29 @@ async function saveDiffModifiedFile() {
             }
         }
 
+        if (isViewersConfig) {
+            let parsed;
+            try {
+                parsed = JSON.parse(content);
+            } catch (jsonErr) {
+                showToast(`Invalid JSON in viewers.json: ${jsonErr.message}`, 'error');
+                return;
+            }
+            if (typeof window.setWorkspaceViewersConfig === 'function') {
+                window.setWorkspaceViewersConfig(parsed);
+            }
+            const wsKey = typeof window.getWorkspaceViewersKey === 'function' ? window.getWorkspaceViewersKey() : null;
+            if (typeof window.saveWorkspaceViewersState === 'function') {
+                window.saveWorkspaceViewersState(wsKey, parsed);
+            }
+            if (typeof window.rebuildViewerRegistryFromFiles === 'function') {
+                window.rebuildViewerRegistryFromFiles();
+            }
+            if (typeof window.renderViewersList === 'function') {
+                window.renderViewersList();
+            }
+        }
+
         await writeDisk(state.currentDiffFilepath, content);
         state.diffBase = content;
 
@@ -1375,6 +1543,23 @@ async function saveDiffModifiedFile() {
             if (typeof renderToolsList === 'function') {
                 renderToolsList();
             }
+        }
+        if (typeof isViewerFilePath === 'function' && isViewerFilePath(state.currentDiffFilepath)) {
+            const vid = typeof viewerIdFromPath === 'function' ? viewerIdFromPath(state.currentDiffFilepath) : '';
+            if (vid && typeof window.persistViewerFile === 'function') {
+                window.persistViewerFile(vid, content);
+            }
+            if (typeof window.rebuildViewerRegistryFromFiles === 'function') {
+                window.rebuildViewerRegistryFromFiles();
+            }
+            if (vid && window.viewerHost && typeof window.viewerHost.closeByViewerId === 'function') {
+                window.viewerHost.closeByViewerId(vid);
+            }
+            if (typeof window.renderViewersList === 'function') {
+                window.renderViewersList();
+            }
+        } else if (window.viewerHost && typeof window.viewerHost.notifyFileChanged === 'function') {
+            window.viewerHost.notifyFileChanged(state.currentDiffFilepath, 'diff-save');
         }
     } catch(e) {
         showToast(`Diff save error: ${e.message}`, 'error');
@@ -1400,6 +1585,14 @@ async function saveEditorFile() {
     hideEditorSaveError();
 
     try {
+        const activeMeta = _tabDocMetaCache.get(state.currentEditorPath);
+        if (activeMeta && activeMeta.kind === 'filetype') {
+            // Binary filetype viewer handles its own save via RPC writeFile.
+            if (window.viewerHost && typeof window.viewerHost.triggerAction === 'function') {
+                window.viewerHost.triggerAction(state.currentEditorPath, '__save');
+            }
+            return;
+        }
         const base = state.fileBase ? state.fileBase.get(state.currentEditorPath) : undefined;
         const ok = await confirmNoExternalChange(state.currentEditorPath, base);
         if (!ok) {
@@ -1408,6 +1601,7 @@ async function saveEditorFile() {
         }
         const content = monacoEditor.getValue();
         const isToolsConfig = state.currentEditorPath === (typeof TOOLS_FILE !== 'undefined' ? TOOLS_FILE : window.TOOLS_FILE) || state.currentEditorPath === '.agent/tools.json';
+        const isViewersConfig = state.currentEditorPath === (typeof VIEWERS_FILE !== 'undefined' ? VIEWERS_FILE : window.VIEWERS_FILE) || state.currentEditorPath === '.agent/viewers.json';
 
         if (isToolsConfig) {
             let parsed;
@@ -1435,6 +1629,29 @@ async function saveEditorFile() {
             }
         }
 
+        if (isViewersConfig) {
+            let parsed;
+            try {
+                parsed = JSON.parse(content);
+            } catch (jsonErr) {
+                showEditorSaveError(`Invalid JSON in viewers.json: ${jsonErr.message}`);
+                return;
+            }
+            if (typeof window.setWorkspaceViewersConfig === 'function') {
+                window.setWorkspaceViewersConfig(parsed);
+            }
+            const wsKey = typeof window.getWorkspaceViewersKey === 'function' ? window.getWorkspaceViewersKey() : null;
+            if (typeof window.saveWorkspaceViewersState === 'function') {
+                window.saveWorkspaceViewersState(wsKey, parsed);
+            }
+            if (typeof window.rebuildViewerRegistryFromFiles === 'function') {
+                window.rebuildViewerRegistryFromFiles();
+            }
+            if (typeof window.renderViewersList === 'function') {
+                window.renderViewersList();
+            }
+        }
+
         const res = await writeDisk(state.currentEditorPath, content);
         const saveFailed = res && res.output && res.output.startsWith('ERROR:');
 
@@ -1452,6 +1669,25 @@ async function saveEditorFile() {
             }
         }
 
+        if (typeof isViewerFilePath === 'function' && isViewerFilePath(state.currentEditorPath)) {
+            const vid = typeof viewerIdFromPath === 'function' ? viewerIdFromPath(state.currentEditorPath) : '';
+            if (vid && typeof window.persistViewerFile === 'function') {
+                window.persistViewerFile(vid, content);
+            }
+            if (typeof window.rebuildViewerRegistryFromFiles === 'function') {
+                window.rebuildViewerRegistryFromFiles();
+            }
+            if (vid && window.viewerHost && typeof window.viewerHost.closeByViewerId === 'function') {
+                window.viewerHost.closeByViewerId(vid);
+            }
+            if (typeof window.renderViewersList === 'function') {
+                window.renderViewersList();
+            }
+            if (typeof window.renderExplorerTree === 'function') {
+                window.renderExplorerTree();
+            }
+        }
+
         clearFileDirty(state.currentEditorPath);
 
         if (state.editorViewMode === 'render' || state.editorViewMode === 'preview') {
@@ -1459,6 +1695,8 @@ async function saveEditorFile() {
             if (renderer && typeof renderer.render === 'function') {
                 await renderer.render(state.currentEditorPath, content);
             }
+        } else if (window.viewerHost && typeof window.viewerHost.notifyFileChanged === 'function') {
+            window.viewerHost.notifyFileChanged(state.currentEditorPath, 'save');
         }
 
         const saveIcon = saveBtn ? saveBtn.querySelector('.icon') : null;
@@ -1618,7 +1856,7 @@ function setEditorSubView(mode, opts = {}) {
         renderBtn.setAttribute('aria-pressed', resolvedMode === 'render' ? 'true' : 'false');
     }
 
-    const knownContainerIds = new Set(['monaco-editor-container', 'html-preview-frame', 'markdown-preview-container']);
+    const knownContainerIds = new Set(['monaco-editor-container', 'html-preview-frame', 'markdown-preview-container', 'filetype-viewer-container']);
     DOCUMENT_RENDERERS.forEach(r => { if (r.containerId) knownContainerIds.add(r.containerId); });
     knownContainerIds.forEach(cid => {
         const el = document.getElementById(cid);
@@ -1626,12 +1864,23 @@ function setEditorSubView(mode, opts = {}) {
     });
 
     if (resolvedMode === 'render' && renderer) {
-        const targetContainer = renderer.containerId ? document.getElementById(renderer.containerId) : null;
-        if (targetContainer) targetContainer.style.display = 'block';
-        if (typeof renderer.render === 'function' && !opts.skipInitialRender) {
-            requestAnimationFrame(() => renderer.render(filepath));
+        if (renderer.isFileTypePlugin) {
+            if (typeof renderer.render === 'function' && !opts.skipInitialRender) {
+                requestAnimationFrame(() => renderer.render(filepath));
+            } else {
+                const targetContainer = document.getElementById('filetype-viewer-container');
+                if (targetContainer) targetContainer.style.display = 'flex';
+            }
+        } else {
+            hideFileTypeSurface();
+            const targetContainer = renderer.containerId ? document.getElementById(renderer.containerId) : null;
+            if (targetContainer) targetContainer.style.display = 'block';
+            if (typeof renderer.render === 'function' && !opts.skipInitialRender) {
+                requestAnimationFrame(() => renderer.render(filepath));
+            }
         }
     } else {
+        hideFileTypeSurface();
         monacoContainer.style.display = 'block';
         if (window.monacoEditor) {
             requestAnimationFrame(() => {
@@ -1639,6 +1888,10 @@ function setEditorSubView(mode, opts = {}) {
                 if (opts.focus !== false) window.monacoEditor.focus();
             });
         }
+    }
+
+    if (modeChanged && filepath && state.activeTab === filepath) {
+        updateDocumentControlBar(filepath);
     }
 
     if (modeChanged && !opts.skipPersist) {
@@ -1835,9 +2088,20 @@ function isMediaTab(tabId) {
     return mv.isMediaPath ? mv.isMediaPath(tabId) : false;
 }
 
+// Hide the sandboxed filetype viewer surface without destroying per-tab iframes.
+function hideFileTypeSurface() {
+    if (typeof window.viewerHost !== 'undefined' && window.viewerHost && window.viewerHost.hide) {
+        try { window.viewerHost.hide(); } catch (_) {}
+    } else {
+        const el = document.getElementById('filetype-viewer-container');
+        if (el) el.style.display = 'none';
+    }
+}
+
 // --- AST_EXPORTS_START ---
 window.hideMediaSurface = hideMediaSurface;
 window.isMediaTab = isMediaTab;
+window.hideFileTypeSurface = hideFileTypeSurface;
 // --- AST_EXPORTS_END ---
 
 // --- switchTab.js ---
@@ -1939,6 +2203,7 @@ async function switchTab(tabId, opts = {}) {
         chatView.style.display = 'flex';
         hidePdfSurface();
         hideMediaSurface();
+        hideFileTypeSurface();
         if (!opts.keepFocus) focusPrompt();
     } else if (tabId.startsWith('filediff:')) {
         chatView.style.display = 'none';
@@ -1946,6 +2211,7 @@ async function switchTab(tabId, opts = {}) {
         diffView.style.display = 'flex';
         hidePdfSurface();
         hideMediaSurface();
+        hideFileTypeSurface();
         const rest = tabId.replace('filediff:', '');
         const parts = rest.split('::');
         const fp = parts[0];
@@ -1959,6 +2225,7 @@ async function switchTab(tabId, opts = {}) {
         hideEditorSaveError();
         hidePdfSurface();
         hideMediaSurface();
+        hideFileTypeSurface();
 
         let att = state.attachmentStore[tabId.replace('attachment:', '')];
         monacoContainer.style.display = 'none';
@@ -2059,6 +2326,7 @@ async function switchTab(tabId, opts = {}) {
             editorBinaryNotice.style.display = 'none';
             editorImagePreview.style.display = 'none';
             showImgZoomBar(false);
+            hideFileTypeSurface();
 
             const pdfCtrl = document.getElementById('doc-bar-pdf-controls');
             const pdfContainer = document.getElementById('pdf-viewer-container');
@@ -2080,9 +2348,16 @@ async function switchTab(tabId, opts = {}) {
 
         const activateTextOrRenderedView = () => {
             editorBinaryNotice.style.display = 'none';
+            if (opts && opts.viewerId) {
+                state.tabViewerIds = state.tabViewerIds || {};
+                state.tabViewerIds[tabId] = opts.viewerId.startsWith('viewer:') ? opts.viewerId : `viewer:${opts.viewerId}`;
+            }
             const renderer = getDocumentRenderer(tabId);
             state.tabViewModes = state.tabViewModes || {};
             let requestedMode = opts.viewMode === 'preview' ? 'render' : opts.viewMode;
+            if (opts && opts.viewerId && !requestedMode) {
+                requestedMode = 'render';
+            }
             const lineNum = opts && Number.isFinite(parseInt(opts.line, 10)) ? parseInt(opts.line, 10) : null;
             const hasHeading = opts && typeof opts.heading === 'string' && opts.heading.trim();
             if (lineNum != null && lineNum >= 1) {
@@ -2177,6 +2452,7 @@ async function switchTab(tabId, opts = {}) {
             editorBinaryNotice.style.display = 'none';
             editorImagePreview.style.display = 'none';
             showImgZoomBar(false);
+            hideFileTypeSurface();
             const mediaContainer = document.getElementById('media-viewer-container');
             if (mediaContainer) mediaContainer.style.display = 'flex';
             const mediaCtrl = document.getElementById('doc-bar-media-controls');
@@ -2195,6 +2471,29 @@ async function switchTab(tabId, opts = {}) {
         const isBinaryFile = (meta && meta.isBinary === false) ? false : await resolveIsBinary(tabId);
 
         if (isBinaryFile && !isImage) {
+            const explicitViewer = (opts && opts.viewerId && typeof window.getViewerById === 'function')
+                ? window.getViewerById(opts.viewerId)
+                : null;
+            const binViewer = (explicitViewer && explicitViewer.mode === 'binary' && explicitViewer.enabled && !explicitViewer.error)
+                ? explicitViewer
+                : (typeof window.getPrimaryFileTypeViewer === 'function'
+                    ? window.getPrimaryFileTypeViewer(tabId, { mode: 'binary' })
+                    : null);
+            if (binViewer && window.viewerHost && typeof window.viewerHost.open === 'function') {
+                monacoContainer.style.display = 'none';
+                htmlPreviewFrame.style.display = 'none';
+                const mdContainer = document.getElementById('markdown-preview-container');
+                if (mdContainer) mdContainer.style.display = 'none';
+                editorBinaryNotice.style.display = 'none';
+                editorImagePreview.style.display = 'none';
+                showImgZoomBar(false);
+                const metaCtx = { kind: 'filetype', viewerId: binViewer.id, size: meta?.size || 0 };
+                _tabDocMetaCache.set(tabId, metaCtx);
+                window.viewerHost.open(tabId, binViewer.id, opts);
+                updateDocumentControlBar(tabId, metaCtx);
+                return;
+            }
+            hideFileTypeSurface();
             monacoContainer.style.display = 'none';
             htmlPreviewFrame.style.display = 'none';
             const mdContainer = document.getElementById('markdown-preview-container');
@@ -2213,6 +2512,7 @@ async function switchTab(tabId, opts = {}) {
             // Virtual images store a data URL in registry.files; there is no disk handle.
             const dataUrl = await readImageDataUrl(tabId);
             if (dataUrl) {
+                hideFileTypeSurface();
                 monacoContainer.style.display = 'none';
                 htmlPreviewFrame.style.display = 'none';
                 const mdContainer = document.getElementById('markdown-preview-container');
@@ -2234,6 +2534,7 @@ async function switchTab(tabId, opts = {}) {
                 const handle = await getHandleByPath(tabId);
                 const file = await handle.getFile();
                 const url = URL.createObjectURL(file);
+                hideFileTypeSurface();
                 monacoContainer.style.display = 'none';
                 htmlPreviewFrame.style.display = 'none';
                 const mdContainer = document.getElementById('markdown-preview-container');
@@ -2604,6 +2905,10 @@ function setWorkspaceReadOnly(ro) {
                 || (typeof MODE_CONFIG !== 'undefined' && MODE_CONFIG.code);
             cmdEl.placeholder = (cfg && cfg.placeholder) || 'Ask agent or type / for commands, @ for files...';
         }
+    }
+
+    if (window.viewerHost && typeof window.viewerHost.notifyReadOnlyChanged === 'function') {
+        window.viewerHost.notifyReadOnlyChanged(isRO);
     }
 
     updateWorkspaceLeaseBanner();
