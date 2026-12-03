@@ -463,6 +463,9 @@ function validateWorkflowSchema(raw) {
             if (st.setVars !== undefined && !isPlainObject(st.setVars)) {
                 errors.push(`steps[${idx}].setVars must be a plain object.`);
             }
+            if (st.when !== undefined && (typeof st.when !== "string" || !st.when.trim())) {
+                errors.push(`steps[${idx}].when must be a non-empty string expression.`);
+            }
 
             if (hasForEach && hasDynamicSteps) {
                 errors.push(`steps[${idx}] ("${st.id || idx}") cannot define both "forEach" and "dynamicSteps".`);
@@ -864,6 +867,7 @@ async function mount(root, api) {
         .wf-step-card.status-running { border-color: var(--primary); }
         .wf-step-card.status-paused { border-color: var(--yellow, #f59e0b); }
         .wf-step-card.status-error { border-color: var(--red, #f85149); }
+        .wf-step-card.status-skipped { opacity: 0.72; }
 
         .wf-step-head {
             display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -883,6 +887,7 @@ async function mount(root, api) {
         .wf-pill.paused { border-color: var(--yellow, #f59e0b); color: var(--yellow, #f59e0b); background: rgba(245, 158, 11, 0.14); }
         .wf-pill.error { border-color: var(--red, #f85149); color: var(--red, #f85149); background: rgba(248, 81, 73, 0.12); }
         .wf-pill.aborted { border-color: var(--dim); color: var(--dim); }
+        .wf-pill.skipped { border-style: dashed; color: var(--dim); }
         .wf-pill.edited { border-color: var(--blue, #3b82f6); color: var(--blue, #3b82f6); background: rgba(59, 130, 246, 0.12); }
         .wf-pill.dynamic { border-color: var(--magenta, #c084fc); color: var(--magenta, #c084fc); background: rgba(168, 85, 247, 0.12); }
         .wf-pill.warn { border-color: var(--yellow, #f59e0b); color: var(--yellow, #f59e0b); }
@@ -1525,9 +1530,96 @@ async function mount(root, api) {
         return { found: false, value: undefined };
     }
 
+    function parseLiteralAtom(raw) {
+        const s = String(raw || "").trim();
+        if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+            return { isLiteral: true, value: s.slice(1, -1) };
+        }
+        if (s === "true") return { isLiteral: true, value: true };
+        if (s === "false") return { isLiteral: true, value: false };
+        if (s === "null") return { isLiteral: true, value: null };
+        if (/^-?\d+(?:\.\d+)?$/.test(s)) return { isLiteral: true, value: Number(s) };
+        return { isLiteral: false, value: undefined };
+    }
+
+    function evaluateWhenAtom(atomStr, runtimeCtx) {
+        let s = String(atomStr || "").trim();
+        if (!s) return true;
+        let negate = false;
+        while (s.startsWith("!")) {
+            negate = !negate;
+            s = s.slice(1).trim();
+        }
+        const cmpMatch = s.match(/^(.+?)\s*(===|!==|==|!=|>=|<=|>|<)\s*(.+)$/);
+        let result;
+        if (cmpMatch) {
+            const evalSide = (part) => {
+                const lit = parseLiteralAtom(part);
+                if (lit.isLiteral) return lit.value;
+                const r = resolveExpression(part, runtimeCtx, { strict: false });
+                return r.found ? r.value : undefined;
+            };
+            const lhs = evalSide(cmpMatch[1]);
+            const op = cmpMatch[2];
+            const rhs = evalSide(cmpMatch[3]);
+            if (op === "==" || op === "===") result = lhs === rhs || String(lhs ?? "") === String(rhs ?? "");
+            else if (op === "!=" || op === "!==") result = lhs !== rhs && String(lhs ?? "") !== String(rhs ?? "");
+            else if (op === ">") result = Number(lhs) > Number(rhs);
+            else if (op === ">=") result = Number(lhs) >= Number(rhs);
+            else if (op === "<") result = Number(lhs) < Number(rhs);
+            else if (op === "<=") result = Number(lhs) <= Number(rhs);
+        } else {
+            const lit = parseLiteralAtom(s);
+            const val = lit.isLiteral ? lit.value : resolveExpression(s, runtimeCtx, { strict: false }).value;
+            result = Boolean(val);
+        }
+        return negate ? !result : result;
+    }
+
+    function evaluateWhen(rawWhen, runtimeCtx) {
+        const expr = String(rawWhen || "").trim();
+        if (!expr) return true;
+        const orParts = expr.split("||");
+        for (const orPart of orParts) {
+            const andParts = orPart.split("&&");
+            if (andParts.every((p) => evaluateWhenAtom(p, runtimeCtx))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function resolveExpression(rawExpr, runtimeCtx, { strict = false } = {}) {
         const expr = String(rawExpr || "").trim();
         if (!expr) return { found: false, value: undefined };
+
+        if (expr.includes("||")) {
+            const branches = expr.split("||").map((b) => b.trim()).filter(Boolean);
+            let lastRes = { found: false, value: undefined };
+            for (let i = 0; i < branches.length; i++) {
+                const isLast = i === branches.length - 1;
+                const lit = parseLiteralAtom(branches[i]);
+                if (lit.isLiteral) {
+                    if (lit.value !== undefined && lit.value !== null && lit.value !== "") {
+                        return { found: true, value: lit.value };
+                    }
+                    lastRes = { found: true, value: lit.value };
+                    continue;
+                }
+                let res;
+                try {
+                    res = resolveExpression(branches[i], runtimeCtx, { strict: strict && isLast });
+                } catch (err) {
+                    if (isLast && strict) throw err;
+                    res = { found: false, value: undefined };
+                }
+                if (res.found && res.value !== undefined && res.value !== null && res.value !== "") {
+                    return res;
+                }
+                lastRes = res;
+            }
+            return lastRes;
+        }
 
         if (expr === "index" && runtimeCtx && runtimeCtx.index !== undefined) {
             return { found: true, value: runtimeCtx.index };
@@ -2020,8 +2112,8 @@ async function mount(root, api) {
         if (states.includes("error")) return "error";
         if (pausedCursor || states.includes("paused")) return "paused";
         if (states.includes("aborted")) return "aborted";
-        if (states.length > 0 && states.every((st) => st === "done" || st === "warn")) return "completed";
-        if (states.some((st) => st === "done" || st === "warn")) return "partial";
+        if (states.length > 0 && states.every((st) => st === "done" || st === "warn" || st === "skipped")) return "completed";
+        if (states.some((st) => st === "done" || st === "warn" || st === "skipped")) return "partial";
         return "idle";
     }
 
@@ -2968,6 +3060,21 @@ async function mount(root, api) {
                 const tStep = templateSteps[tIdx];
 
                 if (!isDynamicTemplateStep(tStep)) {
+                    if (!singleStep && tStep.when && !evaluateWhen(tStep.when, null)) {
+                        const st = ensureStepState(tStep.id);
+                        st.status = "skipped";
+                        st.output = "";
+                        st.reasoning = "";
+                        st.error = null;
+                        st.elapsedMs = 0;
+                        st.usage = null;
+                        st.toolStatus = "";
+                        st.images = [];
+                        st.savedImages = [];
+                        await persistRunSidecar();
+                        render();
+                        continue;
+                    }
                     const outcome = await executeSingleStep(tStep);
                     if (!outcome.ok || outcome.aborted) break;
 
@@ -2988,6 +3095,19 @@ async function mount(root, api) {
                         break;
                     }
                 } else {
+                    if (!singleStep && tStep.when && !evaluateWhen(tStep.when, null)) {
+                        dynamicExpansions[tStep.id] = [];
+                        dynamicGroupMeta[tStep.id] = {
+                            error: null,
+                            warning: `Skipped (when: ${tStep.when})`,
+                            sourceCount: 0,
+                            sourceStepId: null,
+                            sourceEditEpoch: 0
+                        };
+                        await persistRunSidecar();
+                        render();
+                        continue;
+                    }
                     const enteringFresh = (tIdx > startTemplateIndex) || (startChildIndex <= 0);
                     const existingChildren = dynamicExpansions[tStep.id] || [];
                     const gMeta = dynamicGroupMeta[tStep.id] || {};
@@ -3254,9 +3374,11 @@ async function mount(root, api) {
         }
         const imgStrip = renderImageStripHtml(step.id, st.images);
         if (!st.output && !imgStrip) {
-            const waitingMsg = isToolStep(step)
-                ? (st.status === "running" ? (st.toolStatus || `Running ${step.tool}…`) : "No output yet.")
-                : (st.status === "running" ? "Streaming…" : "No output yet.");
+            const waitingMsg = st.status === "skipped"
+                ? `Skipped (condition not met: ${step.when || "when"}).`
+                : isToolStep(step)
+                    ? (st.status === "running" ? (st.toolStatus || `Running ${step.tool}…`) : "No output yet.")
+                    : (st.status === "running" ? "Streaming…" : "No output yet.");
             return `<div class="wf-output-empty">${esc(waitingMsg)}</div>`;
         }
         if (!st.output && imgStrip) {
@@ -3361,6 +3483,7 @@ async function mount(root, api) {
             : st.status === "paused" ? "Paused"
             : st.status === "done" ? "Done"
             : st.status === "warn" ? "Warn"
+            : st.status === "skipped" ? "Skipped"
             : st.status === "aborted" ? "Stopped"
             : "Error";
 
@@ -3409,6 +3532,7 @@ async function mount(root, api) {
                         ${toolMode ? `<span class="wf-pill tool">tool: ${esc(step.tool)}</span>` : ""}
                         ${toolMode && ioKind ? `<span class="wf-pill io-${esc(ioKind)}">${esc(ioKind)}</span>` : ""}
                         <span class="wf-pill ${esc(st.status)}">${esc(statusLabel)}</span>
+                        ${step.when ? `<span class="wf-pill" title="Runs only when ${esc(step.when)}">when: ${esc(step.when)}</span>` : ""}
                         ${step.__dynamic ? `<span class="wf-pill dynamic">${step.__kind === "forEach" ? "Loop" : "Spawned"}</span>` : ""}
                         ${st.edited ? `<span class="wf-pill edited">Edited</span>` : ""}
                         ${!toolMode && modelRes.fallback && !overrideVal ? `<span class="wf-pill warn" title="Step model hint "${esc(step.model)}" not found; using default">Model fallback</span>` : ""}

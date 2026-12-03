@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "title": "Image Generation Studio",
+  "description": "Calls generate_image directly with full resolution, aspect ratio, steps, CFG, seed, and negative prompt controls — with an optional LLM prompt-enhancement step that is completely skipped when unchecked.",
+  "defaults": {
+    "model": "active",
+    "autoProceed": false,
+    "params": {
+      "temperature": 0.6,
+      "max_completion_tokens": 1024
+    }
+  },
+  "inputs": [
+    {
+      "id": "prompt",
+      "label": "Prompt",
+      "type": "textarea",
+      "required": true,
+      "default": "A sunlit Japanese woodshop overlooking misty cedar mountains, hand planes and curled wood shavings on a warm oak workbench",
+      "placeholder": "Describe the image to generate..."
+    },
+    {
+      "id": "enhance_prompt",
+      "label": "Enhance Prompt with LLM",
+      "type": "boolean",
+      "default": false,
+      "description": "Unchecked: skips the LLM completely and sends your prompt straight to generate_image. Checked: runs Step 1 to expand your prompt first."
+    },
+    {
+      "id": "style_hint",
+      "label": "Enhancement Style (LLM only)",
+      "type": "select",
+      "options": [
+        "None",
+        "Editorial Photography",
+        "Cinematic Concept Art",
+        "Studio Product Shot",
+        "Watercolor & Ink",
+        "3D Isometric Render",
+        "Analog 35mm Film"
+      ],
+      "default": "None",
+      "description": "Applied only when Enhance Prompt with LLM is checked."
+    },
+    {
+      "id": "aspect_ratio",
+      "label": "Aspect Ratio",
+      "type": "select",
+      "options": [
+        "1:1",
+        "16:9",
+        "9:16",
+        "4:3",
+        "3:4",
+        "3:2",
+        "2:3",
+        "21:9",
+        "9:21"
+      ],
+      "default": "1:1"
+    },
+    {
+      "id": "size",
+      "label": "Size Preset",
+      "type": "select",
+      "options": [
+        "large",
+        "medium",
+        "small"
+      ],
+      "default": "large",
+      "description": "large = 1024px base, medium = 768px base, small = 512px base."
+    },
+    {
+      "id": "custom_size",
+      "label": "Custom WxH Override",
+      "type": "text",
+      "default": "",
+      "placeholder": "e.g. 1280x720 (leave blank for Size + Aspect Ratio)"
+    },
+    {
+      "id": "steps",
+      "label": "Sampling Steps",
+      "type": "number",
+      "default": 20,
+      "min": 1,
+      "max": 150,
+      "step": 1
+    },
+    {
+      "id": "cfg_scale",
+      "label": "CFG Scale",
+      "type": "number",
+      "default": 7,
+      "min": 0,
+      "max": 30,
+      "step": 0.5
+    },
+    {
+      "id": "negative_prompt",
+      "label": "Negative Prompt",
+      "type": "text",
+      "default": "",
+      "placeholder": "Optional exclusions (e.g. blurry, text, watermark)"
+    },
+    {
+      "id": "seed",
+      "label": "Seed",
+      "type": "number",
+      "default": -1,
+      "step": 1,
+      "description": "-1 for random, or an integer for reproducible results."
+    },
+    {
+      "id": "image_model",
+      "label": "Model Alias Override",
+      "type": "text",
+      "default": "",
+      "placeholder": "Optional llama-swap alias (blank = tool setting)"
+    },
+    {
+      "id": "output_dir",
+      "label": "Output Folder",
+      "type": "text",
+      "required": true,
+      "default": "generated-images"
+    },
+    {
+      "id": "filename",
+      "label": "Filename",
+      "type": "text",
+      "required": true,
+      "default": "render.png",
+      "description": "Saved to <Output Folder>/<Filename>."
+    }
+  ],
+  "steps": [
+    {
+      "id": "enhance",
+      "name": "1. Enhance Prompt (Optional LLM)",
+      "when": "inputs.enhance_prompt",
+      "model": "active",
+      "system": "You are an expert prompt engineer for diffusion image models. Rewrite the user's idea into one vivid, concrete, high-detail image prompt specifying subject, composition, lighting, materials, and atmosphere. Output ONLY the final prompt text — no quotes, no headings, no preamble.",
+      "prompt": "Original prompt:\n{{inputs.prompt}}\n\nStyle preference: {{inputs.style_hint}}\nAspect ratio: {{inputs.aspect_ratio}}\nNegative prompt (handled separately, do not repeat as 'no ...' clauses): {{inputs.negative_prompt}}",
+      "pauseAfter": true,
+      "output": {
+        "format": "text"
+      }
+    },
+    {
+      "id": "generate",
+      "name": "2. Generate Image",
+      "tool": "generate_image",
+      "args": {
+        "prompt": "{{steps.enhance.output || inputs.prompt}}",
+        "filepath": "{{inputs.output_dir}}/{{inputs.filename}}",
+        "aspect_ratio": "{{inputs.aspect_ratio}}",
+        "size": "{{inputs.custom_size || inputs.size}}",
+        "steps": "{{inputs.steps}}",
+        "cfg_scale": "{{inputs.cfg_scale}}",
+        "negative_prompt": "{{inputs.negative_prompt}}",
+        "seed": "{{inputs.seed}}",
+        "model": "{{inputs.image_model}}"
+      },
+      "timeoutSec": 300,
+      "onError": "fail",
+      "output": {
+        "format": "auto"
+      }
+    },
+    {
+      "id": "preview",
+      "name": "3. Preview Result",
+      "tool": "preview_image",
+      "args": {
+        "filepath": "{{inputs.output_dir}}/{{inputs.filename}}"
+      },
+      "onError": "continue",
+      "output": {
+        "format": "auto"
+      }
+    }
+  ]
+}
