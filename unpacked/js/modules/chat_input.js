@@ -10,14 +10,7 @@ function abortGeneration({ toast = null, showResumeUI = true, sessionId, discard
 
     cancelPendingUIForSession(sid);
     abortToolRunsForSession(sid);
-
-    const queuedForThisSession = permQueue.find(r => r.sessionId === sid);
-    if (queuedForThisSession && sid === state.activeSessionId && permBanner.style.display === 'flex') {
-        closePerm(false, 'Cancelled - generation stopped');
-    } else if (queuedForThisSession) {
-        permQueue = permQueue.filter(r => r !== queuedForThisSession);
-        queuedForThisSession.resolve({ approved: false, reason: 'Cancelled - generation stopped' });
-    }
+    cancelPendingPermissionsForSession(sid, 'Cancelled - generation stopped');
 
     gen.retryCancelled = true;
     if (gen.retryTimeout) {
@@ -811,38 +804,98 @@ window.repairToolBlocks = repairToolBlocks;
 
 // --- sanitizeMessages.js ---
 function sanitizeMessages(msgs) {
+    const sanitizeToolCalls = (tcs) => tcs.map(tc => {
+        let safeArgs = tc && tc.function ? tc.function.arguments : '{}';
+        if (typeof safeArgs !== 'string') {
+            try { safeArgs = JSON.stringify(safeArgs ?? {}); } catch (_) { safeArgs = '{}'; }
+        } else {
+            try { JSON.parse(safeArgs); } catch (_) { safeArgs = '{}'; }
+        }
+        return {
+            id: tc && tc.id,
+            type: (tc && tc.type) || 'function',
+            function: {
+                name: tc && tc.function ? tc.function.name : undefined,
+                arguments: safeArgs
+            }
+        };
+    });
+
+    const toSafeMessage = (m) => {
+        const safeM = {
+            role: m.role,
+            content: Array.isArray(m.content)
+                ? m.content.map(part => (part && typeof part === 'object') ? { ...part } : part)
+                : (m.content === undefined ? '' : m.content)
+        };
+        if (m.name !== undefined) safeM.name = m.name;
+        if (m.tool_call_id !== undefined) safeM.tool_call_id = m.tool_call_id;
+        if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+            safeM.tool_calls = sanitizeToolCalls(m.tool_calls);
+        }
+        return safeM;
+    };
+
+    const mergeUserContent = (a, b) => {
+        if (!Array.isArray(a) && !Array.isArray(b)) {
+            const sa = a == null ? '' : String(a);
+            const sb = b == null ? '' : String(b);
+            if (!sa) return sb;
+            if (!sb) return sa;
+            return `${sa}\n\n${sb}`;
+        }
+        const parts = [];
+        const pushVal = (val) => {
+            if (Array.isArray(val)) {
+                for (const part of val) {
+                    if (part && typeof part === 'object') parts.push({ ...part });
+                }
+            } else {
+                const s = val == null ? '' : String(val);
+                if (s) parts.push({ type: 'text', text: s });
+            }
+        };
+        pushVal(a);
+        pushVal(b);
+        if (!parts.length) return '';
+        return parts.every(p => p.type === 'text')
+            ? parts.map(p => p.text).join('\n\n')
+            : parts;
+    };
+
+    const mergeConsecutiveUsers = (list) => {
+        const merged = [];
+        for (const item of list) {
+            if (!item) continue;
+            if (merged.length > 0 && merged[merged.length - 1].role === 'user' && item.role === 'user') {
+                merged[merged.length - 1].content = mergeUserContent(merged[merged.length - 1].content, item.content);
+                continue;
+            }
+            merged.push(item);
+        }
+        return merged;
+    };
+
     let clean = [];
     for (let i = 0; i < msgs.length; i++) {
         const m = msgs[i];
         if (!m) continue;
 
+        const safeM = toSafeMessage(m);
+
         if (clean.length > 0) {
             const prev = clean[clean.length - 1];
-            if (prev.role === 'assistant' && m.role === 'assistant') {
-                prev.content = (prev.content ? prev.content + "\n" : "") + (m.content || "");
-                if (m.tool_calls) {
-                    prev.tool_calls = prev.tool_calls ? [...prev.tool_calls, ...m.tool_calls] : m.tool_calls;
+            if (prev.role === 'assistant' && safeM.role === 'assistant') {
+                prev.content = (prev.content ? prev.content + "\n" : "") + (safeM.content || "");
+                if (safeM.tool_calls) {
+                    prev.tool_calls = prev.tool_calls ? [...prev.tool_calls, ...safeM.tool_calls] : safeM.tool_calls;
                 }
                 continue;
             }
-        }
-
-        let safeM = { ...m };
-
-
-        if (safeM.tool_calls) {
-            safeM.tool_calls = safeM.tool_calls.map(tc => {
-                let safeArgs = tc.function.arguments;
-                try {
-                    JSON.parse(safeArgs);
-                } catch(e) {
-                    safeArgs = "{}";
-                }
-                return {
-                    ...tc,
-                    function: { ...tc.function, arguments: safeArgs }
-                };
-            });
+            if (prev.role === 'user' && safeM.role === 'user') {
+                prev.content = mergeUserContent(prev.content, safeM.content);
+                continue;
+            }
         }
 
         clean.push(safeM);
@@ -851,6 +904,7 @@ function sanitizeMessages(msgs) {
         clean.pop();
     }
     clean = repairToolBlocks(clean);
+    clean = mergeConsecutiveUsers(clean);
     return clean;
 }
 

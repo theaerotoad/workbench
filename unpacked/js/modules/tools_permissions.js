@@ -57,8 +57,17 @@ window._tmpEnsure = _tmpEnsure;
 
 // --- _tmpEntries.js ---
 function _tmpEntries() {
-    const f = (_toolModelPicker.filter || '').toLowerCase();
-    return getAllModelEntries().filter(e => !f || (e.displayName || e.name).toLowerCase().includes(f) || e.providerName.toLowerCase().includes(f));
+    const P = _toolModelPicker;
+    const f = (P.filter || '').toLowerCase();
+    const list = getAllModelEntries().filter(e => !f || (e.displayName || e.name).toLowerCase().includes(f) || e.providerName.toLowerCase().includes(f));
+    if (P.allowDefault) {
+        const defLabel = P.defaultLabel || 'Active chat model (default)';
+        const defSub = P.defaultSubLabel || 'inherit';
+        if (!f || defLabel.toLowerCase().includes(f) || defSub.toLowerCase().includes(f) || 'default'.includes(f)) {
+            return [{ uuid: '', name: defLabel, displayName: defLabel, providerName: defSub, isDefaultOption: true }, ...list];
+        }
+    }
+    return list;
 }
 
 // --- AST_EXPORTS_START ---
@@ -68,10 +77,10 @@ window._tmpEntries = _tmpEntries;
 // --- _tmpPick.js ---
 function _tmpPick(entry) {
     const P = _toolModelPicker;
-    const id = entry.uuid;
+    const id = entry.isDefaultOption ? '' : entry.uuid;
     const cb = P.onPick;
     closeToolModelPicker();
-    if (cb) cb(id, entry);
+    if (cb) cb(id, entry.isDefaultOption ? null : entry);
 }
 
 // --- AST_EXPORTS_START ---
@@ -87,9 +96,9 @@ function _tmpRender() {
         return;
     }
     P.idx = Math.min(P.idx, entries.length - 1);
-    const curEntry = findModelEntryById(P.current);
+    const curEntry = P.current ? findModelEntryById(P.current) : null;
     P.list.innerHTML = entries.map((e, i) => {
-        const isCurrent = !!curEntry && curEntry.uuid === e.uuid;
+        const isCurrent = e.isDefaultOption ? !P.current : (!!curEntry && curEntry.uuid === e.uuid);
         const classes = ['msd-item'];
         if (i === P.idx) classes.push('highlighted');
         if (isCurrent) classes.push('current');
@@ -127,7 +136,10 @@ window.applyGroupPermission = applyGroupPermission;
 // --- AST_EXPORTS_END ---
 
 // --- checkPermission.js ---
-async function checkPermission(toolName, actionDesc, sessionId) {
+let _nextPermReqId = 1;
+let _activePermReqId = null;
+
+async function checkPermission(toolName, actionDesc, sessionId, opts = {}) {
     const tool = toolRegistry[toolName];
     let level = tool ? (tool.permission || 'ask') : 'ask';
     if (typeof window.getWorkspaceToolsConfig === 'function') {
@@ -143,21 +155,125 @@ async function checkPermission(toolName, actionDesc, sessionId) {
         return { allowed: true };
     }
     const sid = sessionId || state.activeSessionId;
+    const reqId = _nextPermReqId++;
+    const subagentId = (opts && opts.subagentId) ? String(opts.subagentId) : null;
+    const subagentLabel = (opts && opts.subagentLabel) ? String(opts.subagentLabel) : null;
+    const timeoutMs = (opts && typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0)
+        ? opts.timeoutMs
+        : 0;
+
     const result = await new Promise(resolve => {
-        permQueue.push({ sessionId: sid, toolName, actionDesc, resolve });
+        const req = {
+            reqId,
+            sessionId: sid,
+            toolName,
+            actionDesc,
+            subagentId,
+            subagentLabel,
+            timeoutId: null,
+            resolve
+        };
+        if (timeoutMs > 0) {
+            req.timeoutId = setTimeout(() => {
+                const idx = permQueue.findIndex(r => r.reqId === reqId);
+                if (idx === -1) return;
+                const [expired] = permQueue.splice(idx, 1);
+                if (_activePermReqId === reqId) _activePermReqId = null;
+                if (expired && expired.resolve) {
+                    expired.resolve({
+                        approved: false,
+                        timedOut: true,
+                        reason: 'Permission prompt timed out (no user response)'
+                    });
+                }
+                refreshPermBanner();
+            }, timeoutMs);
+        }
+        permQueue.push(req);
         refreshPermBanner();
     });
+
     const approved = result.approved;
-    return { allowed: approved, error: approved ? null : (result.reason ? `Permission denied by user. Reason: ${result.reason}` : "Permission denied by user.") };
+    if (approved) return { allowed: true, error: null };
+    if (result.timedOut) {
+        return { allowed: false, timedOut: true, error: result.reason || 'Permission prompt timed out (no user response)' };
+    }
+    return { allowed: false, error: result.reason ? `Permission denied by user. Reason: ${result.reason}` : "Permission denied by user." };
+}
+
+function cancelPendingPermissionsForSession(sid, reason = 'Cancelled - generation stopped') {
+    const targetSid = sid || state.activeSessionId;
+    const removed = [];
+    for (let i = permQueue.length - 1; i >= 0; i--) {
+        if (permQueue[i].sessionId === targetSid) {
+            const [req] = permQueue.splice(i, 1);
+            if (req.timeoutId) { clearTimeout(req.timeoutId); req.timeoutId = null; }
+            if (req.reqId === _activePermReqId) _activePermReqId = null;
+            removed.push(req);
+        }
+    }
+    if (!removed.length) return 0;
+    removed.reverse().forEach(req => {
+        if (req && req.resolve) req.resolve({ approved: false, reason });
+    });
+    if (targetSid === state.activeSessionId && typeof permRejectReason !== 'undefined' && permRejectReason) {
+        permRejectReason.value = '';
+    }
+    refreshPermBanner();
+    return removed.length;
+}
+
+function cancelPendingPermissionsForSubagent(subagentId, reason = 'Subagent cancelled') {
+    if (!subagentId) return 0;
+    const removed = [];
+    for (let i = permQueue.length - 1; i >= 0; i--) {
+        if (permQueue[i].subagentId === subagentId) {
+            const [req] = permQueue.splice(i, 1);
+            if (req.timeoutId) { clearTimeout(req.timeoutId); req.timeoutId = null; }
+            if (req.reqId === _activePermReqId) _activePermReqId = null;
+            removed.push(req);
+        }
+    }
+    if (!removed.length) return 0;
+    removed.reverse().forEach(req => {
+        if (req && req.resolve) req.resolve({ approved: false, reason });
+    });
+    refreshPermBanner();
+    return removed.length;
+}
+
+function getPendingBackgroundPermissions() {
+    const activeSid = state.activeSessionId;
+    return permQueue
+        .filter(r => r.sessionId !== activeSid)
+        .map(r => ({
+            reqId: r.reqId,
+            sessionId: r.sessionId,
+            toolName: r.toolName,
+            actionDesc: r.actionDesc,
+            subagentId: r.subagentId || null,
+            subagentLabel: r.subagentLabel || null
+        }));
 }
 
 // --- AST_EXPORTS_START ---
 window.checkPermission = checkPermission;
+window.cancelPendingPermissionsForSession = cancelPendingPermissionsForSession;
+window.cancelPendingPermissionsForSubagent = cancelPendingPermissionsForSubagent;
+window.getPendingBackgroundPermissions = getPendingBackgroundPermissions;
 // --- AST_EXPORTS_END ---
 
 // --- closePerm.js ---
 function closePerm(val, reason = '') {
-    const req = permQueue.shift();
+    let idx = _activePermReqId != null ? permQueue.findIndex(r => r.reqId === _activePermReqId) : -1;
+    if (idx === -1) idx = permQueue.findIndex(r => r.sessionId === state.activeSessionId);
+    if (idx === -1 && permQueue.length > 0) idx = 0;
+    const req = idx >= 0 ? permQueue.splice(idx, 1)[0] : null;
+    _activePermReqId = null;
+    if (req && req.timeoutId) {
+        clearTimeout(req.timeoutId);
+        req.timeoutId = null;
+    }
     permBanner.style.display = 'none';
     updateGenGlow();
     if (req && req.resolve) req.resolve({ approved: val, reason });
@@ -227,14 +343,23 @@ window.loadToolPermState = loadToolPermState;
 // --- AST_EXPORTS_END ---
 
 // --- openToolModelPicker.js ---
-function openToolModelPicker(anchor, currentId, onPick) {
+function openToolModelPicker(anchor, currentId, onPick, opts = {}) {
     _tmpEnsure();
     const P = _toolModelPicker;
     if (P.visible) closeToolModelPicker();
-    P.visible = true; P.anchor = anchor; P.current = currentId || ''; P.onPick = onPick; P.filter = '';
-    const entries = getAllModelEntries();
-    const curEntry = findModelEntryById(P.current);
-    const ci = curEntry ? entries.findIndex(e => e.uuid === curEntry.uuid) : -1;
+    P.visible = true;
+    P.anchor = anchor;
+    P.current = currentId || '';
+    P.onPick = onPick;
+    P.filter = '';
+    P.allowDefault = !!(opts && opts.allowDefault);
+    P.defaultLabel = (opts && opts.defaultLabel) || 'Active chat model (default)';
+    P.defaultSubLabel = (opts && opts.defaultSubLabel) || 'inherit';
+    const entries = _tmpEntries();
+    const curEntry = P.current ? findModelEntryById(P.current) : null;
+    const ci = curEntry
+        ? entries.findIndex(e => !e.isDefaultOption && e.uuid === curEntry.uuid)
+        : (P.allowDefault ? 0 : -1);
     P.idx = ci >= 0 ? ci : 0;
     anchor.classList.add('open');
     P.overlay.style.display = 'block';
@@ -279,15 +404,23 @@ window.refreshGroupPermPreview = refreshGroupPermPreview;
 function refreshPermBanner() {
     const next = permQueue.find(r => r.sessionId === state.activeSessionId);
     if (!next) {
+        _activePermReqId = null;
         permBanner.style.display = 'none';
         currentPendingTool = null;
         updateGenGlow();
+        window.subagentsUI?.updateStatusBarPill?.();
         return;
     }
+    _activePermReqId = next.reqId;
     currentPendingTool = next.toolName;
-    permMsg.innerText = `Action requires approval: ${next.actionDesc}`;
+    if (next.subagentLabel) {
+        permMsg.innerHTML = `<span class="perm-subagent-badge">Subagent: ${escapeHTML(next.subagentLabel)}</span> Action requires approval: ${escapeHTML(next.actionDesc)}`;
+    } else {
+        permMsg.textContent = `Action requires approval: ${next.actionDesc}`;
+    }
     permBanner.style.display = 'flex';
     updateGenGlow();
+    window.subagentsUI?.updateStatusBarPill?.();
 }
 
 // --- AST_EXPORTS_START ---
@@ -348,7 +481,7 @@ window.setToolLocked = setToolLocked;
 
 // --- setToolModelBtnLabel.js ---
 // Button label: model name + provider, like the prompt bar's picker.
-function setToolModelBtnLabel(btn, id) {
+function setToolModelBtnLabel(btn, id, opts = {}) {
     const nameEl = btn.querySelector('.msb-name'), provEl = btn.querySelector('.msb-provider');
     const str = String(id || '');
     const entry = findModelEntryById(str);
@@ -361,9 +494,9 @@ function setToolModelBtnLabel(btn, id) {
         provEl.textContent = '(not in models.json)';
         btn.title = 'The selected model no longer exists in models.json. Pick another one.';
     } else {
-        nameEl.textContent = 'Select model';
-        provEl.textContent = '';
-        btn.title = 'Pick a model from .agent/models.json';
+        nameEl.textContent = (opts && opts.emptyLabel) || 'Select model';
+        provEl.textContent = (opts && opts.emptyProvider) || '';
+        btn.title = (opts && opts.emptyTitle) || 'Pick a model from .agent/models.json';
     }
 }
 

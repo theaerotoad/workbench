@@ -127,11 +127,8 @@ const sniffCache = new Map();
 let syncQueuedJob = null;
 let syncWorkspaceChain = Promise.resolve();
 let toolRegistry = {};
-let toolWorkerIframe = null;
-let toolWorker = null;
-const toolWorkerOutbox = [];
+const toolWorkerPools = new Map();
 const toolWorkerPending = new Map();
-let toolWorkerReady = false;
 let toolWorkerRunId = 0;
 let wsMutationEpoch = 0;
 let wsUploadTargetDir = '';
@@ -183,17 +180,14 @@ window.sniffCache = sniffCache;
 window.syncQueuedJob = syncQueuedJob;
 window.syncWorkspaceChain = syncWorkspaceChain;
 window.toolRegistry = toolRegistry;
-window.toolWorkerIframe = toolWorkerIframe;
-window.toolWorker = toolWorker;
-window.toolWorkerOutbox = toolWorkerOutbox;
+window.toolWorkerPools = toolWorkerPools;
 window.toolWorkerPending = toolWorkerPending;
-window.toolWorkerReady = toolWorkerReady;
 window.toolWorkerRunId = toolWorkerRunId;
 window.wsMutationEpoch = wsMutationEpoch;
 window.wsUploadTargetDir = wsUploadTargetDir;
 
 export {
-    state, _cp1252Rev, _crcTable, _gutterDecorationIds, _gutterDiffEditor, _gutterDiffHost, _gutterDiffTimer, _lastAutoSync, _lastTermScrollTop, _mmSelectedIdx, _modelPickerState, _modelPickerWidget, _modelSelectState, _effortSelectState, _modelsEndpointCache, _pendingDeleteMsgId, _pendingEditMsgId, _pendingEditRevertIds, _pendingEditRevert, _pendingEditText, _permCtrlDown, _permHoverBtn, _railRaf, _railWrapCount, _settleRaf, _sharedToolErrorTip, _spPressOrigin, _toolModelPicker, accentSwatchesBuilt, acMatches, acSelectedIdx, attachmentIdCounter, currentPendingTool, deletedSessionIds, dynamicModes, explorerAnchor, explorerDeleteBusy, explorerSelectionCleared, explorerSelection, fIdx, frames, githubLocalShaCache, gitignoreCache, graphBadgeLabelMap, imgPanX, imgPanY, imgZoom, isSidebarCollapsed, jumpBtn, monacoDiffEditor, monacoEditor, monacoModels, newToolActivePane, newToolBrowseFetchedAt, newToolBrowseFiles, newToolBrowseSelected, newToolDroppedSource, newToolNameAutoFilled, pastedImageCounter, pastedTextCounter, pendingUIQueue, permQueue, programmaticScroll, promptRailTicks, railObserver, registry, resizing, rootHandle, savedSidebarWidth, searchDebounceTimer, sessionRunTickInterval, sniffCache, syncQueuedJob, syncWorkspaceChain, toolRegistry, toolWorkerIframe, toolWorker, toolWorkerOutbox, toolWorkerPending, toolWorkerReady, toolWorkerRunId, wsMutationEpoch, wsUploadTargetDir
+    state, _cp1252Rev, _crcTable, _gutterDecorationIds, _gutterDiffEditor, _gutterDiffHost, _gutterDiffTimer, _lastAutoSync, _lastTermScrollTop, _mmSelectedIdx, _modelPickerState, _modelPickerWidget, _modelSelectState, _effortSelectState, _modelsEndpointCache, _pendingDeleteMsgId, _pendingEditMsgId, _pendingEditRevertIds, _pendingEditRevert, _pendingEditText, _permCtrlDown, _permHoverBtn, _railRaf, _railWrapCount, _settleRaf, _sharedToolErrorTip, _spPressOrigin, _toolModelPicker, accentSwatchesBuilt, acMatches, acSelectedIdx, attachmentIdCounter, currentPendingTool, deletedSessionIds, dynamicModes, explorerAnchor, explorerDeleteBusy, explorerSelectionCleared, explorerSelection, fIdx, frames, githubLocalShaCache, gitignoreCache, graphBadgeLabelMap, imgPanX, imgPanY, imgZoom, isSidebarCollapsed, jumpBtn, monacoDiffEditor, monacoEditor, monacoModels, newToolActivePane, newToolBrowseFetchedAt, newToolBrowseFiles, newToolBrowseSelected, newToolDroppedSource, newToolNameAutoFilled, pastedImageCounter, pastedTextCounter, pendingUIQueue, permQueue, programmaticScroll, promptRailTicks, railObserver, registry, resizing, rootHandle, savedSidebarWidth, searchDebounceTimer, sessionRunTickInterval, sniffCache, syncQueuedJob, syncWorkspaceChain, toolRegistry, toolWorkerPools, toolWorkerPending, toolWorkerRunId, wsMutationEpoch, wsUploadTargetDir
 };
 
 window.state = state;

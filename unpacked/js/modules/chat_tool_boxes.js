@@ -10,28 +10,32 @@ if (typeof document !== 'undefined' && !document.getElementById('fix-tool-ui-wra
 }
 
 function abortToolRunsForSession(sid, reason = 'Aborted by user') {
-    const mine = [...toolWorkerPending].filter(([, e]) => e.sessionId === sid);
+    const isMainPool = (e) => (e.poolKey || 'main') === 'main';
+    const mine = [...toolWorkerPending].filter(([, e]) => isMainPool(e) && e.sessionId === sid);
     if (!mine.length) return;
 
     for (const [runId, e] of mine) {
         toolWorkerPending.delete(runId);        // later api calls from the dead run get refused
         clearTimeout(e.timeoutId);
+        if (e._cleanupAbort) e._cleanupAbort();
         try { e.abortCtrl && e.abortCtrl.abort(); } catch (_) {}   // cancels host-side fetches
         if (e.box) e.box.dataset.aborted = 'true';
         e.reject(Object.assign(new Error(reason), { aborted: true }));
     }
 
-    // One shared worker: other sessions' runs die with it, so fail them cleanly instead of hanging.
+    // One shared 'main' worker: other sessions' main-pool runs die with it, so fail them cleanly instead of hanging.
+    // Isolated pools (e.g. 'subagent:*') are left untouched.
     for (const [runId, e] of [...toolWorkerPending]) {
+        if (!isMainPool(e)) continue;
         toolWorkerPending.delete(runId);
         clearTimeout(e.timeoutId);
+        if (e._cleanupAbort) e._cleanupAbort();
         try { e.abortCtrl && e.abortCtrl.abort(); } catch (_) {}
         if (e.box) e.box.dataset.aborted = 'true';
         e.reject(new Error('Tool worker was restarted because another session was stopped. Please retry.'));
     }
 
-    toolWorkerOutbox.length = 0;                // don't replay queued runs into the next worker
-    if (toolWorker) toolWorker.terminate();     // kills JS, Pyodide, everything
+    terminateWorkerPool('main', { failPending: false }); // kills JS, Pyodide, everything in the 'main' pool
     reapDeadPendingUI();
 }
 
@@ -520,9 +524,10 @@ window.copyToolArgs = copyToolArgs;
 // --- AST_EXPORTS_END ---
 
 // --- renderRunningToolBox.js ---
-function renderRunningToolBox(toolName, args, container = null, sessionId) {
+function renderRunningToolBox(toolName, args, container = null, sessionId, opts = {}) {
     const sid = sessionId || state.activeSessionId;
-    if (sid !== state.activeSessionId) return null;
+    const forceContainer = !!(opts && opts.forceContainer && container);
+    if (!forceContainer && sid !== state.activeSessionId) return null;
 
     const box = document.createElement('div');
     box.className = 'tool-box done-box running-tool-box';
@@ -547,9 +552,9 @@ function renderRunningToolBox(toolName, args, container = null, sessionId) {
         </div>
     `);
 
-    const gen = getGenState(sid);
+    const gen = forceContainer ? null : getGenState(sid);
     const target = container ? (container.querySelector('.tool-group-body') || container) : term;
-    if (!container && gen.spinEl && gen.spinEl.parentNode === term) {
+    if (!forceContainer && !container && gen && gen.spinEl && gen.spinEl.parentNode === term) {
         term.insertBefore(box, gen.spinEl);
     } else {
         target.appendChild(box);
@@ -558,16 +563,19 @@ function renderRunningToolBox(toolName, args, container = null, sessionId) {
     const spinnerGlyph = box.querySelector('.running-tool-spinner');
     let runningFrame = 0;
     box._runningSpinnerInterval = setInterval(() => {
-        if (!spinnerGlyph || !spinnerGlyph.isConnected) {
+        if (!spinnerGlyph || (!forceContainer && !spinnerGlyph.isConnected) || (forceContainer && (!box.classList.contains('running-tool-box') || box.dataset.aborted === 'true'))) {
             clearInterval(box._runningSpinnerInterval);
+            box._runningSpinnerInterval = null;
             return;
         }
         runningFrame = (runningFrame + 1) % frames.length;
         spinnerGlyph.innerText = frames[runningFrame];
     }, 80);
 
-    reorderSpinnerToBottom(sid);
-    smartScroll();
+    if (!forceContainer) {
+        reorderSpinnerToBottom(sid);
+        smartScroll();
+    }
     return box;
 }
 
@@ -576,9 +584,10 @@ window.renderRunningToolBox = renderRunningToolBox;
 // --- AST_EXPORTS_END ---
 
 // --- renderToolCallBox.js ---
-function renderToolCallBox(toolName, args, resultOutput, isDone = false, isError = false, container = null, existingBox = null, sessionId, displayHtml = null, customSummary = null) {
+function renderToolCallBox(toolName, args, resultOutput, isDone = false, isError = false, container = null, existingBox = null, sessionId, displayHtml = null, customSummary = null, opts = {}) {
     const sid = sessionId || state.activeSessionId;
-    const gen = getGenState(sid);
+    const forceContainer = !!(opts && opts.forceContainer && container);
+    const gen = forceContainer ? null : getGenState(sid);
     stopRunningToolBox(existingBox);
     const box = existingBox || document.createElement('div');
     const isExpanded = isDone;
@@ -632,15 +641,18 @@ function renderToolCallBox(toolName, args, resultOutput, isDone = false, isError
     }
 
     const target = container ? (container.querySelector('.tool-group-body') || container) : term;
-    if (existingBox && existingBox.isConnected) {
-    } else if (!container && gen.spinEl && gen.spinEl.parentNode === term) {
+    if (existingBox && (existingBox.isConnected || (forceContainer && existingBox.parentNode))) {
+        // Updated in place inside its existing parent (including detached subagent roots).
+    } else if (!forceContainer && !container && gen && gen.spinEl && gen.spinEl.parentNode === term) {
         term.insertBefore(box, gen.spinEl);
     } else {
         target.appendChild(box);
     }
     box.querySelectorAll('.tool-output-text').forEach(el => { el.scrollTop = el.scrollHeight; });
-    reorderSpinnerToBottom(sid);
-    smartScroll();
+    if (!forceContainer) {
+        reorderSpinnerToBottom(sid);
+        smartScroll();
+    }
     return box;
 }
 
@@ -649,14 +661,15 @@ window.renderToolCallBox = renderToolCallBox;
 // --- AST_EXPORTS_END ---
 
 // --- safeRenderToolCallBox.js ---
-function safeRenderToolCallBox(toolName, args, resultOutput, isDone = false, isError = false, container = null, existingBox = null, sessionId, displayHtml = null, customSummary = null) {
+function safeRenderToolCallBox(toolName, args, resultOutput, isDone = false, isError = false, container = null, existingBox = null, sessionId, displayHtml = null, customSummary = null, opts = {}) {
     if (window.AppConfig && window.AppConfig.get('show-code-preview', 'true') === 'false') {
         if (['read', 'edit', 'write', 'grep', 'find', 'rename', 'delete'].includes(toolName)) {
             displayHtml = null;
         }
     }
     const sid = sessionId || state.activeSessionId;
-    if (sid !== state.activeSessionId) {
+    const forceContainer = !!(opts && opts.forceContainer && container);
+    if (!forceContainer && sid !== state.activeSessionId) {
         const isBuiltinBadge = ['read', 'edit', 'write', 'grep', 'find', 'rename', 'delete'].includes(toolName);
         const errorIcon = isError ? '<span class="icon" style="font-size:14px; color:var(--red); margin-left:auto;">error</span>' : '';
         const fallbackSummary = typeof customSummary === 'string' && customSummary
@@ -679,7 +692,7 @@ function safeRenderToolCallBox(toolName, args, resultOutput, isDone = false, isE
         return null;
     }
     try {
-        return renderToolCallBox(toolName, args, resultOutput, isDone, isError, container, existingBox, sid, displayHtml, customSummary);
+        return renderToolCallBox(toolName, args, resultOutput, isDone, isError, container, existingBox, sid, displayHtml, customSummary, opts);
     } catch (renderErr) {
         console.error('renderToolCallBox failed, falling back to plain output:', renderErr);
         try {
@@ -704,9 +717,9 @@ function safeRenderToolCallBox(toolName, args, resultOutput, isDone = false, isE
                 if (iconEl) buildToolErrorTooltip(iconEl, resultOutput);
             }
             if (!existingBox) {
-                const gen = getGenState(sid);
+                const gen = forceContainer ? null : getGenState(sid);
                 const target = container ? (container.querySelector('.tool-group-body') || container) : term;
-                if (!container && gen.spinEl && gen.spinEl.parentNode === term) {
+                if (!forceContainer && !container && gen && gen.spinEl && gen.spinEl.parentNode === term) {
                     term.insertBefore(box, gen.spinEl);
                 } else {
                     target.appendChild(box);

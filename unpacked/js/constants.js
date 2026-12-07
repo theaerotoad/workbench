@@ -1403,7 +1403,16 @@ const TOOL_API_METHODS = {
                     error: 'Interactive choice prompts are not supported in headless workflow runs.'
                 };
             }
-            return { choice: null, autoResolved: true, live: !!(opts && opts.live) };
+            if (opts && opts.live) {
+                if (entry.captureDisplayHtml && typeof entry.onLiveHtml === 'function') {
+                    try { entry.onLiveHtml(String(html)); } catch (_) {}
+                }
+                return { choice: null, autoResolved: true, live: true };
+            }
+            if (entry.captureDisplayHtml) {
+                entry.displayHtml = String(html);
+            }
+            return { choice: null, autoResolved: true, live: false };
         }
 
         if (!isInteractive) {
@@ -1474,7 +1483,7 @@ const TOOL_API_METHODS = {
     setHeaderMsg: async (toolName, [msg], sessionId, entry) => {
         const text = (msg == null) ? '' : String(msg);
         const liveEntry = entry || [...window.toolWorkerPending.values()]
-            .find(e => e.toolName === toolName && e.sessionId === (sessionId || window.state.activeSessionId));
+            .find(e => e.toolName === toolName && e.sessionId === (sessionId || window.state.activeSessionId) && (e.poolKey || 'main') === 'main');
         if (liveEntry && liveEntry.headerMsg === (text || null)) return null;
         if (liveEntry) liveEntry.headerMsg = text || null;
         if (liveEntry && liveEntry.headless) {

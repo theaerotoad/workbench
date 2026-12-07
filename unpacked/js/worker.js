@@ -89,7 +89,9 @@ async function runTool(runId, toolMeta, args) {
         getToolSetting: (tool, key) => callApi(runId, 'getToolSetting', [tool, key]),
         validateDisplayHtml: (html, opts) => callApi(runId, 'validateDisplayHtml', [html, opts || {}]),
         showUI: (html, opts) => {
-            if (!toolMeta.headless && !(opts && opts.live)) lastDisplayHtml = String(html); // live frames are transient; last display call wins
+            if ((!toolMeta.headless || toolMeta.captureDisplayHtml) && !(opts && opts.live)) {
+                lastDisplayHtml = String(html); // live frames are transient; last display call wins
+            }
             return callApi(runId, 'showUI', [String(html), opts || {}]);
         },
         // Live-updates the tool box header while the tool is still running.
@@ -141,7 +143,7 @@ async function runTool(runId, toolMeta, args) {
             displayHtml = lastDisplayHtml;
         }
 
-        if (toolMeta.headless) displayHtml = null;
+        if (toolMeta.headless && !toolMeta.captureDisplayHtml) displayHtml = null;
 
         self.postMessage({ type: 'done', runId, output, displayHtml, summary, image, images });
     } catch (e) {
@@ -150,13 +152,67 @@ async function runTool(runId, toolMeta, args) {
 }
 `;
 
-function getToolWorker() {
-    if (toolWorker) return toolWorker;
+function _hasPendingRunsInPool(poolKey) {
+    const key = poolKey || 'main';
+    for (const entry of toolWorkerPending.values()) {
+        if ((entry.poolKey || 'main') === key) return true;
+    }
+    return false;
+}
+
+function terminateWorkerPool(poolKey = 'main', opts = {}) {
+    const key = poolKey || 'main';
+    const pool = toolWorkerPools.get(key);
+    if (pool) {
+        toolWorkerPools.delete(key);
+        if (pool.onMessage) {
+            try { window.removeEventListener('message', pool.onMessage); } catch (_) {}
+            pool.onMessage = null;
+        }
+        pool.outbox.length = 0;
+        pool.ready = false;
+        try {
+            if (pool.iframe && pool.iframe.contentWindow) {
+                pool.iframe.contentWindow.postMessage({ type: 'tool-kill' }, '*');
+            }
+        } catch (_) {}
+        try {
+            if (pool.iframe && pool.iframe.parentNode) pool.iframe.remove();
+        } catch (_) {}
+    }
+
+    let removedAny = false;
+    if (opts.failPending !== false) {
+        const reason = opts.reason || 'Tool worker terminated';
+        for (const [runId, entry] of [...toolWorkerPending]) {
+            if ((entry.poolKey || 'main') !== key) continue;
+            removedAny = true;
+            toolWorkerPending.delete(runId);
+            clearTimeout(entry.timeoutId);
+            if (entry._cleanupAbort) entry._cleanupAbort();
+            try { entry.abortCtrl && entry.abortCtrl.abort(); } catch (_) {}
+            if (entry.box) entry.box.dataset.aborted = 'true';
+            const err = new Error(reason);
+            if (opts.aborted) err.aborted = true;
+            entry.reject(err);
+        }
+    }
+
+    if ((pool || removedAny) && typeof reapDeadPendingUI === 'function') {
+        reapDeadPendingUI();
+    }
+}
+
+function getToolWorker(poolKey = 'main') {
+    const key = poolKey || 'main';
+    const existing = toolWorkerPools.get(key);
+    if (existing) return existing.proxy;
 
     // 1. Sandboxed iframe => opaque origin => origin-scoped storage is unreachable.
     const iframe = document.createElement('iframe');
     iframe.setAttribute('sandbox', 'allow-scripts'); // NOTE: no allow-same-origin
     iframe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;';
+    iframe.dataset.workerPool = key;
     iframe.srcdoc = `<!doctype html><meta charset="utf-8"><script>
         let worker = null;
         window.addEventListener('message', (e) => {
@@ -175,72 +231,85 @@ function getToolWorker() {
         });
     <\/script>`;
     document.body.appendChild(iframe);
-    toolWorkerIframe = iframe;
 
-    // 2. Route everything from the iframe into the existing message handler.
-    window.addEventListener('message', (e) => {
-        // Each worker spawn adds its own window listener and old ones are never removed: only accept messages from THIS worker's iframe, or every message is handled once per past spawn.
+    const pool = {
+        key,
+        iframe,
+        ready: false,
+        outbox: [],
+        onMessage: null,
+        proxy: null
+    };
+
+    // 2. Route everything from this pool's iframe into the message handler.
+    const onMessage = (e) => {
         if (e.source !== iframe.contentWindow || !e.data || !e.data.tool) return;
+        if (toolWorkerPools.get(key) !== pool) return;
         if (e.data.tool === 'ready') {
-            toolWorkerReady = true;
-            for (const d of toolWorkerOutbox) iframe.contentWindow.postMessage({ type: 'tool-post', data: d }, '*');
-            toolWorkerOutbox.length = 0;
+            pool.ready = true;
+            for (const d of pool.outbox) iframe.contentWindow.postMessage({ type: 'tool-post', data: d }, '*');
+            pool.outbox.length = 0;
             return;
         }
         if (e.data.tool === 'err') {
-            for (const [, entry] of toolWorkerPending) {
-                clearTimeout(entry.timeoutId);
-                if (entry._cleanupAbort) entry._cleanupAbort();
-                entry.reject(new Error(`Tool worker crashed: ${e.data.message || 'unknown error'}`));
-            }
-            toolWorkerPending.clear();
-            reapDeadPendingUI();
-            if (iframe.parentNode) iframe.remove();
-            toolWorker = toolWorkerIframe = null;
-            toolWorkerReady = false;
+            terminateWorkerPool(key, {
+                reason: `Tool worker crashed: ${e.data.message || 'unknown error'}`
+            });
             return;
         }
-        if (e.data.tool === 'msg') handleToolWorkerMessage(e.data.data);
-    });
+        if (e.data.tool === 'msg') handleToolWorkerMessage(e.data.data, key, pool);
+    };
+    pool.onMessage = onMessage;
+    window.addEventListener('message', onMessage);
 
-    // 3. Proxy that quacks like a Worker so nothing else in the file changes.
-    toolWorker = {
+    // 3. Proxy that quacks like a Worker for this pool.
+    pool.proxy = {
+        poolKey: key,
         postMessage(data) {
-            if (toolWorkerReady && iframe.contentWindow)
+            if (toolWorkerPools.get(key) !== pool) return;
+            if (pool.ready && iframe.contentWindow)
                 iframe.contentWindow.postMessage({ type: 'tool-post', data }, '*');
             else
-                toolWorkerOutbox.push(data);
+                pool.outbox.push(data);
         },
         terminate() {
-            if (iframe.contentWindow) iframe.contentWindow.postMessage({ type: 'tool-kill' }, '*');
-            if (iframe.parentNode) iframe.remove();
-            toolWorker = toolWorkerIframe = null;
-            toolWorkerReady = false;
+            if (toolWorkerPools.get(key) === pool) terminateWorkerPool(key);
         }
     };
 
+    toolWorkerPools.set(key, pool);
+
     // 4. Boot once the iframe document is ready.
     iframe.addEventListener('load', () => {
+        if (toolWorkerPools.get(key) !== pool || !iframe.contentWindow) return;
         iframe.contentWindow.postMessage({ type: 'tool-init', source: TOOL_WORKER_SOURCE }, '*');
     }, { once: true });
 
-    return toolWorker;
+    return pool.proxy;
 }
 
-function handleToolWorkerMessage(msg) {
+function handleToolWorkerMessage(msg, poolKey = 'main', sourcePool = null) {
+    const key = poolKey || 'main';
+    const replyToPool = (payload) => {
+        const activePool = toolWorkerPools.get(key);
+        if (!activePool) return;
+        if (sourcePool && activePool !== sourcePool) return;
+        activePool.proxy.postMessage(payload);
+    };
+
     if (msg.type === 'api') {
         const entry = toolWorkerPending.get(msg.runId);
         const impl = TOOL_API_METHODS[msg.method];
         if (!impl || !entry) {
-            toolWorker?.postMessage({ type: 'api-result', id: msg.id, error: `Unknown api method: ${msg.method}` });
+            replyToPool({ type: 'api-result', id: msg.id, error: `Unknown api method: ${msg.method}` });
             return;
         }
         (async () => {
             try {
                 const value = await impl(entry.toolName, msg.args || [], entry.sessionId, entry);
-                toolWorker?.postMessage({ type: 'api-result', id: msg.id, value });
+                replyToPool({ type: 'api-result', id: msg.id, value });
             } catch (err) {
-                toolWorker?.postMessage({ type: 'api-result', id: msg.id, error: err.message || String(err) });
+                replyToPool({ type: 'api-result', id: msg.id, error: err.message || String(err) });
             }
         })();
     } else if (msg.type === 'done') {
@@ -254,9 +323,10 @@ function handleToolWorkerMessage(msg) {
         else {
             const outputStr = msg.output === undefined ? '(no output)' : String(msg.output);
             const failed = outputStr.startsWith('ERROR:');
+            const suppressDisplay = entry.headless && !entry.captureDisplayHtml;
             entry.resolve({
                 output: msg.output,
-                displayHtml: entry.headless ? null : (msg.displayHtml || entry.displayHtml || null),
+                displayHtml: suppressDisplay ? null : (msg.displayHtml || entry.displayHtml || null),
                 summary: msg.summary || (failed ? null : entry.headerMsg) || null,
                 image: msg.image || null,
                 images: Array.isArray(msg.images) && msg.images.length ? msg.images : null
@@ -266,7 +336,10 @@ function handleToolWorkerMessage(msg) {
 }
 
 function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox, opts = {}) {
+    const poolKey = (opts && typeof opts.poolKey === 'string' && opts.poolKey) ? opts.poolKey : 'main';
     const headless = !!(opts && opts.headless);
+    const captureDisplayHtml = !!(opts && opts.captureDisplayHtml);
+    const onLiveHtml = (opts && typeof opts.onLiveHtml === 'function') ? opts.onLiveHtml : null;
     const externalSignal = (opts && opts.signal && typeof opts.signal.addEventListener === 'function')
         ? opts.signal
         : null;
@@ -281,7 +354,7 @@ function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox, opts =
         });
     }
 
-    const worker = getToolWorker();
+    const worker = getToolWorker(poolKey);
     const runId = ++toolWorkerRunId;
     const defaultTimeoutMs = toolMeta.interactive
         ? Math.max(INTERACTIVE_TOOL_TIMEOUT_MS, getToolTimeoutMs())
@@ -307,7 +380,7 @@ function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox, opts =
             cleanupAbort();
             try { entry.abortCtrl.abort(); } catch (_) {}
             reject(new Error(`Tool "${toolName}" timed out after ${timeoutMs / 1000}s.`));
-            if (toolWorkerPending.size === 0 && toolWorker) { toolWorker.terminate(); toolWorker = null; }
+            if (!_hasPendingRunsInPool(poolKey)) terminateWorkerPool(poolKey);
             reapDeadPendingUI();
         }, timeoutMs);
 
@@ -319,7 +392,7 @@ function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox, opts =
                 clearTimeout(entry.timeoutId);
                 cleanupAbort();
                 try { entry.abortCtrl.abort(); } catch (_) {}
-                if (toolWorkerPending.size === 0 && toolWorker) { toolWorker.terminate(); toolWorker = null; }
+                if (!_hasPendingRunsInPool(poolKey)) terminateWorkerPool(poolKey);
                 reapDeadPendingUI();
                 entry.resolve({
                     output: 'ERROR: Aborted by user',
@@ -345,10 +418,13 @@ function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox, opts =
         const wsKey = (typeof window.currentWsName === 'function' ? window.currentWsName() : '') || '_default_ws_';
         toolWorkerPending.set(runId, {
             resolve, reject, timeoutId, toolName,
+            poolKey,
             sessionId: effectiveSessionId,
             box: runningBox || null,
             abortCtrl,
             headless,
+            captureDisplayHtml,
+            onLiveHtml,
             onHeaderMsg: (opts && typeof opts.onHeaderMsg === 'function') ? opts.onHeaderMsg : null,
             _cleanupAbort: cleanupAbort
         });
@@ -363,6 +439,7 @@ function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox, opts =
                 toolName,
                 interactive: !!toolMeta.interactive,
                 headless,
+                captureDisplayHtml,
                 hasVision
             },
             args
@@ -373,6 +450,7 @@ function runToolInWorker(toolName, toolMeta, args, sessionId, runningBox, opts =
 // --- AST_EXPORTS_START ---
 window.TOOL_WORKER_SOURCE = TOOL_WORKER_SOURCE;
 window.getToolWorker = getToolWorker;
+window.terminateWorkerPool = terminateWorkerPool;
 window.handleToolWorkerMessage = handleToolWorkerMessage;
 window.runToolInWorker = runToolInWorker;
 // --- AST_EXPORTS_END ---
