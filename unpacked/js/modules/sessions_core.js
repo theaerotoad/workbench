@@ -35,6 +35,7 @@ async function clearAllSessions() {
             }
         }
     }
+    window.subagentsCore?.clearAllSubagents?.('All sessions cleared');
 
     sessionIds.forEach(id => deletedSessionIds.add(id));
     for (const id of sessionIds) {
@@ -143,6 +144,7 @@ async function createNewSession(title) {
     await saveActiveSession(true);
     renderSessionPopoverList();
     hideSessionPopover();
+    window.subagentsUI?.updateStatusBarPill?.();
     focusPrompt();
 }
 
@@ -156,6 +158,7 @@ async function deleteSession(sessionId, e) {
     if (isSessionRunning(sessionId)) {
         abortGeneration({ showResumeUI: false, sessionId });
     }
+    window.subagentsCore?.clearSubagentsForSession?.(sessionId, 'Session deleted');
     const keys = (state.sessionIds && state.sessionIds.length) ? state.sessionIds : Object.keys(state.sessions);
     if (keys.length <= 1) {
         state.messages = [];
@@ -574,6 +577,7 @@ async function switchSession(sessionId) {
     reconcileLiveGenUI(outgoingId, sessionId);
     remountPendingUIForSession(sessionId);
     refreshPermBanner();
+    window.subagentsUI?.updateStatusBarPill?.();
     focusPrompt();
 }
 

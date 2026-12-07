@@ -3,13 +3,14 @@ import './workspace_changes.js';
 const MAX_NETWORK_RETRIES = 5; // backoff 5s,10s,20s,40s,80s (~2.5 min)
 
 // --- runTask.js ---
-async function runTask(task, msgId, imageUrls, sessionId) {
+async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
+    const isSyntheticWake = !!(opts && opts.isSyntheticWake);
     if (window.isWorkspaceReadOnly?.()) {
-        showToast('This workspace is read-only in this window.', 'info');
+        if (!isSyntheticWake) showToast('This workspace is read-only in this window.', 'info');
         return;
     }
     if (state.workspaceReloading) {
-        showToast('Workspace is reloading…', 'info');
+        if (!isSyntheticWake) showToast('Workspace is reloading…', 'info');
         return;
     }
     const runSessionId = sessionId || state.activeSessionId;
@@ -28,7 +29,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
     if (isRunLive()) updatePromptSendButton();
 
     let taskForModel = task;
-    if (typeof window.buildWorkspaceChangeNoticeForTurn === 'function') {
+    if (!isSyntheticWake && typeof window.buildWorkspaceChangeNoticeForTurn === 'function') {
         try {
             const notice = await window.buildWorkspaceChangeNoticeForTurn(runSessionId);
             if (notice) taskForModel = `${task}\n\n${notice}`;
@@ -41,6 +42,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
         if (!isSuperseded()) {
             runGen.isRunning = false;
             if (isRunLive()) updatePromptSendButton();
+            window.subagentsCore?.onSessionIdleChanged?.(runSessionId);
         }
         return;
     }
@@ -50,9 +52,28 @@ async function runTask(task, msgId, imageUrls, sessionId) {
         : taskForModel;
 
     const resolvedMsgId = msgId || genMessageId();
-    runCtx.messages.push({ id: resolvedMsgId, role: "user", content: userContent });
+    const msgRecord = { id: resolvedMsgId, role: "user", content: userContent };
+    if (isSyntheticWake) {
+        msgRecord.synthetic = true;
+        msgRecord.syntheticKind = 'subagent_wake';
+    }
+    runCtx.messages.push(msgRecord);
+    if (opts && typeof opts.onSyntheticCommitted === 'function') {
+        try { opts.onSyntheticCommitted(); } catch (_) {}
+    }
+    if (opts && typeof opts.onUserCommitted === 'function') {
+        try { opts.onUserCommitted(); } catch (_) {}
+    }
+    if (isSyntheticWake) {
+        const noticeHtml = window.subagentsCore?.buildWakeNoticeHtml?.(opts.wakeItems)
+            || `<div class="subagent-wake-notice"><span class="icon">notifications_active</span><span>Background subagents finished</span></div>`;
+        print(noticeHtml, '', runSessionId);
+        runGen.hasNewContent = true;
+    }
     if (isRunLive()) updateWelcomeVisibility();
-    maybeUpdateSessionTitleFromPrompt(task, runSessionId).catch(() => {});
+    if (!isSyntheticWake) {
+        maybeUpdateSessionTitleFromPrompt(task, runSessionId).catch(() => {});
+    }
 
     try {
         await maybeAutoCompress(runSessionId);
@@ -786,6 +807,24 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                     continue;
                 }
 
+                const pendingSubs = window.subagentsCore?.peekPendingCompletions?.(runSessionId) || [];
+                if (pendingSubs.length > 0) {
+                    const wakeText = window.subagentsCore.formatSubagentCompletions(pendingSubs);
+                    runCtx.messages.push({
+                        id: genMessageId(),
+                        role: "user",
+                        content: wakeText,
+                        synthetic: true,
+                        syntheticKind: 'subagent_wake'
+                    });
+                    window.subagentsCore.commitPendingCompletions(runSessionId, pendingSubs.map(i => i.id));
+                    const noticeHtml = window.subagentsCore.buildWakeNoticeHtml(pendingSubs);
+                    if (noticeHtml) print(noticeHtml, '', runSessionId);
+                    runGen.hasNewContent = true;
+                    await saveSession(runSessionId);
+                    continue;
+                }
+
                 if (runMode === 'plan' && registry.meta[PLAN_FILE] && isRunLive()) {
                     renderPlanActionCard(assistantText);
                     await openFileTab(PLAN_FILE);
@@ -927,6 +966,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
         }
     }
     drainQueuedPrompt(runSessionId);
+    window.subagentsCore?.onSessionIdleChanged?.(runSessionId);
 }
 
 // --- AST_EXPORTS_START ---

@@ -32,6 +32,22 @@ function buildDynamicSystemPrompt(modeOverride, toolNames = []) {
         .map(t => renderPromptTemplate(t, vars).trim())
         .filter(Boolean)
         .join('\n\n');
+    if (names.includes('subagent')) {
+        const allowAsync = typeof window.AppConfig !== 'undefined' && window.AppConfig.get('subagent-allow-async', 'false') === 'true';
+        const allowParallel = typeof window.AppConfig !== 'undefined' && window.AppConfig.get('subagent-allow-parallel', 'false') === 'true';
+        const maxConc = window.subagentsCore?.getEffectiveConcurrency?.() || (allowParallel ? 3 : 1);
+        const saHints = [
+            '',
+            'SUBAGENTS (RUNTIME SETTINGS)',
+            allowAsync
+                ? '- Async background subagents are ENABLED: you may launch with async=true to keep working, inspect with action="status", block with action="wait", stop with action="cancel", or finish your turn to be woken automatically when pending background subagents settle.'
+                : '- Async background subagents are DISABLED: subagent calls run synchronously and return their report before your next step.',
+            allowParallel
+                ? `- Parallel subagents are ENABLED (up to ${maxConc} concurrent): batch independent subagent calls in one turn when investigating distinct areas.`
+                : '- Parallel subagents are DISABLED (concurrency=1): independent subagent calls will run one at a time.'
+        ];
+        prompt += '\n' + saHints.join('\n');
+    }
     if (typeof window.formatSkillsSystemPromptSection === 'function') {
         prompt += window.formatSkillsSystemPromptSection();
     }
@@ -387,6 +403,7 @@ OTHER TOOLS
 - changes(diff=true): everything modified this session.
 - preview_image: vision-capable models only.
 - view_pdf: read PDF files (metadata, outline, per-page text by default on all models; mode="image" or "both" on vision models for diagrams/scans).
+- subagent: delegate broad read-only repo exploration (profile="explore") or multi-source research (profile="research") to an isolated subagent with its own context window. Subagents cannot see this conversation, so write a self-contained `task` brief (include exact questions, file paths, or hypotheses) and an optional `scope`. Use subagents for broad investigation without bloating the main context; handle single targeted lookups directly.
 
 WORKING EFFICIENTLY
 - Batch independent tool calls in ONE turn (e.g. map two packages + grep a usage). Only sequence calls when one result determines the next.

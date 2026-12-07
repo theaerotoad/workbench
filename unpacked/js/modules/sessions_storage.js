@@ -3,7 +3,7 @@ function countConversationMessages(msgs) {
     if (!Array.isArray(msgs)) return 0;
     let count = 0;
     for (const m of msgs) {
-        if (!m) continue;
+        if (!m || m.synthetic) continue;
         if (m.role === 'user' || m.role === 'assistant') count++;
     }
     return count;

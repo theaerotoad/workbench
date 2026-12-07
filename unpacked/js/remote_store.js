@@ -2263,10 +2263,12 @@ function getWorkspaceLeaseState() {
 }
 
 function _computeBusy() {
-    if (!window.state || !window.state.sessions || typeof window.isSessionRunning !== 'function') {
-        return false;
+    if (window.state && window.state.sessions && typeof window.isSessionRunning === 'function') {
+        if (Object.keys(window.state.sessions).some((id) => window.isSessionRunning(id))) {
+            return true;
+        }
     }
-    return Object.keys(window.state.sessions).some((id) => window.isSessionRunning(id));
+    return !!(window.subagentsCore && typeof window.subagentsCore.hasActiveSubagents === 'function' && window.subagentsCore.hasActiveSubagents());
 }
 
 function _stopLeaseHeartbeat() {
@@ -2633,7 +2635,10 @@ async function _handleLeaseRevoked({ handoffId = null, newLabel = null, abortBus
                 window.setWorkspaceReadOnly(true);
             }
 
-            // 2. Abort any running generation and explicitly save partial turns.
+            // 2. Abort any running subagents and generation, and explicitly save partial turns.
+            if (window.subagentsCore && typeof window.subagentsCore.abortAllSubagents === 'function') {
+                window.subagentsCore.abortAllSubagents('Workspace lease revoked');
+            }
             if (window.state && window.state.sessions && typeof window.isSessionRunning === 'function') {
                 for (const id of Object.keys(window.state.sessions)) {
                     if (window.isSessionRunning(id)) {

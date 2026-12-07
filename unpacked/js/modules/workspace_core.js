@@ -44,6 +44,7 @@ function closeWorkspace() {
             }
         }
     }
+    window.subagentsCore?.clearAllSubagents?.('Workspace closed');
 
     if (typeof closeWebDAVEvents === 'function') closeWebDAVEvents();
     if (rootHandle.isVirtual) vfsFlush(rootHandle);
@@ -986,6 +987,7 @@ async function setWorkspace(handle, opts = {}) {
     if (!isReopen && rootHandle && rootHandle !== handle) {
         await closeWorkspaceNoConfirm();
     }
+    window.subagentsCore?.clearAllSubagents?.(isReopen ? 'Workspace reloaded' : 'Workspace switched');
     if (typeof resetToolRegistry === 'function') {
         resetToolRegistry();
     }

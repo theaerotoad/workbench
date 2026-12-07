@@ -189,6 +189,9 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
         } else if (!silent) {
             showToast(wasAborted ? 'Compression cancelled' : `Compression failed: ${e.message}`, wasAborted ? 'info' : 'error');
         }
+        setTimeout(() => {
+            if (!isSessionRunning(sid)) window.subagentsCore?.onSessionIdleChanged?.(sid);
+        }, 0);
         return { ok: false, error: wasAborted ? 'Cancelled' : e.message, aborted: wasAborted };
     } finally {
         gen.compressionInFlight = false;
@@ -234,6 +237,10 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
     await saveSession(sid);
 
     gen.postCompressTokenOverride = estimateMessagesTokens(ctx.messages);
+
+    setTimeout(() => {
+        if (!isSessionRunning(sid)) window.subagentsCore?.onSessionIdleChanged?.(sid);
+    }, 0);
 
     return { ok: true, entry };
 }
@@ -452,7 +459,9 @@ function serializeMessagesForCompression(msgs) {
             }
             parts.push(line);
         } else if (m.role === 'tool') {
-            const trimmed = content.length > 800 ? content.slice(0, 800) + '…[truncated]' : content;
+            const isSubagentReport = m.name === 'subagent' || content.startsWith('[SUBAGENT REPORT:') || content.includes('[SUBAGENT REPORT:');
+            const cap = isSubagentReport ? 4000 : 800;
+            const trimmed = content.length > cap ? content.slice(0, cap) + '…[truncated]' : content;
             parts.push(`TOOL RESULT (${m.name || '?'}):\n${trimmed}`);
         } else if (m.role === 'system') {
             parts.push(`SYSTEM:\n${content}`);

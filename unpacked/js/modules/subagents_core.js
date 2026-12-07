@@ -38,10 +38,12 @@ const SUBAGENT_MAX_IMAGES_PER_CALL = 4;
 const SUBAGENT_MAX_IMAGES_IN_CONTEXT = 6;
 const SUBAGENT_PERM_TIMEOUT_MS = 90000;
 
-const _subagents = new Map();        // id -> SubagentRecord
+const _subagents = new Map();                  // id -> SubagentRecord
+const _pendingCompletionsBySession = new Map(); // sessionId -> string[] (sa.id)
+const _wakeInFlightBySession = new Set();       // sessionId
 let _subagentSeq = 0;
 let _activeSlots = 0;
-const _slotWaiters = [];             // [{ sa, resolve, reject, cleanup }]
+const _slotWaiters = [];                        // [{ sa, resolve, reject, cleanup }]
 const _missingModelToasted = new Set();
 
 function _escHtml(s) {
@@ -300,6 +302,174 @@ function formatSubagentReport(sa) {
     const meta = `Model: ${modelLabel} | Status: ${sa.status} | Turns: ${sa.turn}/${sa.maxTurns} | Tools: ${sa.toolCallCount} | Tokens: ${tokTotal} | Duration: ${_formatElapsed(elapsedMs)}`;
     const body = sa.summary || (sa.error ? `Error: ${sa.error}` : '(No summary produced)');
     return `[SUBAGENT REPORT: ${sa.id} (${sa.profile})]\n${meta}\n\n${body}`;
+}
+
+function _removePendingCompletion(sessionId, id) {
+    if (!sessionId || !id) return;
+    const arr = _pendingCompletionsBySession.get(sessionId);
+    if (!arr) return;
+    const next = arr.filter(x => x !== id);
+    if (next.length) _pendingCompletionsBySession.set(sessionId, next);
+    else _pendingCompletionsBySession.delete(sessionId);
+}
+
+function _enqueuePendingCompletion(sa) {
+    if (!sa || sa.deliveredToParent) return;
+    if (sa.status !== 'done' && sa.status !== 'error' && sa.status !== 'timeout') return;
+    const sid = sa.parentSessionId;
+    if (!sid) return;
+    let arr = _pendingCompletionsBySession.get(sid);
+    if (!arr) {
+        arr = [];
+        _pendingCompletionsBySession.set(sid, arr);
+    }
+    if (!arr.includes(sa.id)) arr.push(sa.id);
+}
+
+function peekPendingCompletions(sessionId) {
+    const sid = sessionId || window.state?.activeSessionId;
+    if (!sid) return [];
+    const arr = _pendingCompletionsBySession.get(sid);
+    if (!arr || !arr.length) return [];
+    const items = [];
+    const keptIds = [];
+    for (const id of arr) {
+        const sa = _subagents.get(id);
+        if (sa && !sa.deliveredToParent && !isSubagentActiveStatus(sa.status)) {
+            items.push(sa);
+            keptIds.push(id);
+        }
+    }
+    if (keptIds.length !== arr.length) {
+        if (keptIds.length) _pendingCompletionsBySession.set(sid, keptIds);
+        else _pendingCompletionsBySession.delete(sid);
+    }
+    return items;
+}
+
+function commitPendingCompletions(sessionId, ids = null) {
+    const sid = sessionId || window.state?.activeSessionId;
+    if (!sid) return 0;
+    const idSet = Array.isArray(ids) ? new Set(ids) : null;
+    const arr = _pendingCompletionsBySession.get(sid) || [];
+    const remaining = [];
+    let committed = 0;
+
+    for (const id of arr) {
+        if (idSet && !idSet.has(id)) {
+            remaining.push(id);
+            continue;
+        }
+        const sa = _subagents.get(id);
+        if (sa) {
+            sa.deliveredToParent = true;
+            _recordSubagentUsageOnParentGen(sa);
+        }
+        committed++;
+    }
+
+    if (idSet) {
+        for (const id of idSet) {
+            const sa = _subagents.get(id);
+            if (sa && !sa.deliveredToParent) {
+                sa.deliveredToParent = true;
+                _recordSubagentUsageOnParentGen(sa);
+            }
+        }
+    }
+
+    if (remaining.length) _pendingCompletionsBySession.set(sid, remaining);
+    else _pendingCompletionsBySession.delete(sid);
+
+    window.subagentsUI?.updateStatusBarPill?.();
+    return committed;
+}
+
+function formatSubagentCompletions(items, { forUserPrompt = false } = {}) {
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) return '';
+    const reports = list.map(sa => formatSubagentReport(sa)).join('\n\n---\n\n');
+    if (forUserPrompt) {
+        return `[Completed Background Subagents]\nThe following background subagent${list.length === 1 ? '' : 's'} finished since your last turn:\n\n${reports}`;
+    }
+    return `[Completed Background Subagents]\n${list.length} background subagent${list.length === 1 ? ' has' : 's have'} finished. Review the findings below and respond to the user or continue the task.\n\n${reports}`;
+}
+
+function buildWakeNoticeHtml(items) {
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) return '';
+    const labels = list.map(sa => `${sa.profile} #${sa.seq} (${sa.status})`).join(', ');
+    const links = list.map(sa =>
+        `<button type="button" class="pill-btn subagent-open-thread-btn" data-open-subagent-id="${_escHtml(sa.id)}" title="Inspect ${_escHtml(sa.profile)} #${sa.seq} transcript">` +
+        `<span class="icon" style="font-size:12px;">open_in_new</span><span>${_escHtml(sa.profile)} #${sa.seq}</span></button>`
+    ).join('');
+    return `<div class="subagent-wake-notice">` +
+        `<span class="icon">notifications_active</span>` +
+        `<span>Background subagent${list.length === 1 ? '' : 's'} finished: ${_escHtml(labels)}</span>` +
+        `<span class="subagent-wake-notice-links">${links}</span>` +
+        `</div>`;
+}
+
+async function _maybeTriggerAutoWake(sessionId) {
+    const sid = sessionId;
+    if (!sid) return;
+    const pending = peekPendingCompletions(sid);
+    if (!pending.length) return;
+
+    // Parent session is busy (runTask or compression): runTask drains before exiting,
+    // and compression calls onSessionIdleChanged when it clears.
+    if (typeof window.isSessionRunning === 'function' && window.isSessionRunning(sid)) {
+        window.subagentsUI?.updateStatusBarPill?.();
+        return;
+    }
+
+    if (_wakeInFlightBySession.has(sid)) return;
+
+    // Wait for active async siblings in the same session to settle to avoid N redundant wake turns.
+    const activeSiblings = getAllSubagents(sid).filter(sa => sa.isAsync && isSubagentActiveStatus(sa.status));
+    if (activeSiblings.length > 0) {
+        window.subagentsUI?.updateStatusBarPill?.();
+        return;
+    }
+
+    // Lifecycle guards: bail leaving items uncommitted in the queue.
+    if (window.isWorkspaceReadOnly?.() || window.state?.workspaceReloading) return;
+    if (!window.state?.sessions?.[sid]) return;
+    if (typeof window.runTask !== 'function') return;
+
+    const items = peekPendingCompletions(sid);
+    if (!items.length) return;
+
+    _wakeInFlightBySession.add(sid);
+    try {
+        await window.runTask(
+            formatSubagentCompletions(items),
+            null,
+            [],
+            sid,
+            {
+                isSyntheticWake: true,
+                wakeItems: items,
+                onSyntheticCommitted: () => commitPendingCompletions(sid, items.map(i => i.id))
+            }
+        );
+    } catch (e) {
+        console.warn('[subagents] auto-wake failed:', e);
+    } finally {
+        _wakeInFlightBySession.delete(sid);
+        window.subagentsUI?.updateStatusBarPill?.();
+        const more = peekPendingCompletions(sid);
+        if (more.length > 0 && !(typeof window.isSessionRunning === 'function' && window.isSessionRunning(sid))) {
+            setTimeout(() => _maybeTriggerAutoWake(sid), 50);
+        }
+    }
+}
+
+function onSessionIdleChanged(sessionId) {
+    const sid = sessionId || window.state?.activeSessionId;
+    if (!sid) return;
+    if (typeof window.isSessionRunning === 'function' && window.isSessionRunning(sid)) return;
+    _maybeTriggerAutoWake(sid);
 }
 
 function _buildFallbackParentCardHtml(sa) {
@@ -780,43 +950,53 @@ async function _runSubagentLoop(sa, onProgress = null) {
     }
 }
 
-function cancelSubagent(id, reason = 'Cancelled by user') {
+function cancelSubagent(id, reason = 'Cancelled by user', opts = {}) {
     const sa = _subagents.get(id);
     if (!sa) return false;
     if (!isSubagentActiveStatus(sa.status)) return false;
     sa.summary = reason;
     sa.deliveredToParent = true;
+    _removePendingCompletion(sa.parentSessionId, sa.id);
     try { sa.abortCtrl.abort(); } catch (_) {}
     window.cancelPendingPermissionsForSubagent?.(sa.id, reason);
     window.terminateWorkerPool?.(`subagent:${sa.id}`, { reason, aborted: true });
+    if (opts.checkWake !== false && sa.isAsync) {
+        setTimeout(() => _maybeTriggerAutoWake(sa.parentSessionId), 0);
+    }
     return true;
 }
 
 function abortSubagentsForSession(sessionId, reason = 'Generation stopped') {
     let count = 0;
+    _pendingCompletionsBySession.delete(sessionId);
     for (const sa of _subagents.values()) {
         if (sa.parentSessionId !== sessionId) continue;
         if (isSubagentActiveStatus(sa.status)) {
-            cancelSubagent(sa.id, reason);
+            cancelSubagent(sa.id, reason, { checkWake: false });
             count++;
         }
     }
+    window.subagentsUI?.updateStatusBarPill?.();
     return count;
 }
 
 function abortAllSubagents(reason = 'Workspace closed') {
     let count = 0;
+    _pendingCompletionsBySession.clear();
     for (const sa of _subagents.values()) {
         if (isSubagentActiveStatus(sa.status)) {
-            cancelSubagent(sa.id, reason);
+            cancelSubagent(sa.id, reason, { checkWake: false });
             count++;
         }
     }
+    window.subagentsUI?.updateStatusBarPill?.();
     return count;
 }
 
 function clearSubagentsForSession(sessionId, reason = 'Session cleared') {
     abortSubagentsForSession(sessionId, reason);
+    _pendingCompletionsBySession.delete(sessionId);
+    _wakeInFlightBySession.delete(sessionId);
     for (const [id, sa] of [..._subagents.entries()]) {
         if (sa.parentSessionId !== sessionId) continue;
         window.subagentsUI?.disposeSubagentView?.(id);
@@ -827,11 +1007,213 @@ function clearSubagentsForSession(sessionId, reason = 'Session cleared') {
 
 function clearAllSubagents(reason = 'Workspace closed') {
     abortAllSubagents(reason);
+    _pendingCompletionsBySession.clear();
+    _wakeInFlightBySession.clear();
     for (const id of [..._subagents.keys()]) {
         window.subagentsUI?.disposeSubagentView?.(id);
         _subagents.delete(id);
     }
     window.subagentsUI?.updateStatusBarPill?.();
+}
+
+function _formatStatusLine(sa) {
+    const elapsedMs = (sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now());
+    const tokTotal = _formatCompactTok((sa.usage?.total_tokens || 0) + (sa._liveTurnUsage?.total_tokens || 0));
+    return `- ${sa.id} (${sa.profile} #${sa.seq}): status=${sa.status}, turn=${sa.turn}/${sa.maxTurns}, tools=${sa.toolCallCount}, tokens=${tokTotal}, elapsed=${_formatElapsed(elapsedMs)}${sa.lastActivity ? `, activity="${sa.lastActivity}"` : ''}`;
+}
+
+function _handleStatusAction(args, sid) {
+    const targetId = typeof args.subagent_id === 'string' ? args.subagent_id.trim() : '';
+    let targets;
+    if (targetId) {
+        const sa = _subagents.get(targetId);
+        if (!sa || sa.parentSessionId !== sid) {
+            const msg = `ERROR: Subagent "${targetId}" was not found in this session.`;
+            return { output: msg, summary: window.summarizeToolError?.(msg) || 'not found' };
+        }
+        targets = [sa];
+    } else {
+        targets = getAllSubagents(sid);
+    }
+
+    if (!targets.length) {
+        return { output: 'No subagents have been launched in this session.', summary: '0 subagents' };
+    }
+
+    const lines = [`Subagent status (${targets.length}):`, ...targets.map(_formatStatusLine)];
+    const completedReports = [];
+    for (const sa of targets) {
+        if (!isSubagentActiveStatus(sa.status)) {
+            if (!sa.deliveredToParent) {
+                sa.deliveredToParent = true;
+                _removePendingCompletion(sid, sa.id);
+                _recordSubagentUsageOnParentGen(sa);
+            }
+            if (targetId || sa.status === 'done' || sa.status === 'timeout' || sa.status === 'error') {
+                completedReports.push(formatSubagentReport(sa));
+            }
+        }
+    }
+    window.subagentsUI?.updateStatusBarPill?.();
+
+    if (completedReports.length) {
+        lines.push('', ...completedReports);
+    }
+
+    const runningCount = targets.filter(s => isSubagentActiveStatus(s.status)).length;
+    const summaryLabel = targetId
+        ? `${targets[0].id} · ${targets[0].status}`
+        : `${targets.length} subagent${targets.length === 1 ? '' : 's'} (${runningCount} active)`;
+    const displayHtml = targets.length === 1 ? buildParentCardHtml(targets[0]) : null;
+    return { output: lines.join('\n'), displayHtml, summary: summaryLabel };
+}
+
+async function _handleWaitAction(args, sid, runningBox) {
+    const rawIds = Array.isArray(args.subagent_ids)
+        ? args.subagent_ids.map(x => String(x || '').trim()).filter(Boolean)
+        : (typeof args.subagent_id === 'string' && args.subagent_id.trim() ? [args.subagent_id.trim()] : []);
+
+    let targets = [];
+    if (rawIds.length > 0) {
+        const missing = [];
+        for (const id of rawIds) {
+            const sa = _subagents.get(id);
+            if (!sa || sa.parentSessionId !== sid) missing.push(id);
+            else targets.push(sa);
+        }
+        if (missing.length) {
+            const msg = `ERROR: Unknown subagent ID(s) for this session: ${missing.join(', ')}.`;
+            return { output: msg, summary: window.summarizeToolError?.(msg) || 'unknown id' };
+        }
+    } else {
+        const all = getAllSubagents(sid).filter(sa => sa.isAsync);
+        const active = all.filter(sa => isSubagentActiveStatus(sa.status));
+        const undeliveredDone = all.filter(sa => !isSubagentActiveStatus(sa.status) && !sa.deliveredToParent);
+        targets = [...undeliveredDone, ...active];
+    }
+
+    if (!targets.length) {
+        return { output: 'No running or undelivered background subagents to wait for.', summary: 'nothing to wait for' };
+    }
+
+    const waitFor = (typeof args.wait_for === 'string' && args.wait_for.trim().toLowerCase() === 'any') ? 'any' : 'all';
+    const rawTimeout = Number(args.timeout_sec);
+    const timeoutSec = (Number.isFinite(rawTimeout) && rawTimeout > 0)
+        ? Math.min(Math.max(Math.round(rawTimeout), 5), 600)
+        : 180;
+
+    const alreadyDone = targets.filter(sa => !isSubagentActiveStatus(sa.status));
+    const stillActive = targets.filter(sa => isSubagentActiveStatus(sa.status));
+
+    let timedOut = false;
+    let aborted = false;
+
+    const needsWait = stillActive.length > 0 && !(waitFor === 'any' && alreadyDone.length > 0);
+    if (needsWait) {
+        if (runningBox && runningBox.isConnected) {
+            const sumEl = runningBox.querySelector('.tool-summary');
+            if (sumEl) {
+                sumEl.textContent = `Waiting (${waitFor}) for ${stillActive.map(s => s.id).join(', ')}…`;
+            }
+        }
+
+        const parentGen = typeof window.getGenState === 'function' ? window.getGenState(sid) : null;
+        const parentSignal = parentGen?.activeController?.signal || null;
+
+        let timerId = null;
+        let onParentAbort = null;
+        const waitPromise = waitFor === 'any'
+            ? Promise.race(stillActive.map(sa => sa.completionPromise))
+            : Promise.all(stillActive.map(sa => sa.completionPromise));
+
+        const raceList = [waitPromise];
+        raceList.push(new Promise(res => {
+            timerId = setTimeout(() => { timedOut = true; res('timeout'); }, timeoutSec * 1000);
+        }));
+        if (parentSignal) {
+            if (parentSignal.aborted) {
+                aborted = true;
+            } else {
+                raceList.push(new Promise(res => {
+                    onParentAbort = () => { aborted = true; res('abort'); };
+                    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+                }));
+            }
+        }
+
+        try {
+            if (!aborted) await Promise.race(raceList);
+        } finally {
+            if (timerId !== null) clearTimeout(timerId);
+            if (parentSignal && onParentAbort) {
+                try { parentSignal.removeEventListener('abort', onParentAbort); } catch (_) {}
+            }
+        }
+    }
+
+    if (aborted) {
+        return { output: 'ERROR: Wait aborted because parent generation stopped.', summary: 'wait aborted' };
+    }
+
+    const finishedNow = targets.filter(sa => !isSubagentActiveStatus(sa.status));
+    const pendingNow = targets.filter(sa => isSubagentActiveStatus(sa.status));
+
+    for (const sa of finishedNow) {
+        sa.deliveredToParent = true;
+        _removePendingCompletion(sid, sa.id);
+        _recordSubagentUsageOnParentGen(sa);
+    }
+    window.subagentsUI?.updateStatusBarPill?.();
+
+    const sections = [];
+    if (timedOut) {
+        sections.push(`Wait timed out after ${timeoutSec}s (${finishedNow.length}/${targets.length} finished; ${pendingNow.length} still running).`);
+    }
+    if (finishedNow.length) {
+        sections.push(finishedNow.map(sa => formatSubagentReport(sa)).join('\n\n---\n\n'));
+    }
+    if (pendingNow.length) {
+        sections.push('Still running:\n' + pendingNow.map(_formatStatusLine).join('\n'));
+    }
+
+    const summaryLabel = timedOut
+        ? `wait timeout (${finishedNow.length}/${targets.length} done)`
+        : `${finishedNow.length} subagent${finishedNow.length === 1 ? '' : 's'} completed`;
+    const displayHtml = finishedNow.length === 1 && pendingNow.length === 0
+        ? buildParentCardHtml(finishedNow[0])
+        : null;
+
+    return {
+        output: sections.join('\n\n') || 'No subagent updates.',
+        displayHtml,
+        summary: summaryLabel
+    };
+}
+
+function _handleCancelAction(args, sid) {
+    const targetId = typeof args.subagent_id === 'string' ? args.subagent_id.trim() : '';
+    if (!targetId) {
+        const msg = 'ERROR: Parameter "subagent_id" is required for action="cancel".';
+        return { output: msg, summary: window.summarizeToolError?.(msg) || 'missing subagent_id' };
+    }
+    const sa = _subagents.get(targetId);
+    if (!sa || sa.parentSessionId !== sid) {
+        const msg = `ERROR: Subagent "${targetId}" was not found in this session.`;
+        return { output: msg, summary: window.summarizeToolError?.(msg) || 'not found' };
+    }
+    if (!isSubagentActiveStatus(sa.status)) {
+        return {
+            output: `Subagent ${sa.id} (${sa.profile} #${sa.seq}) is already in terminal state "${sa.status}".`,
+            displayHtml: buildParentCardHtml(sa),
+            summary: `${sa.id} already ${sa.status}`
+        };
+    }
+    cancelSubagent(sa.id, 'Cancelled by parent agent');
+    return {
+        output: `Cancelled subagent ${sa.id} (${sa.profile} #${sa.seq}).`,
+        displayHtml: buildParentCardHtml(sa),
+        summary: `cancelled ${sa.id}`
+    };
 }
 
 async function executeSubagentTool(args = {}, sessionId, runningBox) {
@@ -846,9 +1228,18 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
         return { output: msg, summary: window.summarizeToolError?.(msg) || 'async disabled' };
     }
 
+    if (rawAction === 'status') {
+        return _handleStatusAction(args, sid);
+    }
+    if (rawAction === 'wait') {
+        return await _handleWaitAction(args, sid, runningBox);
+    }
+    if (rawAction === 'cancel') {
+        return _handleCancelAction(args, sid);
+    }
     if (rawAction !== 'run') {
-        const msg = `ERROR: Subagent action "${rawAction}" is not yet available.`;
-        return { output: msg, summary: window.summarizeToolError?.(msg) || 'unsupported action' };
+        const msg = `ERROR: Unknown subagent action "${rawAction}". Expected "run", "status", "wait", or "cancel".`;
+        return { output: msg, summary: window.summarizeToolError?.(msg) || 'unknown action' };
     }
 
     const profile = typeof args.profile === 'string' ? args.profile.trim().toLowerCase() : '';
@@ -870,8 +1261,45 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
     }
 
     if (args.async === true) {
-        const msg = 'ERROR: Async background subagents are not yet enabled in this build phase.';
-        return { output: msg, summary: window.summarizeToolError?.(msg) || 'async pending' };
+        const parallelAllowed = window.AppConfig?.get('subagent-allow-parallel', 'false') === 'true';
+        const cap = getEffectiveConcurrency();
+        const activeInSession = getAllSubagents(sid).filter(s => isSubagentActiveStatus(s.status));
+        if (!parallelAllowed && activeInSession.length > 0) {
+            const msg = `ERROR: Multiple concurrent subagents are disabled in Settings. Wait for ${activeInSession[0].id} to finish or cancel it first.`;
+            return { output: msg, summary: window.summarizeToolError?.(msg) || 'concurrency disabled' };
+        }
+        if (parallelAllowed && activeInSession.length >= cap) {
+            const idsStr = activeInSession.map(s => s.id).join(', ');
+            const msg = `ERROR: Maximum concurrent subagents (${cap}) reached (${idsStr}). Wait for a running subagent to finish or cancel one first.`;
+            return { output: msg, summary: window.summarizeToolError?.(msg) || 'concurrency limit' };
+        }
+
+        const sa = createSubagentRecord({
+            parentSessionId: sid,
+            profile,
+            task,
+            rationale: typeof args.rationale === 'string' ? args.rationale.trim() : '',
+            scope: typeof args.scope === 'string' ? args.scope.trim() : '',
+            isAsync: true,
+            modelEntry
+        });
+
+        // Fire-and-forget execution; completion enters pending queue and triggers wake when ready.
+        _runSubagentLoop(sa).then(() => {
+            if (!sa.deliveredToParent && (sa.status === 'done' || sa.status === 'error' || sa.status === 'timeout')) {
+                _enqueuePendingCompletion(sa);
+                _maybeTriggerAutoWake(sa.parentSessionId);
+            }
+            window.subagentsUI?.updateStatusBarPill?.();
+        }).catch(() => {});
+
+        const out = `Launched background subagent ${sa.id} (${sa.profile} #${sa.seq}) on model "${modelEntry.displayName || modelEntry.name}".\n` +
+            `You may continue working, check progress with subagent(action="status", subagent_id="${sa.id}"), block with subagent(action="wait"), cancel with subagent(action="cancel", subagent_id="${sa.id}"), or finish your turn to be woken automatically when background subagents complete.`;
+        return {
+            output: out,
+            displayHtml: buildParentCardHtml(sa),
+            summary: `launched ${sa.id} (${sa.profile} #${sa.seq}) in background`
+        };
     }
 
     const sa = createSubagentRecord({
@@ -953,6 +1381,11 @@ const subagentsCore = {
     isSubagentRunning,
     hasActiveSubagents,
     formatSubagentReport,
+    formatSubagentCompletions,
+    buildWakeNoticeHtml,
+    peekPendingCompletions,
+    commitPendingCompletions,
+    onSessionIdleChanged,
     buildParentCardHtml,
     cancelSubagent,
     abortSubagentsForSession,

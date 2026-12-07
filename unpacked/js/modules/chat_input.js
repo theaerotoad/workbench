@@ -11,6 +11,7 @@ function abortGeneration({ toast = null, showResumeUI = true, sessionId, discard
     cancelPendingUIForSession(sid);
     abortToolRunsForSession(sid);
     cancelPendingPermissionsForSession(sid, 'Cancelled - generation stopped');
+    window.subagentsCore?.abortSubagentsForSession?.(sid, 'Generation stopped');
 
     gen.retryCancelled = true;
     if (gen.retryTimeout) {
@@ -1209,6 +1210,7 @@ async function submitPrompt() {
                 // Unconditional: cancels pending UI cards, the tool worker and permission prompts,
                 // and invalidates the run so late tool results can't repaint the cleared chat.
                 abortGeneration({ showResumeUI: false, discard: true });
+                window.subagentsCore?.clearSubagentsForSession?.(state.activeSessionId, 'Session cleared');
                 state.messages = [];
                 state.modifiedFiles.clear();
                 state.linesAdded = 0;
@@ -1385,10 +1387,19 @@ async function submitPrompt() {
         removeContinueButtons();
 
         const runSessionId = state.activeSessionId;
+        const pendingSubs = window.subagentsCore?.peekPendingCompletions?.(runSessionId) || [];
+        let runTaskOpts = {};
+        if (pendingSubs.length > 0) {
+            const subBlock = window.subagentsCore.formatSubagentCompletions(pendingSubs, { forUserPrompt: true });
+            fullPromptForLLM = `${subBlock}\n\n${fullPromptForLLM}`;
+            runTaskOpts = {
+                onUserCommitted: () => window.subagentsCore?.commitPendingCompletions?.(runSessionId, pendingSubs.map(i => i.id))
+            };
+        }
         if (typeof maybeUpdateSessionTitleFromPrompt === 'function' && promptForTitle) {
             maybeUpdateSessionTitleFromPrompt(promptForTitle, runSessionId);
         }
-        await runTask(fullPromptForLLM, msgId, attachedImageUrls, runSessionId);
+        await runTask(fullPromptForLLM, msgId, attachedImageUrls, runSessionId, runTaskOpts);
         if (runSessionId === state.activeSessionId) focusPrompt();
 }
 
