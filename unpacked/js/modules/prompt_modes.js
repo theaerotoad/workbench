@@ -403,7 +403,7 @@ OTHER TOOLS
 - changes(diff=true): everything modified this session.
 - preview_image: vision-capable models only.
 - view_pdf: read PDF files (metadata, outline, per-page text by default on all models; mode="image" or "both" on vision models for diagrams/scans).
-- subagent: delegate broad read-only repo exploration (profile="explore") or multi-source research (profile="research") to an isolated subagent with its own context window. Subagents cannot see this conversation, so write a self-contained `task` brief (include exact questions, file paths, or hypotheses) and an optional `scope`. Use subagents for broad investigation without bloating the main context; handle single targeted lookups directly.
+- subagent: delegate broad read-only repo exploration (profile="explore") or multi-source research (profile="research") to an isolated subagent with its own context window. Subagents cannot see this conversation, so write a self-contained \`task\` brief (include exact questions, file paths, or hypotheses) and an optional \`scope\`. Use subagents for broad investigation without bloating the main context; handle single targeted lookups directly.
 
 WORKING EFFICIENTLY
 - Batch independent tool calls in ONE turn (e.g. map two packages + grep a usage). Only sequence calls when one result determines the next.

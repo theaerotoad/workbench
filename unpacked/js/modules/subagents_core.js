@@ -49,7 +49,7 @@ const _missingModelToasted = new Set();
 function _escHtml(s) {
     return typeof window.escapeHTML === 'function'
         ? window.escapeHTML(String(s ?? ''))
-        : String(s ?? '').replace(/[&<>'"]/g, c => ({ '&': '&', '<': '<', '>': '>', "'": ''', '"': '"' }[c]));
+        : String(s ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
 }
 
 function _formatCompactTok(n) {

@@ -6,7 +6,7 @@ const _elapsedTimers = new Map(); // id -> intervalId
 function _esc(s) {
     return typeof window.escapeHTML === 'function'
         ? window.escapeHTML(String(s ?? ''))
-        : String(s ?? '').replace(/[&<>'"]/g, c => ({ '&': '&', '<': '<', '>': '>', "'": ''', '"': '"' }[c]));
+        : String(s ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
 }
 
 function _fmtTok(n) {
