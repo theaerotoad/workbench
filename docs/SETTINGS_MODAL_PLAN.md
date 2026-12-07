@@ -59,9 +59,10 @@ The unified settings modal will feature a standard macOS/VS Code-style two-pane 
 1. `workspace`: General behavior, timeout limits, WebDAV sync, context compression thresholds, and editor word-wrap.
 2. `appearance`: Dark/Light theme, accent color swatches, widescreen split view, and status glow. *(Can be a sub-section of Workspace or a distinct tab; separating it gives both tabs a clean, focused scope).*
 3. `models`: Provider management, API endpoint URLs, keys, proxy checkboxes, and model lists with vision flags.
-4. `mcp`: MCP Server SSE connections, active endpoints, tool discovery list, and bundled tool creator.
-5. `security`: Tool permission switches (`never`/`ask`/`always`), lock toggles, and `.agent` file visibility.
-6. `about`: Application branding, logo, version number, documentation/GitHub links, and credits.
+4. `subagents`: Dedicated subagent controls — subagent model picker, allow-async / allow-parallel toggles, max concurrent, max turns, and timeout (moved out of the Workspace pane; activates `applyConfigToUI()`).
+5. `mcp`: MCP Server SSE connections, active endpoints, tool discovery list, and bundled tool creator.
+6. `security`: Tool permission switches (`never`/`ask`/`always`), lock toggles, and `.agent` file visibility.
+7. `about`: Application branding, logo, version number, documentation/GitHub links, and credits.
 
 ---
 

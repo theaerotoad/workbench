@@ -214,6 +214,10 @@
                         <span class="icon">smart_toy</span>
                         <span>Model Providers</span>
                     </button>
+                    <button type="button" class="settings-nav-tab" data-tab="subagents">
+                        <span class="icon">account_tree</span>
+                        <span>Subagents</span>
+                    </button>
                     <button type="button" class="settings-nav-tab" data-tab="mcp">
                         <span class="icon">extension</span>
                         <span>Tools & MCP</span>
@@ -327,57 +331,6 @@
                                 <div class="settings-field-row">
                                     <label for="settings-compress-preserve">Preserve last N messages:</label>
                                     <input type="number" id="settings-compress-preserve" value="6" min="1" max="50">
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Subagents Panel -->
-                        <div class="settings-panel-group">
-                            <div class="settings-panel-header">
-                                <span class="icon">account_tree</span>
-                                <span>Subagents</span>
-                            </div>
-                            <div class="settings-panel-body">
-                                <div class="settings-field-row" style="justify-content: space-between; align-items: center;">
-                                    <label for="settings-subagent-model-btn">Subagent Model</label>
-                                    <button type="button" id="settings-subagent-model-btn" class="ct-model-btn" title="Pick a dedicated model for subagents, or inherit the active chat model">
-                                        <span class="msb-name">Active chat model (default)</span>
-                                        <span class="msb-provider"></span>
-                                        <span class="icon msb-caret">expand_more</span>
-                                    </button>
-                                </div>
-                                <div class="settings-field-row">
-                                    <div class="duo-switch-row">
-                                        <div>
-                                            <span class="duo-switch-label">Allow async background subagents</span>
-                                            <div class="dim" style="font-size: 11px; margin-top: 2px;">Let the agent launch subagents in the background and continue working.</div>
-                                        </div>
-                                        <div class="tri-switch duo-switch" id="settings-subagent-allow-async">
-                                            <button type="button" class="tri-btn off active off" data-val="off">off</button>
-                                            <button type="button" class="tri-btn on" data-val="on">on</button>
-                                        </div>
-                                    </div>
-                                </div>
-                                <div class="settings-field-row">
-                                    <div class="duo-switch-row">
-                                        <span class="duo-switch-label">Allow multiple concurrent subagents</span>
-                                        <div class="tri-switch duo-switch" id="settings-subagent-allow-parallel">
-                                            <button type="button" class="tri-btn off active off" data-val="off">off</button>
-                                            <button type="button" class="tri-btn on" data-val="on">on</button>
-                                        </div>
-                                    </div>
-                                </div>
-                                <div class="settings-field-row" id="settings-subagent-max-concurrent-row">
-                                    <label for="settings-subagent-max-concurrent">Max concurrent subagents (2-8):</label>
-                                    <input type="number" id="settings-subagent-max-concurrent" value="3" min="2" max="8">
-                                </div>
-                                <div class="settings-field-row">
-                                    <label for="settings-subagent-max-turns">Max turns per subagent (3-50):</label>
-                                    <input type="number" id="settings-subagent-max-turns" value="15" min="3" max="50">
-                                </div>
-                                <div class="settings-field-row">
-                                    <label for="settings-subagent-timeout-sec">Subagent timeout (seconds, 60-1800):</label>
-                                    <input type="number" id="settings-subagent-timeout-sec" value="600" min="60" max="1800">
                                 </div>
                             </div>
                         </div>
@@ -527,6 +480,58 @@
                                     </button>
                                 </div>
                                 <div id="mm-detail"></div>
+                            </div>
+                        </div>
+                    </section>
+                    <section class="settings-pane" id="settings-pane-subagents" data-pane="subagents">
+                        <!-- Subagents Panel -->
+                        <div class="settings-panel-group">
+                            <div class="settings-panel-header">
+                                <span class="icon">account_tree</span>
+                                <span>Subagents</span>
+                            </div>
+                            <div class="settings-panel-body">
+                                <div class="settings-field-row" style="justify-content: space-between; align-items: center;">
+                                    <label for="settings-subagent-model-btn">Subagent Model</label>
+                                    <button type="button" id="settings-subagent-model-btn" class="ct-model-btn" title="Pick a dedicated model for subagents, or inherit the active chat model">
+                                        <span class="msb-name">Active chat model (default)</span>
+                                        <span class="msb-provider"></span>
+                                        <span class="icon msb-caret">expand_more</span>
+                                    </button>
+                                </div>
+                                <div class="settings-field-row">
+                                    <div class="duo-switch-row">
+                                        <div>
+                                            <span class="duo-switch-label">Allow async background subagents</span>
+                                            <div class="dim" style="font-size: 11px; margin-top: 2px;">Let the agent launch subagents in the background and continue working.</div>
+                                        </div>
+                                        <div class="tri-switch duo-switch" id="settings-subagent-allow-async">
+                                            <button type="button" class="tri-btn off active off" data-val="off">off</button>
+                                            <button type="button" class="tri-btn on" data-val="on">on</button>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="settings-field-row">
+                                    <div class="duo-switch-row">
+                                        <span class="duo-switch-label">Allow multiple concurrent subagents</span>
+                                        <div class="tri-switch duo-switch" id="settings-subagent-allow-parallel">
+                                            <button type="button" class="tri-btn off active off" data-val="off">off</button>
+                                            <button type="button" class="tri-btn on" data-val="on">on</button>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="settings-field-row" id="settings-subagent-max-concurrent-row">
+                                    <label for="settings-subagent-max-concurrent">Max concurrent subagents (2-8):</label>
+                                    <input type="number" id="settings-subagent-max-concurrent" value="3" min="2" max="8">
+                                </div>
+                                <div class="settings-field-row">
+                                    <label for="settings-subagent-max-turns">Max turns per subagent (3-50):</label>
+                                    <input type="number" id="settings-subagent-max-turns" value="15" min="3" max="50">
+                                </div>
+                                <div class="settings-field-row">
+                                    <label for="settings-subagent-timeout-sec">Subagent timeout (seconds, 60-1800):</label>
+                                    <input type="number" id="settings-subagent-timeout-sec" value="600" min="60" max="1800">
+                                </div>
                             </div>
                         </div>
                     </section>

@@ -47,7 +47,7 @@ export function closeSettingsModal() {
 export function switchSettingsTab(tabId, opts = {}) {
     ensureSettingsModalInit();
 
-    const validTabs = ['workspace', 'appearance', 'models', 'mcp', 'viewers', 'security', 'data', 'about'];
+    const validTabs = ['workspace', 'appearance', 'models', 'subagents', 'mcp', 'viewers', 'security', 'data', 'about'];
     const targetTab = validTabs.includes(tabId) ? tabId : 'workspace';
     _activeSettingsTab = targetTab;
 
@@ -125,6 +125,10 @@ function notifyTabActivated(tabId, opts = {}) {
             updateBackgroundSettingsUI();
         }
     } else if (tabId === 'workspace') {
+        if (typeof window.applyConfigToUI === 'function') {
+            window.applyConfigToUI();
+        }
+    } else if (tabId === 'subagents') {
         if (typeof window.applyConfigToUI === 'function') {
             window.applyConfigToUI();
         }

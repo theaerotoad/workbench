@@ -97,8 +97,8 @@ locks: {
 ```
 Because `reconcileWorkspaceTools()` (`tools_registry.js:113-114`) merges `{ ...defaults.permissions, ...(manifest.permissions || {}) }` and `{ ...defaults.locks, ...(manifest.locks || {}) }`, existing workspaces automatically pick up `subagent: 'always'` and unlocked without breaking any saved user overrides.
 
-### Settings Modal Placement (`index.template.html` → `#settings-pane-workspace`)
-Add a `.settings-panel-group` titled **Subagents** right below **Context Compression** with:
+### Settings Modal Placement (`index.template.html` → `#settings-pane-subagents`)
+The Subagents controls live in their own dedicated settings tab (`data-tab="subagents"` / `#settings-pane-subagents`), positioned in the nav immediately after **Model Providers** (`models`). The tab is registered in `settings_modal.js` (`validTabs`) and calls `window.applyConfigToUI()` on activation. It contains a `.settings-panel-group` titled **Subagents** with:
 1. **Subagent Model** — `.ct-model-btn#settings-subagent-model-btn` opening `openToolModelPicker` with a top `"Active chat model (default)"` entry (`id: ""`). Uses `setToolModelBtnLabel` so a deleted UUID visibly shows `"Missing model"` in Settings.
 2. **Allow async background subagents** — `.tri-switch.duo-switch#settings-subagent-allow-async` (`off` / `on`) with hint: *"Let the agent launch subagents in the background and continue working."*
 3. **Allow multiple concurrent subagents** — `.tri-switch.duo-switch#settings-subagent-allow-parallel` (`off` / `on`).
