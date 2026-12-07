@@ -23,6 +23,8 @@ import './modules/chat_tool_boxes.js';
 import './modules/chat_terminal.js';
 import './modules/chat_input.js';
 import './modules/chat_models.js';
+import './modules/llm_client.js';
+import './modules/subagents_core.js';
 import './modules/docx_export.js';
 
 import '../js/fs.js';

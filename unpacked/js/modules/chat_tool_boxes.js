@@ -137,6 +137,16 @@ function describeToolAction(name, args) {
             const suffix = parts.length ? ` (${parts.join(', ')})` : '';
             return `View PDF ${args.filepath || ''}${suffix}`;
         }
+        case 'subagent': {
+            const act = (args.action || 'run').toLowerCase();
+            if (act === 'status') return `Check subagent status${args.subagent_id ? ` (${args.subagent_id})` : ''}`;
+            if (act === 'wait') return `Wait for subagents${Array.isArray(args.subagent_ids) && args.subagent_ids.length ? ` (${args.subagent_ids.join(', ')})` : ''}`;
+            if (act === 'cancel') return `Cancel subagent ${args.subagent_id || ''}`.trim();
+            const prof = args.profile || 'subagent';
+            const brief = String(args.rationale || args.task || '').trim();
+            const short = brief.length > 70 ? brief.slice(0, 67) + '…' : brief;
+            return `Run ${prof} subagent${args.async ? ' (async)' : ''}${short ? `: ${short}` : ''}`;
+        }
         default: {
             const preview = summarizeToolArgs(args);
             return `Run ${name}${preview ? `: ${preview}` : ''}`;
@@ -188,6 +198,15 @@ async function executeTool(name, args, sessionId, runningBox) {
     if (!perm.allowed) {
         const output = `ERROR: ${perm.error}`;
         return { output, summary: summarizeToolError(output) };
+    }
+
+    if (name === 'subagent' && window.subagentsCore && typeof window.subagentsCore.executeSubagentTool === 'function') {
+        try {
+            return await window.subagentsCore.executeSubagentTool(args, sessionId, runningBox);
+        } catch (e) {
+            const output = `ERROR: Subagent failed: ${e.message || String(e)}`;
+            return { output, summary: summarizeToolError(output) };
+        }
     }
 
     try {
