@@ -226,6 +226,10 @@
                         <span class="icon">preview</span>
                         <span>File Viewers</span>
                     </button>
+                    <button type="button" class="settings-nav-tab" data-tab="skills">
+                        <span class="icon">extension</span>
+                        <span>Skills</span>
+                    </button>
                     <button type="button" class="settings-nav-tab" data-tab="security">
                         <span class="icon">shield</span>
                         <span>Security &amp; Tools</span>
@@ -733,6 +737,31 @@
                             <button type="button" id="viewer-update-all" class="btn-confirm" title="Update every installed viewer that has a newer repo version" style="display:none;">Update all</button>
                             <button type="button" id="viewer-create-btn" class="btn-confirm primary newtool-create-btn" style="display:none;">Create</button>
                             <button type="button" id="viewer-install-btn" class="btn-confirm primary" title="Install this viewer" style="display:none;">Install</button>
+                        </div>
+                    </section>
+                    <section class="settings-pane" id="settings-pane-skills" data-pane="skills">
+                        <div id="skills-source-tabs" class="viewer-source-tabs" style="margin-bottom: 14px;">
+                            <div class="newtool-source-tab skills-source-tab active" data-pane="remote">
+                                <span class="icon">cloud_download</span><span>Available</span>
+                            </div>
+                            <div class="newtool-source-tab skills-source-tab" data-pane="installed">
+                                <span class="icon">extension</span><span>Installed</span>
+                            </div>
+                        </div>
+
+                        <!-- Sub-Pane: Available Skills (server skills directory) -->
+                        <div id="skills-remote-pane" class="newtool-pane skills-subpane active" data-pane="remote">
+                            <div class="viewer-browse-toolbar" style="justify-content:flex-end; display:flex; gap:6px; margin-bottom:8px;">
+                                <button type="button" id="skills-refresh" class="viewer-browse-refresh" title="Refresh skills catalog">
+                                    <span class="icon">refresh</span>
+                                </button>
+                            </div>
+                            <div id="skills-remote-list"></div>
+                        </div>
+
+                        <!-- Sub-Pane: Workspace Skills -->
+                        <div id="skills-installed-pane" class="newtool-pane skills-subpane" data-pane="installed">
+                            <div id="skills-installed-list"></div>
                         </div>
                     </section>
                     <section class="settings-pane" id="settings-pane-security" data-pane="security">
@@ -1518,6 +1547,7 @@
 <script type="module" src="./js/modules/viewer_host.js"></script>
 <script type="module" src="./js/modules/viewers_ui.js"></script>
 <script type="module" src="./js/modules/skills_core.js"></script>
+<script type="module" src="./js/modules/skills_ui.js"></script>
 <script type="module" src="./js/modules/settings_modal.js"></script>
 <script type="module" src="./js/ui_editor.js"></script>
 <script type="module" src="./js/ui_explorer.js"></script>

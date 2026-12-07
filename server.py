@@ -1,4 +1,5 @@
 import os
+import re
 import logging
 import argparse
 import uvicorn
@@ -13,7 +14,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.wsgi import WSGIMiddleware
 from starlette.requests import Request
-from starlette.responses import StreamingResponse, JSONResponse
+from starlette.responses import StreamingResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 import urllib.request
 import urllib.error
@@ -58,6 +59,7 @@ def create_app(
     data_dir=None,
     sync_secrets=False,
     max_record_mb=64,
+    skills_dir=None,
 ):
     routes = []
 
@@ -561,6 +563,166 @@ def create_app(
     routes.append(Route("/api/viewers", list_viewers, methods=["GET"]))
     routes.append(Mount("/jsutils", app=StaticFiles(directory=jsutils_path), name="jsutils"))
 
+    # 2.5.1 Skills Directory API (read-only; enabled via --skills-dir)
+    MAX_SKILL_MD_BYTES = 256 * 1024
+    MAX_SKILL_FILES_PER_DIR = 200
+    MAX_SKILL_FILE_BYTES = 256 * 1024
+    SKILL_IGNORED_DIRS = {"node_modules", "__pycache__", ".git"}
+
+    def _parse_skill_frontmatter(text: str) -> dict:
+        # Minimal mirror of the client-side parseFrontmatter: simple
+        # `key: value` lines between --- fences, plus indented continuation lines.
+        result = {}
+        match = re.match(r"^---\r?\n([\s\S]*?)\r?\n---\r?\n?", text)
+        if not match:
+            return result
+        current_key = None
+        current_val = []
+        for line in match.group(1).split("\n"):
+            kv = re.match(r"^([a-zA-Z0-9_-]+)\s*:\s*(.*)$", line)
+            if kv:
+                if current_key:
+                    result[current_key] = " ".join(current_val).strip()
+                current_key = kv.group(1).lower()
+                current_val = [kv.group(2).strip()] if kv.group(2).strip() else []
+            elif current_key and line[:1] in (" ", "\t"):
+                current_val.append(line.strip())
+        if current_key:
+            result[current_key] = " ".join(current_val).strip()
+        for k in result:
+            v = result[k]
+            if v.startswith(">") or v.startswith("|"):
+                v = v[1:].strip()
+            v = v.strip("'\"").strip()
+            result[k] = v
+        return result
+
+    def _sanitize_skill_name(name: str) -> str:
+        return re.sub(r"[^a-z0-9_-]", "-", (name or "").lower()).strip("-") or "unnamed-skill"
+
+    def _collect_skill_files(skill_path: str):
+        files = []
+        def _walk(curr_dir: str, rel_prefix: str):
+            if len(files) >= MAX_SKILL_FILES_PER_DIR:
+                return
+            try:
+                with os.scandir(curr_dir) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except (OSError, PermissionError):
+                return
+            for entry in entries:
+                if len(files) >= MAX_SKILL_FILES_PER_DIR:
+                    return
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name in SKILL_IGNORED_DIRS or entry.name.startswith("."):
+                            continue
+                        _walk(entry.path, f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name)
+                    elif entry.is_file(follow_symlinks=False):
+                        stat = entry.stat(follow_symlinks=False)
+                        if stat.st_size > MAX_SKILL_FILE_BYTES:
+                            continue
+                        files.append({
+                            "path": f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name,
+                            "size": stat.st_size,
+                        })
+                except (OSError, PermissionError):
+                    continue
+        _walk(skill_path, "")
+        return files
+
+    def _list_skills_dir_sync():
+        skills = []
+        base = os.path.realpath(skills_dir)
+        for entry in sorted(os.listdir(base)):
+            sub = os.path.join(base, entry)
+            if not os.path.isdir(sub):
+                continue
+            skill_md_path = None
+            for candidate in os.listdir(sub):
+                if candidate.lower() == "skill.md" and os.path.isfile(os.path.join(sub, candidate)):
+                    skill_md_path = os.path.join(sub, candidate)
+                    break
+            if not skill_md_path:
+                continue
+            meta = {}
+            skill_md_size = 0
+            try:
+                size = os.path.getsize(skill_md_path)
+                skill_md_size = size
+                if size <= MAX_SKILL_MD_BYTES:
+                    with open(skill_md_path, "r", encoding="utf-8", errors="replace") as f:
+                        meta = _parse_skill_frontmatter(f.read())
+            except Exception as e:
+                logger.warning(f"Could not read SKILL.md in {sub}: {e}")
+            name = _sanitize_skill_name(meta.get("name") or entry)
+            description = (meta.get("description") or "No description provided.").strip()
+            skills.append({
+                "name": name,
+                "description": description,
+                "dir": entry,
+                "files": _collect_skill_files(sub),
+                "skill_md_size": skill_md_size,
+            })
+        return skills
+
+    async def list_skills(request: Request):
+        if not skills_dir:
+            return JSONResponse({"enabled": False, "skills": []})
+        try:
+            base = os.path.realpath(skills_dir)
+            if not os.path.isdir(base):
+                return JSONResponse({"enabled": True, "skills": [], "error": f"Skills directory does not exist: {skills_dir}"})
+            skills = await run_in_threadpool(_list_skills_dir_sync)
+            return JSONResponse({"enabled": True, "skills": skills})
+        except Exception as e:
+            logger.error(f"Failed to list skills dir: {e}")
+            return JSONResponse({"error": str(e)}, status_code=500)
+
+    async def skills_file(request: Request):
+        if not skills_dir:
+            return JSONResponse({"error": "Skills directory API is not enabled"}, status_code=404)
+        try:
+            base = os.path.realpath(skills_dir)
+            skill_dir_name = request.query_params.get("dir", "")
+            rel_path = request.query_params.get("path", "").replace("\\", "/").strip("/")
+
+            # dir must be a plain directory name (no slashes / traversal)
+            if not skill_dir_name or "/" in skill_dir_name or skill_dir_name in (".", ".."):
+                return JSONResponse({"error": "Invalid skill directory"}, status_code=404)
+
+            parts = [p for p in rel_path.split("/") if p and p != "."]
+            if any(p == ".." for p in parts):
+                return JSONResponse({"error": "Forbidden: Path traversal not allowed"}, status_code=403)
+            if not parts:
+                return JSONResponse({"error": "Missing file path"}, status_code=400)
+
+            target = os.path.realpath(os.path.join(base, skill_dir_name, *parts))
+            if os.path.commonpath([base, target]) != base:
+                return JSONResponse({"error": "Forbidden: Path outside skills root"}, status_code=403)
+            if not os.path.isfile(target):
+                return JSONResponse({"error": f"File not found: {rel_path}"}, status_code=404)
+            try:
+                if os.path.getsize(target) > MAX_SKILL_FILE_BYTES:
+                    return JSONResponse({"error": f"File too large: {rel_path}"}, status_code=413)
+            except OSError:
+                return JSONResponse({"error": f"File not found: {rel_path}"}, status_code=404)
+
+            def _read():
+                with open(target, "rb") as f:
+                    return f.read()
+
+            content = await run_in_threadpool(_read)
+            return Response(content, media_type="text/plain; charset=utf-8")
+        except Exception as e:
+            logger.error(f"Failed to serve skill file: {e}")
+            return JSONResponse({"error": str(e)}, status_code=500)
+
+    routes.append(Route("/api/skills", list_skills, methods=["GET"]))
+    routes.append(Route("/api/skills/file", skills_file, methods=["GET"]))
+    if skills_dir:
+        logger.info(f"Skills directory API enabled at /api/skills (root: {os.path.abspath(skills_dir)})")
+
     # 2.6 Persistent State KV API (registered before catch-all StaticFiles mount)
     state_store = None
     lease_manager = None
@@ -617,6 +779,7 @@ def main():
     parser.add_argument("--data-dir", type=str, default=None, help="Directory for persistent SQLite state storage (enables server sync)")
     parser.add_argument("--sync-secrets", action="store_true", default=False, help="Allow syncing model API keys and WebDAV passwords to the server")
     parser.add_argument("--max-record-mb", type=int, default=64, help="Maximum decompressed size of a single stored record in MB (default: 64)")
+    parser.add_argument("--skills-dir", type=str, default=None, help="Directory of available skills to import into workspaces (each subdirectory with a SKILL.md becomes a skill)")
     
     args = parser.parse_args()
     app = create_app(
@@ -628,6 +791,7 @@ def main():
         data_dir=args.data_dir,
         sync_secrets=args.sync_secrets,
         max_record_mb=args.max_record_mb,
+        skills_dir=args.skills_dir,
     )
 
     logger.info(f"Starting Unified Server on http://{args.host}:{args.port}")

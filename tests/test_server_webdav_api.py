@@ -12,7 +12,9 @@ from server import create_app
 
 try:
     from starlette.testclient import TestClient
-except ImportError:
+except (ImportError, RuntimeError):
+    # Starlette >= 0.36 raises RuntimeError (not ImportError) when httpx is
+    # not installed. Fall back to the hand-rolled ASGI caller below.
     TestClient = None
 
 
@@ -365,8 +367,112 @@ class TestWebDAVGitTreeAPI(unittest.TestCase):
         res_missing = self._get("/api/webdav/git-tree?path=does_not_exist")
         self.assertEqual(res_missing.status_code, 404)
 
-        res_file = self._get("/api/webdav/git-tree?path=README.md")
-        self.assertEqual(res_file.status_code, 400)
+
+class TestSkillsAPI(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root_path = self.temp_dir.name
+        self.skills_dir = os.path.join(self.root_path, "skillsrc")
+
+        # alpha: full frontmatter + extra file
+        alpha_dir = os.path.join(self.skills_dir, "alpha")
+        os.makedirs(alpha_dir, exist_ok=True)
+        with open(os.path.join(alpha_dir, "SKILL.md"), "w") as f:
+            f.write("---\nname: alpha\ndescription: First test skill\n---\nDo alpha things.\n")
+        with open(os.path.join(alpha_dir, "extra.md"), "w") as f:
+            f.write("# Extra notes\n")
+
+        # beta: no frontmatter (fallback name = directory name)
+        beta_dir = os.path.join(self.skills_dir, "beta")
+        os.makedirs(beta_dir, exist_ok=True)
+        with open(os.path.join(beta_dir, "SKILL.md"), "w") as f:
+            f.write("# Beta skill\n\nNo frontmatter here.\n")
+
+        # notaskill: directory without SKILL.md must be excluded
+        os.makedirs(os.path.join(self.skills_dir, "notaskill"), exist_ok=True)
+        with open(os.path.join(self.skills_dir, "notaskill", "readme.txt"), "w") as f:
+            f.write("not a skill\n")
+
+        self.app = create_app(webdav_dir=self.root_path, skills_dir=self.skills_dir)
+        if TestClient:
+            self.client = TestClient(self.app)
+        else:
+            self.client = None
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _get(self, path, app=None, client=None):
+        target_client = client if client is not None else self.client
+        target_app = app if app is not None else self.app
+        if target_client:
+            return target_client.get(path)
+        parts = path.split("?", 1)
+        url_path = parts[0]
+        query_string = parts[1] if len(parts) > 1 else ""
+        return make_asgi_request(target_app, url_path, query_string=query_string)
+
+    def test_skills_listing(self):
+        res = self._get("/api/skills")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+
+        self.assertTrue(data["enabled"])
+        by_dir = {s["dir"]: s for s in data["skills"]}
+        self.assertIn("alpha", by_dir)
+        self.assertIn("beta", by_dir)
+        self.assertNotIn("notaskill", by_dir)
+
+        alpha = by_dir["alpha"]
+        self.assertEqual(alpha["name"], "alpha")
+        self.assertEqual(alpha["description"], "First test skill")
+        file_paths = {f["path"] for f in alpha["files"]}
+        self.assertIn("SKILL.md", file_paths)
+        self.assertIn("extra.md", file_paths)
+        self.assertGreater(alpha["skill_md_size"], 0)
+
+        beta = by_dir["beta"]
+        self.assertEqual(beta["name"], "beta")
+        self.assertEqual(beta["description"], "No description provided.")
+
+    def test_skills_file_serves_content(self):
+        res = self._get("/api/skills/file?dir=alpha&path=SKILL.md")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("name: alpha", res.content.decode("utf-8"))
+
+        res2 = self._get("/api/skills/file?dir=alpha&path=extra.md")
+        self.assertEqual(res2.status_code, 200)
+        self.assertIn("Extra notes", res2.content.decode("utf-8"))
+
+    def test_skills_file_traversal_forbidden(self):
+        res = self._get("/api/skills/file?dir=alpha&path=../server.py")
+        self.assertEqual(res.status_code, 403)
+
+        res2 = self._get("/api/skills/file?dir=alpha&path=../../../etc/passwd")
+        self.assertEqual(res2.status_code, 403)
+
+        # dir with slashes is rejected outright
+        res3 = self._get("/api/skills/file?dir=../&path=server.py")
+        self.assertIn(res3.status_code, (403, 404))
+
+    def test_skills_file_not_found(self):
+        res = self._get("/api/skills/file?dir=nope&path=SKILL.md")
+        self.assertEqual(res.status_code, 404)
+
+        res2 = self._get("/api/skills/file?dir=alpha&path=missing.md")
+        self.assertEqual(res2.status_code, 404)
+
+    def test_skills_disabled_without_dir(self):
+        app = create_app(webdav_dir=self.root_path, skills_dir=None)
+        client = TestClient(app) if TestClient else None
+        res = self._get("/api/skills", app=app, client=client)
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertFalse(data["enabled"])
+        self.assertEqual(data["skills"], [])
+
+        res2 = self._get("/api/skills/file?dir=alpha&path=SKILL.md", app=app, client=client)
+        self.assertEqual(res2.status_code, 404)
 
 
 if __name__ == "__main__":

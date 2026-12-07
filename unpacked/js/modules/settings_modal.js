@@ -47,7 +47,7 @@ export function closeSettingsModal() {
 export function switchSettingsTab(tabId, opts = {}) {
     ensureSettingsModalInit();
 
-    const validTabs = ['workspace', 'appearance', 'models', 'subagents', 'mcp', 'viewers', 'security', 'data', 'about'];
+    const validTabs = ['workspace', 'appearance', 'models', 'subagents', 'mcp', 'viewers', 'skills', 'security', 'data', 'about'];
     const targetTab = validTabs.includes(tabId) ? tabId : 'workspace';
     _activeSettingsTab = targetTab;
 
@@ -109,6 +109,17 @@ function notifyTabActivated(tabId, opts = {}) {
         }
         if (typeof window.renderViewersList === 'function') {
             window.renderViewersList();
+        }
+    } else if (tabId === 'skills') {
+        const subTab = (opts && opts.subTab) || (typeof window.getActiveSkillsPane === 'function' ? window.getActiveSkillsPane() : 'remote');
+        if (typeof window.setSkillsPane === 'function') {
+            window.setSkillsPane(subTab);
+        }
+        if (typeof window.renderSkillsList === 'function') {
+            window.renderSkillsList();
+        }
+        if (typeof window.loadSkillsCatalog === 'function') {
+            window.loadSkillsCatalog();
         }
     } else if (tabId === 'security') {
         if (typeof window.renderToolsList === 'function') {
