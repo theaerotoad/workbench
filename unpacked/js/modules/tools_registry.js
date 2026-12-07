@@ -543,18 +543,38 @@ window.getToolSchema = getToolSchema;
 
 // --- getToolsForMode.js ---
 function getToolsForMode(mode, hasVision = currentModelHasVision()) {
+    const allowAsyncSubagents = typeof window.AppConfig !== 'undefined' &&
+        window.AppConfig.get('subagent-allow-async', 'false') === 'true';
+
     return getAllTools()
         .filter(t => !t.error && t.permission !== 'never' && (t.modes || []).includes(mode) && isToolAvailableForVision(t, hasVision))
-        .map(t => ({
-            type: "function",
-            function: {
-                name: t.name,
-                description: t.name === 'write' && mode === 'plan'
-                    ? `Write the step-by-step implementation plan strictly to ${PLAN_FILE}.`
-                    : t.description,
-                parameters: stripSchemaExtensions(t.parameters)
+        .map(t => {
+            let params = stripSchemaExtensions(t.parameters);
+            if (t.name === 'subagent' && !allowAsyncSubagents && params && typeof params === 'object') {
+                const props = { ...(params.properties || {}) };
+                delete props.action;
+                delete props.async;
+                delete props.subagent_id;
+                delete props.subagent_ids;
+                delete props.wait_for;
+                delete props.timeout_sec;
+                params = {
+                    ...params,
+                    properties: props,
+                    required: ['profile', 'task']
+                };
             }
-        }));
+            return {
+                type: "function",
+                function: {
+                    name: t.name,
+                    description: t.name === 'write' && mode === 'plan'
+                        ? `Write the step-by-step implementation plan strictly to ${PLAN_FILE}.`
+                        : t.description,
+                    parameters: params
+                }
+            };
+        });
 }
 
 // --- AST_EXPORTS_START ---

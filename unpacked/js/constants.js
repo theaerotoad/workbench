@@ -34,7 +34,13 @@ const CONFIG_DEFAULTS = {
     'image-retention-enabled': 'false',
     'image-retention-keep': '8',
     'image-size-guard-enabled': 'true',
-    'max-request-chars': '10000000'
+    'max-request-chars': '10000000',
+    'subagent-model': '',
+    'subagent-allow-async': 'false',
+    'subagent-allow-parallel': 'false',
+    'subagent-max-concurrent': '3',
+    'subagent-max-turns': '15',
+    'subagent-timeout-sec': '600'
     };
 
 const CONFIG_FILE = '.agent/config.json';
@@ -56,7 +62,8 @@ function toolsDefaults() {
             contact_sheet: 'always',
             view_pdf: 'always',
             load_skill: 'always',
-            changes: 'always'
+            changes: 'always',
+            subagent: 'always'
         },
         locks: {
             read: false,
@@ -70,7 +77,8 @@ function toolsDefaults() {
             contact_sheet: false,
             view_pdf: false,
             load_skill: false,
-            changes: false
+            changes: false,
+            subagent: false
         },
         models: {},
         settings: {},
@@ -165,7 +173,7 @@ const BINARY_MAGIC = [
     [0x66, 0x4C, 0x61, 0x43],                        // fLaC
     [0x52, 0x49, 0x46, 0x46]                         // RIFF (wav, avi, webp)
 ];
-const BUILTIN_TOOL_NAMES = ['read', 'edit', 'write', 'grep', 'find', 'rename', 'delete', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'map', 'changes'];
+const BUILTIN_TOOL_NAMES = ['read', 'edit', 'write', 'grep', 'find', 'rename', 'delete', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'map', 'changes', 'subagent'];
 const CLEARDATA_LS_KEYS = {
     models: ['models_json', 'selected_model'],
     customTools: ['tool_files_json', 'tool_lock_state', 'tool_deleted_names', 'tool_perm_state', 'tool_settings_state'],
@@ -1757,7 +1765,7 @@ const TOOL_API_METHODS = {
     }
 };
 
-const TOOL_IO_READ_ONLY = new Set(['read', 'grep', 'find', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'changes']);
+const TOOL_IO_READ_ONLY = new Set(['read', 'grep', 'find', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'changes', 'subagent']);
 const TOOL_IO_WRITE = new Set(['edit', 'write', 'rename', 'delete']);
 const TOOLS_DIR = '.agent/tools';
 const VIEWERS_DIR = '.agent/viewers';

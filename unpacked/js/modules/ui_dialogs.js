@@ -64,6 +64,94 @@ function applyConfigToUI() {
         }
     }
 
+    const saModelBtn = document.getElementById('settings-subagent-model-btn');
+    const saModelEmptyOpts = {
+        emptyLabel: 'Active chat model (default)',
+        emptyProvider: '',
+        emptyTitle: 'Inherit the active chat model, or pick a dedicated model for subagents'
+    };
+    if (saModelBtn) {
+        if (typeof window.setToolModelBtnLabel === 'function') {
+            window.setToolModelBtnLabel(saModelBtn, AppConfig.get('subagent-model', ''), saModelEmptyOpts);
+        }
+        if (!saModelBtn._hasConfigListener) {
+            saModelBtn._hasConfigListener = true;
+            saModelBtn.addEventListener('click', () => {
+                if (typeof window.openToolModelPicker !== 'function') return;
+                window.openToolModelPicker(
+                    saModelBtn,
+                    AppConfig.get('subagent-model', ''),
+                    (id) => {
+                        const cleanId = id || '';
+                        AppConfig.set('subagent-model', cleanId);
+                        if (typeof window.setToolModelBtnLabel === 'function') {
+                            window.setToolModelBtnLabel(saModelBtn, cleanId, saModelEmptyOpts);
+                        }
+                    },
+                    {
+                        allowDefault: true,
+                        defaultLabel: 'Active chat model (default)',
+                        defaultSubLabel: 'inherit'
+                    }
+                );
+            });
+        }
+    }
+
+    const saAllowAsyncEl = document.getElementById('settings-subagent-allow-async');
+    const saAllowParallelEl = document.getElementById('settings-subagent-allow-parallel');
+    const saMaxConcurrentEl = document.getElementById('settings-subagent-max-concurrent');
+    const saMaxConcurrentRow = document.getElementById('settings-subagent-max-concurrent-row');
+    const saMaxTurnsEl = document.getElementById('settings-subagent-max-turns');
+    const saTimeoutSecEl = document.getElementById('settings-subagent-timeout-sec');
+
+    const syncSubagentParallelUI = (isParallel) => {
+        if (saMaxConcurrentEl) saMaxConcurrentEl.disabled = !isParallel;
+        if (saMaxConcurrentRow) saMaxConcurrentRow.style.opacity = isParallel ? '' : '0.5';
+    };
+
+    const isSubagentParallel = AppConfig.get('subagent-allow-parallel', 'false') === 'true';
+    setDuoSwitch(saAllowAsyncEl, AppConfig.get('subagent-allow-async', 'false') === 'true');
+    setDuoSwitch(saAllowParallelEl, isSubagentParallel);
+    syncSubagentParallelUI(isSubagentParallel);
+
+    if (saMaxConcurrentEl) {
+        saMaxConcurrentEl.value = AppConfig.get('subagent-max-concurrent', '3');
+        if (!saMaxConcurrentEl._hasConfigListener) {
+            saMaxConcurrentEl._hasConfigListener = true;
+            saMaxConcurrentEl.addEventListener('change', () => {
+                const parsed = parseInt(saMaxConcurrentEl.value, 10);
+                const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 2), 8) : 3;
+                saMaxConcurrentEl.value = String(clamped);
+                AppConfig.set('subagent-max-concurrent', String(clamped));
+            });
+        }
+    }
+    if (saMaxTurnsEl) {
+        saMaxTurnsEl.value = AppConfig.get('subagent-max-turns', '15');
+        if (!saMaxTurnsEl._hasConfigListener) {
+            saMaxTurnsEl._hasConfigListener = true;
+            saMaxTurnsEl.addEventListener('change', () => {
+                const parsed = parseInt(saMaxTurnsEl.value, 10);
+                const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 3), 50) : 15;
+                saMaxTurnsEl.value = String(clamped);
+                AppConfig.set('subagent-max-turns', String(clamped));
+            });
+        }
+    }
+    if (saTimeoutSecEl) {
+        saTimeoutSecEl.value = AppConfig.get('subagent-timeout-sec', '600');
+        if (!saTimeoutSecEl._hasConfigListener) {
+            saTimeoutSecEl._hasConfigListener = true;
+            saTimeoutSecEl.addEventListener('change', () => {
+                const parsed = parseInt(saTimeoutSecEl.value, 10);
+                const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 60), 1800) : 600;
+                saTimeoutSecEl.value = String(clamped);
+                AppConfig.set('subagent-timeout-sec', String(clamped));
+            });
+        }
+    }
+
     if (!window._settingsSwitchesBound && window.initDuoSwitch) {
         window._settingsSwitchesBound = true;
         window.initDuoSwitch('settings-keep-skipped-thinking', (isOn) => {
@@ -100,6 +188,13 @@ function applyConfigToUI() {
         window.initDuoSwitch('settings-split-view', (isOn) => {
             AppConfig.set('split-view-enabled', isOn ? 'true' : 'false');
             if (window.applySplitView) window.applySplitView();
+        });
+        window.initDuoSwitch('settings-subagent-allow-async', (isOn) => {
+            AppConfig.set('subagent-allow-async', isOn ? 'true' : 'false');
+        });
+        window.initDuoSwitch('settings-subagent-allow-parallel', (isOn) => {
+            AppConfig.set('subagent-allow-parallel', isOn ? 'true' : 'false');
+            syncSubagentParallelUI(isOn);
         });
     }
 

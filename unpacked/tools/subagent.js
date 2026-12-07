@@ -1,0 +1,73 @@
+// subagent - built-in tool definition.
+//
+// NOTE: Execution of this tool is intercepted and orchestrated on the host by
+// unpacked/js/modules/subagents_core.js (via chat_tool_boxes.js:executeTool).
+// TOOL_META below controls the tool's schema, description, modes, and default
+// permission; editing the fallback handler body will not affect host execution.
+const TOOL_META = {
+    "name": "subagent",
+    "description": "Delegate a self-contained read-only repository exploration ('explore') or deep research ('research') task to an isolated subagent with its own context window. Subagents cannot see the parent conversation, so provide a complete brief.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["run", "status", "wait", "cancel"],
+                "description": "Lifecycle action. Defaults to 'run'. Use 'status' to check running/finished subagents, 'wait' to block until background subagents complete, or 'cancel' to stop one."
+            },
+            "profile": {
+                "type": "string",
+                "enum": ["explore", "research"],
+                "description": "Required for action='run'. 'explore' inspects repository files/symbols/PDFs/images/changes; 'research' adds installed read-only web search and URL fetching tools."
+            },
+            "task": {
+                "type": "string",
+                "description": "Self-contained brief for the subagent (it has no access to the parent chat history). Include specific questions, file paths, or hypotheses."
+            },
+            "rationale": {
+                "type": "string",
+                "description": "One-sentence explanation of why this task is being delegated (displayed in UI and process logs)."
+            },
+            "scope": {
+                "type": "string",
+                "description": "Optional directory prefix or source boundary hint (e.g. 'unpacked/js/modules/')."
+            },
+            "async": {
+                "type": "boolean",
+                "description": "If true, launch in the background and return a subagent_id handle immediately. Requires async subagents enabled in Settings."
+            },
+            "subagent_id": {
+                "type": "string",
+                "description": "Target subagent ID for 'status' (optional; omit to list all) or 'cancel' (required)."
+            },
+            "subagent_ids": {
+                "type": "array",
+                "items": {
+                    "type": "string"
+                },
+                "description": "Target subagent IDs for 'wait'. Omit to wait on all running async subagents in this session."
+            },
+            "wait_for": {
+                "type": "string",
+                "enum": ["all", "any"],
+                "description": "For action='wait': wait until 'all' (default) or 'any' targeted subagent completes."
+            },
+            "timeout_sec": {
+                "type": "number",
+                "description": "Optional wait timeout in seconds (default 180, max 600)."
+            }
+        },
+        "required": []
+    },
+    "modes": [
+        "plan",
+        "ask",
+        "code"
+    ],
+    "permission": "always",
+    "toolBox": 1
+};
+
+async function handler(args, api) {
+    throw new Error("subagent is handled by the host (subagents_core.js), not by this worker stub.");
+}
