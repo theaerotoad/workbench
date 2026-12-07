@@ -1,0 +1,469 @@
+/* --- Subagent Read-Only Tab Surface --- */
+#subagent-view-container {
+    display: none;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg-main, var(--bg));
+}
+
+.subagent-thread-root {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    height: 100%;
+    overflow: hidden;
+}
+
+.subagent-header-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+    flex-shrink: 0;
+    flex-wrap: wrap;
+}
+
+.subagent-header-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+
+.subagent-header-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+}
+
+.subagent-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.subagent-badge.profile-explore {
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 15%, transparent);
+}
+
+.subagent-badge.profile-research {
+    color: var(--purple, #c678dd);
+    background: color-mix(in srgb, var(--purple, #c678dd) 16%, transparent);
+}
+
+.subagent-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: capitalize;
+    white-space: nowrap;
+}
+
+.subagent-status-pill.status-queued {
+    color: var(--yellow, #e5c07b);
+    background: color-mix(in srgb, var(--yellow, #e5c07b) 16%, transparent);
+}
+
+.subagent-status-pill.status-running {
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+.subagent-status-pill.status-done {
+    color: var(--green, #98c379);
+    background: color-mix(in srgb, var(--green, #98c379) 16%, transparent);
+}
+
+.subagent-status-pill.status-error,
+.subagent-status-pill.status-timeout {
+    color: var(--red, #e06c75);
+    background: color-mix(in srgb, var(--red, #e06c75) 16%, transparent);
+}
+
+.subagent-status-pill.status-cancelled {
+    color: var(--dim);
+    background: color-mix(in srgb, var(--dim) 16%, transparent);
+}
+
+.subagent-model-pill {
+    font-size: 11px;
+    color: var(--dim);
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.subagent-meta-stats {
+    font-size: 11px;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.subagent-brief-card {
+    margin: 10px 14px 4px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-panel);
+    flex-shrink: 0;
+}
+
+.subagent-brief-summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    font-size: 12px;
+    color: var(--fg);
+}
+
+.subagent-brief-summary::-webkit-details-marker,
+.subagent-brief-summary::marker {
+    display: none;
+}
+
+.subagent-brief-card[open] .subagent-brief-summary .icon-chevron {
+    transform: rotate(0deg);
+}
+
+.subagent-brief-card:not([open]) .subagent-brief-summary .icon-chevron {
+    transform: rotate(-90deg);
+}
+
+.subagent-brief-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+
+.subagent-brief-scope {
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    padding: 1px 6px;
+    border-radius: 4px;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.subagent-brief-body {
+    padding: 0 12px 10px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--fg);
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+.subagent-brief-section-label {
+    margin-top: 8px;
+    margin-bottom: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--dim);
+}
+
+.subagent-brief-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.subagent-transcript {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px 16px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.subagent-turn {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.subagent-turn-divider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 10.5px;
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-top: 4px;
+}
+
+.subagent-turn-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+    opacity: 0.65;
+}
+
+.subagent-turn-content.md-content {
+    padding: 6px 2px;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--fg);
+}
+
+.subagent-image-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+    padding: 6px;
+    border-top: 1px solid var(--border);
+}
+
+.subagent-image-thumb {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 180px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    overflow: hidden;
+    background: var(--bg-input, rgba(0, 0, 0, 0.2));
+    cursor: pointer;
+    transition: border-color 0.15s ease, max-width 0.15s ease;
+}
+
+.subagent-image-thumb:hover {
+    border-color: var(--primary);
+}
+
+.subagent-image-thumb.expanded {
+    max-width: 100%;
+}
+
+.subagent-image-thumb img {
+    display: block;
+    width: 100%;
+    max-height: 150px;
+    object-fit: contain;
+}
+
+.subagent-image-thumb.expanded img {
+    max-height: 560px;
+}
+
+.subagent-image-caption {
+    padding: 2px 6px 4px;
+    font-size: 10.5px;
+    color: var(--dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.subagent-empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex: 1;
+    padding: 24px;
+    color: var(--dim);
+    text-align: center;
+    font-size: 12.5px;
+}
+
+.subagent-error-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--red, #e06c75) 45%, transparent);
+    background: color-mix(in srgb, var(--red, #e06c75) 10%, transparent);
+    color: var(--red, #e06c75);
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* --- Parent Chat Card --- */
+.subagent-parent-card .subagent-card-headline {
+    font-size: 12px;
+    color: var(--fg);
+    line-height: 1.45;
+}
+
+.subagent-parent-card .subagent-card-preview {
+    margin-top: 6px;
+    border-top: 1px solid var(--border);
+    padding-top: 6px;
+}
+
+.subagent-parent-card .subagent-card-preview > summary {
+    cursor: pointer;
+    font-size: 11px;
+    color: var(--dim);
+    user-select: none;
+}
+
+.subagent-parent-card .subagent-card-preview-body {
+    margin-top: 6px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--fg);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+.subagent-open-thread-btn {
+    padding: 2px 8px !important;
+    font-size: 11px !important;
+    gap: 4px;
+}
+
+/* --- Statusbar / Prompt-Row Subagents & Approval Pill --- */
+.statusbar-subagents-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    margin-left: 6px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--primary) 40%, var(--border));
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    color: var(--primary);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    cursor: pointer;
+    white-space: nowrap;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.statusbar-subagents-pill:hover {
+    background: color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+.statusbar-subagents-pill .icon {
+    font-size: 13px;
+    flex-shrink: 0;
+}
+
+.statusbar-subagents-pill.is-alert {
+    border-color: color-mix(in srgb, var(--red, #e06c75) 60%, transparent);
+    background: color-mix(in srgb, var(--red, #e06c75) 16%, transparent);
+    color: var(--red, #e06c75);
+}
+
+.statusbar-subagents-pill.is-alert:hover {
+    background: color-mix(in srgb, var(--red, #e06c75) 26%, transparent);
+}
+
+/* --- Permission Banner Subagent Badge --- */
+.perm-subagent-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    margin-right: 6px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 16%, transparent);
+    border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent);
+    vertical-align: middle;
+}
+
+/* --- Synthetic Auto-Wake Divider (Phase 5) --- */
+.subagent-wake-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0 6px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px dashed var(--border);
+    background: color-mix(in srgb, var(--bg-panel) 65%, transparent);
+    color: var(--dim);
+    font-size: 11.5px;
+}
+
+.subagent-wake-notice .icon {
+    font-size: 14px;
+    color: var(--primary);
+    flex-shrink: 0;
+}
+
+.subagent-wake-notice-links {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    flex-wrap: wrap;
+}
+
+/* --- Tab Styling --- */
+.editor-tab.subagent-tab.active {
+    border-bottom-color: var(--primary);
+}
+
+.gen-stat-pill.subagent-tokens {
+    color: var(--primary);
+}
+
+/* --- Custom Wallpaper Glass Support --- */
+body.has-custom-bg #subagent-view-container {
+    background: color-mix(in srgb, var(--bg-main, #0d1117) 78%, transparent);
+    backdrop-filter: blur(10px);
+}
+
+html.theme-light body.has-custom-bg #subagent-view-container {
+    background: color-mix(in srgb, var(--bg-main, #ffffff) 82%, transparent);
+}

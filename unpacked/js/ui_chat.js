@@ -26,6 +26,7 @@ import './modules/chat_input.js';
 import './modules/chat_models.js';
 import './modules/llm_client.js';
 import './modules/subagents_core.js';
+import './modules/subagents_ui.js';
 
 import '../js/models.js';
 import '../js/worker.js';
@@ -271,6 +272,14 @@ document.getElementById('prompt-bar').addEventListener('click', (e) => {
 document.getElementById('statusbar').addEventListener('click', () => { input.focus(); });
 
 term.addEventListener('click', (e) => {
+    const openSubagentBtn = e.target.closest('[data-open-subagent-id]');
+    if (openSubagentBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const saId = openSubagentBtn.getAttribute('data-open-subagent-id');
+        if (saId) window.subagentsUI?.openSubagentTab?.(saId);
+        return;
+    }
     const attachedImg = e.target.closest('.chat-attachment-image[data-attachment-id], .tool-preview-image-thumb[data-attachment-id]');
     if (attachedImg) {
         window.openAttachmentTab(attachedImg.getAttribute('data-attachment-id'));

@@ -287,7 +287,7 @@ function _wrapFileTypeTextRenderer(viewer) {
 
 function getAllDocumentRenderers(filepath) {
     if (!filepath || typeof filepath !== 'string') return [];
-    if (filepath.startsWith('attachment:') || filepath.startsWith('filediff:') || filepath === 'chat') return [];
+    if (filepath.startsWith('attachment:') || filepath.startsWith('filediff:') || isSubagentTab(filepath) || filepath === 'chat') return [];
 
     let sampleText;
     if (typeof monacoModels !== 'undefined' && monacoModels && monacoModels.has(filepath)) {
@@ -396,7 +396,7 @@ function formatDocTypeBadge(filepath, renderer) {
 
 function updateDocumentControlBar(tabId, metaCtx) {
     const bar = typeof docControlBar !== 'undefined' && docControlBar ? docControlBar : document.getElementById('doc-control-bar');
-    if (!bar || !tabId || tabId === 'chat' || tabId.startsWith('filediff:')) return;
+    if (!bar || !tabId || tabId === 'chat' || tabId.startsWith('filediff:') || isSubagentTab(tabId)) return;
 
     const resolvedMeta = metaCtx || _tabDocMetaCache.get(tabId) || {};
     const iconEl = typeof docBarIcon !== 'undefined' && docBarIcon ? docBarIcon : document.getElementById('doc-bar-icon');
@@ -704,6 +704,17 @@ window.clearFileDirty = clearFileDirty;
 
 // --- closeTab.js ---
 async function closeTab(tabId) {
+    if (isSubagentTab(tabId)) {
+        state.openTabs = state.openTabs.filter(t => t !== tabId);
+        if (state.activeTab === tabId) {
+            hideSubagentSurface();
+            switchTab(state.openTabs[state.openTabs.length - 1] || 'chat');
+        } else {
+            renderTabs();
+            persistTabState();
+        }
+        return;
+    }
     if (isFileDirty(tabId)) {
         const choice = await confirmSaveDiscard(`Do you want to save changes you made to ${tabId}?`);
         if (choice === 'cancel') return;
@@ -758,6 +769,18 @@ window.closeTab = closeTab;
 // --- closeTabNoConfirm.js ---
 function closeTabNoConfirm(tabId) {
     if (!state.openTabs.includes(tabId)) return;
+    if (isSubagentTab(tabId)) {
+        state.openTabs = state.openTabs.filter(t => t !== tabId);
+        if (state.activeTab === tabId) {
+            hideSubagentSurface();
+            const prevTab = state.openTabs[state.openTabs.length - 1] || 'chat';
+            switchTab(prevTab);
+        } else {
+            renderTabs();
+            persistTabState();
+        }
+        return;
+    }
     state.openTabs = state.openTabs.filter(t => t !== tabId);
     if (state.tabViewModes) delete state.tabViewModes[tabId];
     if (state.tabViewerIds) delete state.tabViewerIds[tabId];
@@ -1046,16 +1069,18 @@ window.openFileTab = openFileTab;
 function persistTabState() {
     const id = state.activeSessionId;
     if (!id || deletedSessionIds.has(id) || !state.sessions[id]) return Promise.resolve(null);
+    const persistableTabs = state.openTabs.filter(t => !isSubagentTab(t));
+    const persistableActiveTab = isSubagentTab(state.activeTab) ? 'chat' : state.activeTab;
     const cleanViewModes = {};
     if (state.tabViewModes) {
         for (const [k, v] of Object.entries(state.tabViewModes)) {
-            if (state.openTabs.includes(k) && (v === 'edit' || v === 'render')) {
+            if (!isSubagentTab(k) && persistableTabs.includes(k) && (v === 'edit' || v === 'render')) {
                 cleanViewModes[k] = v;
             }
         }
     }
-    state.sessions[id].openTabs = state.openTabs.slice();
-    state.sessions[id].activeTab = state.activeTab;
+    state.sessions[id].openTabs = persistableTabs;
+    state.sessions[id].activeTab = persistableActiveTab;
     state.sessions[id].tabViewModes = cleanViewModes;
     return patchSessionRecordInDB(getWorkspaceSessionKey(), id, {
         openTabs: state.sessions[id].openTabs,
@@ -1111,6 +1136,9 @@ function getVisibleTabsList() {
 
 function isTabBusy(tabId) {
     if (!tabId) return false;
+    if (isSubagentTab(tabId)) {
+        return !!(window.subagentsCore && typeof window.subagentsCore.isSubagentRunning === 'function' && window.subagentsCore.isSubagentRunning(subagentIdFromTab(tabId)));
+    }
     if (tabId === 'chat') {
         const activeGen = typeof getGenState === 'function' ? getGenState(state.activeSessionId) : null;
         if (activeGen && (activeGen.isRunning || activeGen.compressionInFlight || activeGen.retryStatusActive)) {
@@ -1152,6 +1180,23 @@ function updateTabBusyStates() {
 function describeTabEntry(tabId) {
     if (tabId === 'chat') {
         return { icon: 'chat', color: '', label: 'chat', sublabel: '', title: 'Chat', closable: false, isDirty: false };
+    }
+    if (isSubagentTab(tabId)) {
+        const saId = subagentIdFromTab(tabId);
+        const sa = window.subagentsCore?.getSubagent?.(saId);
+        const isResearch = sa?.profile === 'research';
+        const label = sa ? `${sa.profile} #${sa.seq}` : saId;
+        const rawTask = sa ? (sa.rationale || sa.task || '') : '';
+        const shortTask = rawTask.length > 60 ? rawTask.slice(0, 57) + '…' : rawTask;
+        return {
+            icon: isResearch ? 'travel_explore' : 'account_tree',
+            color: isResearch ? 'var(--purple, #c678dd)' : 'var(--primary)',
+            label,
+            sublabel: shortTask || (sa ? sa.status : 'Subagent'),
+            title: rawTask ? `${label}: ${rawTask}` : label,
+            closable: true,
+            isDirty: false
+        };
     }
     if (tabId.startsWith('filediff:')) {
         const rest = tabId.replace('filediff:', '');
@@ -1399,13 +1444,28 @@ function renderTabs() {
         tab.setAttribute('data-tab-id', tabId);
         const isFileDiff = tabId.startsWith('filediff:');
         const isAttachment = tabId.startsWith('attachment:');
+        const isSubagent = isSubagentTab(tabId);
         const isPlan = tabId === PLAN_FILE;
         const isBusy = isTabBusy(tabId);
-        tab.className = `editor-tab ${isFileDiff ? 'diff-tab' : ''} ${isPlan ? 'plan-tab' : ''} ${state.activeTab === tabId ? 'active' : ''} ${isBusy ? 'is-busy' : ''}`;
+        tab.className = `editor-tab ${isFileDiff ? 'diff-tab' : ''} ${isSubagent ? 'subagent-tab' : ''} ${isPlan ? 'plan-tab' : ''} ${state.activeTab === tabId ? 'active' : ''} ${isBusy ? 'is-busy' : ''}`;
 
         if (tabId === 'chat') {
             tab.innerHTML = `<span class="icon" style="font-size: 13px;">chat</span><span class="tab-label">chat</span>`;
             tab.addEventListener('click', () => switchTab('chat'));
+        } else if (isSubagent) {
+            const meta = describeTabEntry(tabId);
+            tab.innerHTML = `<span class="icon" style="font-size: 13px; color: ${meta.color};">${meta.icon}</span><span class="tab-label">${escapeHTML(meta.label)}</span>`;
+            tab.title = meta.title;
+
+            const closeBtn = document.createElement('span');
+            closeBtn.className = 'tab-close icon';
+            closeBtn.innerText = 'close';
+            closeBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                closeTab(tabId);
+            });
+            tab.appendChild(closeBtn);
+            tab.addEventListener('click', () => switchTab(tabId));
         } else if (isFileDiff) {
             const rest = tabId.replace('filediff:', '');
             const parts = rest.split('::');
@@ -2145,10 +2205,32 @@ function hideFileTypeSurface() {
     }
 }
 
+function isSubagentTab(tabId) {
+    return typeof tabId === 'string' && tabId.startsWith('subagent:');
+}
+
+function subagentIdFromTab(tabId) {
+    return isSubagentTab(tabId) ? tabId.slice('subagent:'.length) : '';
+}
+
+function hideSubagentSurface() {
+    if (window.subagentsUI && typeof window.subagentsUI.hideSubagentView === 'function') {
+        try { window.subagentsUI.hideSubagentView(); } catch (_) {}
+    } else {
+        const el = document.getElementById('subagent-view-container');
+        if (el) el.style.display = 'none';
+    }
+    const bar = typeof docControlBar !== 'undefined' && docControlBar ? docControlBar : document.getElementById('doc-control-bar');
+    if (bar && bar.style.display === 'none') bar.style.display = '';
+}
+
 // --- AST_EXPORTS_START ---
 window.hideMediaSurface = hideMediaSurface;
 window.isMediaTab = isMediaTab;
 window.hideFileTypeSurface = hideFileTypeSurface;
+window.isSubagentTab = isSubagentTab;
+window.subagentIdFromTab = subagentIdFromTab;
+window.hideSubagentSurface = hideSubagentSurface;
 // --- AST_EXPORTS_END ---
 
 // --- switchTab.js ---
@@ -2251,7 +2333,31 @@ async function switchTab(tabId, opts = {}) {
         hidePdfSurface();
         hideMediaSurface();
         hideFileTypeSurface();
+        hideSubagentSurface();
         if (!opts.keepFocus) focusPrompt();
+    } else if (isSubagentTab(tabId)) {
+        chatView.style.display = 'none';
+        diffView.style.display = 'none';
+        editorView.style.display = 'flex';
+        state.currentEditorPath = null;
+        hideEditorSaveError();
+        hidePdfSurface();
+        hideMediaSurface();
+        hideFileTypeSurface();
+        const bar = typeof docControlBar !== 'undefined' && docControlBar ? docControlBar : document.getElementById('doc-control-bar');
+        if (bar) bar.style.display = 'none';
+        monacoContainer.style.display = 'none';
+        htmlPreviewFrame.style.display = 'none';
+        const mdContainer = document.getElementById('markdown-preview-container');
+        if (mdContainer) mdContainer.style.display = 'none';
+        editorBinaryNotice.style.display = 'none';
+        editorImagePreview.style.display = 'none';
+        showImgZoomBar(false);
+        attachmentTextPreview.style.display = 'none';
+        window.subagentsUI?.mountSubagentView?.(subagentIdFromTab(tabId));
+        if (focusChat && !opts.keepFocus && window.focusPrompt) {
+            window.focusPrompt();
+        }
     } else if (tabId.startsWith('filediff:')) {
         chatView.style.display = 'none';
         editorView.style.display = 'none';
@@ -2259,6 +2365,7 @@ async function switchTab(tabId, opts = {}) {
         hidePdfSurface();
         hideMediaSurface();
         hideFileTypeSurface();
+        hideSubagentSurface();
         const rest = tabId.replace('filediff:', '');
         const parts = rest.split('::');
         const fp = parts[0];
@@ -2273,6 +2380,7 @@ async function switchTab(tabId, opts = {}) {
         hidePdfSurface();
         hideMediaSurface();
         hideFileTypeSurface();
+        hideSubagentSurface();
 
         let att = state.attachmentStore[tabId.replace('attachment:', '')];
         monacoContainer.style.display = 'none';
@@ -2362,6 +2470,7 @@ async function switchTab(tabId, opts = {}) {
         editorView.style.display = 'flex';
         state.currentEditorPath = tabId;
         hideEditorSaveError();
+        hideSubagentSurface();
         attachmentTextPreview.style.display = 'none';
 
         // ---- PDF routing (in-tab PDF.js viewer) ----
@@ -2705,9 +2814,10 @@ function updateGenGlow() {
     else glowEl.style.removeProperty('--glow-rgb');
 
     const anyViewerBusy = !!(window.viewerHost && typeof window.viewerHost.isAnyBusy === 'function' && window.viewerHost.isAnyBusy());
+    const anySubagentBusy = !!(window.subagentsCore && typeof window.subagentsCore.hasActiveSubagents === 'function' && window.subagentsCore.hasActiveSubagents());
     const anyChatBusy = (!!status && (status === 'generating' || status === 'asking' || status === 'retrying'))
         || !!(typeof isAnySessionRunning === 'function' && isAnySessionRunning());
-    const logoActive = anyChatBusy || anyViewerBusy;
+    const logoActive = anyChatBusy || anyViewerBusy || anySubagentBusy;
     setBrandLogoActive(logoActive);
 
     const logoEl = document.getElementById('ion-logo');

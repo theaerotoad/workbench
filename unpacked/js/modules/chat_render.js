@@ -1406,6 +1406,15 @@ function renderGenStats(sessionId) {
         default: reasonIcon = 'help'; break;
     }
 
+    const saTokCount = Number(gen.subagentTokens) || 0;
+    gen.subagentTokens = 0;
+    const saTokLabel = saTokCount >= 1000000
+        ? `${(saTokCount / 1000000).toFixed(1)}M`
+        : (saTokCount >= 1000 ? `${(saTokCount / 1000).toFixed(1)}k` : String(Math.round(saTokCount)));
+    const subagentPill = saTokCount > 0
+        ? `<span class="gen-stat-pill subagent-tokens" title="Total tokens used by subagents during this turn"><span class="icon" style="font-size:11px;">account_tree</span>+Subagents: ${saTokLabel} tok</span>`
+        : '';
+
     const tksPill = tks ? `<span class="gen-stat-pill tks"><span class="icon" style="font-size:11px;">speed</span>${tks} tk/s</span>` : '';
     const reasonPill = `<span class="gen-stat-pill reason-null"><span class="icon" style="font-size:11px;">${reasonIcon}</span>${reasonLabel}</span>`;
     const elapsedStr = elapsed >= 60 ? `${Math.floor(elapsed/60)}m ${Math.round(elapsed%60)}s` : `${elapsed.toFixed(1)}s`;
@@ -1414,7 +1423,7 @@ function renderGenStats(sessionId) {
         : '';
 
     if (sid !== state.activeSessionId) {
-        print(`${tksPill}${reasonPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`, 'gen-stats-row', sid);
+        print(`${tksPill}${subagentPill}${reasonPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`, 'gen-stats-row', sid);
         gen.currentAssistantDiv = null;
         return;
     }
@@ -1423,13 +1432,13 @@ function renderGenStats(sessionId) {
     if (targetDiv) {
         const statsRow = document.createElement('div');
         statsRow.className = 'gen-stats-row';
-        statsRow.innerHTML = `${tksPill}${reasonPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`;
+        statsRow.innerHTML = `${tksPill}${subagentPill}${reasonPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`;
         moveCopyActionIntoStatsRow(targetDiv, statsRow);
         targetDiv.appendChild(statsRow);
     } else {
         const statsRow = document.createElement('div');
         statsRow.className = 'gen-stats-row log-entry';
-        statsRow.innerHTML = `${tksPill}${reasonPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`;
+        statsRow.innerHTML = `${tksPill}${subagentPill}${reasonPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`;
         term.appendChild(statsRow);
     }
     smartScroll();

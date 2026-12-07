@@ -605,6 +605,7 @@ async function restoreActiveSessionContent() {
     const normalizedTabs = [];
     for (const rawTab of savedTabs) {
         if (typeof rawTab !== 'string' || !rawTab) continue;
+        if (rawTab.startsWith('subagent:')) continue;
         if (rawTab.startsWith('render:')) {
             const fp = rawTab.slice('render:'.length);
             if (fp) {
@@ -679,10 +680,18 @@ async function saveSession(sessionId, force) {
     if (state.sessions[id]) {
         state.sessions[id].messages = ctx.messages;
         if (isLive) {
+            const persistTabs = (state.openTabs || []).filter(t => !(typeof t === 'string' && t.startsWith('subagent:')));
+            const persistActive = (typeof state.activeTab === 'string' && state.activeTab.startsWith('subagent:')) ? 'chat' : state.activeTab;
+            const persistViewModes = {};
+            if (state.tabViewModes) {
+                for (const [k, v] of Object.entries(state.tabViewModes)) {
+                    if (!k.startsWith('subagent:')) persistViewModes[k] = v;
+                }
+            }
             state.sessions[id].chatHTML = serializeTermHTML();
-            state.sessions[id].openTabs = state.openTabs;
-            state.sessions[id].activeTab = state.activeTab;
-            state.sessions[id].tabViewModes = { ...(state.tabViewModes || {}) };
+            state.sessions[id].openTabs = persistTabs;
+            state.sessions[id].activeTab = persistActive;
+            state.sessions[id].tabViewModes = persistViewModes;
         }
         state.sessions[id].updatedAt = Date.now();
         state.sessions[id].modifiedFiles = Array.from(ctx.modifiedFiles);

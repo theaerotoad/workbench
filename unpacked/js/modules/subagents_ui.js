@@ -1,0 +1,639 @@
+// Read-only subagent tab surface, live streaming transcript renderer,
+// parent chat summary card builder, and prioritized statusbar pill.
+
+const _elapsedTimers = new Map(); // id -> intervalId
+
+function _esc(s) {
+    return typeof window.escapeHTML === 'function'
+        ? window.escapeHTML(String(s ?? ''))
+        : String(s ?? '').replace(/[&<>'"]/g, c => ({ '&': '&', '<': '<', '>': '>', "'": ''', '"': '"' }[c]));
+}
+
+function _fmtTok(n) {
+    const num = Number(n) || 0;
+    if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
+    if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+    return String(Math.round(num));
+}
+
+function _fmtElapsed(ms) {
+    const sec = Math.max(0, Math.round((ms || 0) / 1000));
+    if (sec < 60) return `${sec}s`;
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}m ${s}s`;
+}
+
+function _isNearBottom(el) {
+    if (!el) return true;
+    return (el.scrollHeight - el.scrollTop - el.clientHeight) < 36;
+}
+
+function _scrollTranscriptIfPinned(sa) {
+    const transcript = sa && sa._uiTranscript;
+    if (!transcript || !transcript.isConnected) return;
+    if (sa._uiPinned !== false) {
+        transcript.scrollTop = transcript.scrollHeight;
+    }
+}
+
+function _isActiveStatus(status) {
+    return status === 'queued' || status === 'running';
+}
+
+function _startElapsedTicker(sa) {
+    if (!sa || _elapsedTimers.has(sa.id)) return;
+    const tid = setInterval(() => {
+        const cur = window.subagentsCore?.getSubagent?.(sa.id);
+        if (!cur || !_isActiveStatus(cur.status)) {
+            _stopElapsedTicker(sa.id);
+            if (cur) _refreshHeader(cur);
+            return;
+        }
+        _refreshHeader(cur);
+    }, 1000);
+    _elapsedTimers.set(sa.id, tid);
+}
+
+function _stopElapsedTicker(id) {
+    const tid = _elapsedTimers.get(id);
+    if (tid !== undefined) {
+        clearInterval(tid);
+        _elapsedTimers.delete(id);
+    }
+}
+
+function _refreshHeader(sa) {
+    if (!sa || !sa.uiRoot) return;
+    const statusEl = sa.uiRoot.querySelector('.subagent-status-pill');
+    if (statusEl) {
+        statusEl.className = `subagent-status-pill status-${sa.status}`;
+        statusEl.textContent = sa.status;
+    }
+
+    const statsEl = sa.uiRoot.querySelector('.subagent-meta-stats');
+    if (statsEl) {
+        const elapsedMs = (sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now());
+        const liveIn = (sa.usage?.prompt_tokens || 0) + (sa._liveTurnUsage?.prompt_tokens || 0);
+        const liveOut = (sa.usage?.completion_tokens || 0) + (sa._liveTurnUsage?.completion_tokens || 0);
+        const liveTot = (sa.usage?.total_tokens || 0) + (sa._liveTurnUsage?.total_tokens || 0);
+        const tokStr = (liveIn || liveOut)
+            ? `${_fmtTok(liveIn)} in / ${_fmtTok(liveOut)} out`
+            : `${_fmtTok(liveTot)} tok`;
+        statsEl.textContent = `Turn ${sa.turn}/${sa.maxTurns} · ${sa.toolCallCount} tools · ${tokStr} · ${_fmtElapsed(elapsedMs)}`;
+    }
+
+    const stopBtn = sa.uiRoot.querySelector('.subagent-btn-stop');
+    if (stopBtn) {
+        stopBtn.style.display = _isActiveStatus(sa.status) ? 'inline-flex' : 'none';
+    }
+
+    const copyBtn = sa.uiRoot.querySelector('.subagent-btn-copy');
+    if (copyBtn) {
+        const hasSummary = !!(sa.summary && sa.summary.trim());
+        copyBtn.style.display = (!_isActiveStatus(sa.status) && hasSummary) ? 'inline-flex' : 'none';
+    }
+}
+
+function ensureSubagentRoot(sa) {
+    if (!sa) return null;
+    if (sa.uiRoot) return sa.uiRoot;
+
+    const root = document.createElement('div');
+    root.className = 'subagent-thread-root';
+    root.dataset.subagentId = sa.id;
+
+    const profileIcon = sa.profile === 'research' ? 'travel_explore' : 'account_tree';
+    const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : 'default';
+    const briefHeadline = sa.rationale || sa.task || 'Subagent task';
+    const briefTitleShort = briefHeadline.length > 110 ? briefHeadline.slice(0, 107) + '…' : briefHeadline;
+
+    root.innerHTML = `
+        <div class="subagent-header-bar">
+            <div class="subagent-header-left">
+                <span class="subagent-badge profile-${_esc(sa.profile)}">
+                    <span class="icon" style="font-size:13px;">${profileIcon}</span>
+                    <span>${_esc(sa.profile)} #${sa.seq}</span>
+                </span>
+                <span class="subagent-status-pill status-${_esc(sa.status)}">${_esc(sa.status)}</span>
+                <span class="subagent-model-pill" title="${_esc(modelLabel)}">${_esc(modelLabel)}</span>
+            </div>
+            <div class="subagent-header-right">
+                <span class="subagent-meta-stats">Turn 0/${sa.maxTurns} · 0 tools · 0 tok · 0s</span>
+                <button type="button" class="pill-btn subagent-btn-copy" style="display:none;" title="Copy final subagent summary">
+                    <span class="icon" style="font-size:13px;">content_copy</span>
+                    <span>Copy Summary</span>
+                </button>
+                <button type="button" class="pill-btn danger subagent-btn-stop" title="Stop this subagent">
+                    <span class="icon" style="font-size:13px;">stop</span>
+                    <span>Stop</span>
+                </button>
+            </div>
+        </div>
+        <details class="subagent-brief-card">
+            <summary class="subagent-brief-summary">
+                <span class="icon icon-chevron" style="font-size:14px;">expand_more</span>
+                <span class="subagent-brief-title">${_esc(briefTitleShort)}</span>
+                ${sa.scope ? `<span class="subagent-brief-scope" title="${_esc(sa.scope)}">${_esc(sa.scope)}</span>` : ''}
+            </summary>
+            <div class="subagent-brief-body">
+                ${sa.rationale ? `<div class="subagent-brief-section-label">Rationale</div><div class="subagent-brief-text">${_esc(sa.rationale)}</div>` : ''}
+                ${sa.scope ? `<div class="subagent-brief-section-label">Scope</div><div class="subagent-brief-text">${_esc(sa.scope)}</div>` : ''}
+                <div class="subagent-brief-section-label">Task Brief</div>
+                <div class="subagent-brief-text">${_esc(sa.task)}</div>
+            </div>
+        </details>
+        <div class="subagent-transcript"></div>
+    `;
+
+    const transcript = root.querySelector('.subagent-transcript');
+    sa.uiRoot = root;
+    sa._uiTranscript = transcript;
+    sa._uiPinned = true;
+
+    transcript.addEventListener('scroll', () => {
+        sa._uiPinned = _isNearBottom(transcript);
+    }, { passive: true });
+
+    root.querySelector('.subagent-btn-stop')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.subagentsCore?.cancelSubagent?.(sa.id, 'Cancelled by user');
+    });
+
+    root.querySelector('.subagent-btn-copy')?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!sa.summary) return;
+        try {
+            await navigator.clipboard.writeText(sa.summary);
+            window.showToast?.('Subagent summary copied', 'info', 1600);
+        } catch (_) {}
+    });
+
+    // Delegated transcript interactions (collapsible thoughts/tools, copy code, image zoom).
+    transcript.addEventListener('click', (e) => {
+        const copyBtn = e.target.closest('.btn-copy-code');
+        if (copyBtn) {
+            const codeEl = copyBtn.closest('.code-box')?.querySelector('pre code');
+            if (codeEl && navigator.clipboard) {
+                navigator.clipboard.writeText(codeEl.innerText).catch(() => {});
+                const icon = copyBtn.querySelector('.icon');
+                if (icon) {
+                    icon.textContent = 'check';
+                    icon.style.color = 'var(--green)';
+                    setTimeout(() => { icon.textContent = 'content_copy'; icon.style.color = ''; }, 1500);
+                }
+            }
+            return;
+        }
+        const thoughtHdr = e.target.closest('.thought-header');
+        if (thoughtHdr) {
+            thoughtHdr.closest('.thought-box')?.classList.toggle('collapsed');
+            return;
+        }
+        const toolHdr = e.target.closest('.tool-box-header');
+        if (toolHdr) {
+            toolHdr.closest('.tool-box')?.classList.toggle('collapsed');
+            e.stopPropagation();
+            return;
+        }
+        const groupHdr = e.target.closest('.tool-group-header');
+        if (groupHdr) {
+            groupHdr.closest('.tool-group')?.classList.toggle('collapsed');
+            return;
+        }
+        const imgThumb = e.target.closest('.subagent-image-thumb');
+        if (imgThumb) {
+            imgThumb.classList.toggle('expanded');
+        }
+    });
+
+    _refreshHeader(sa);
+    if (_isActiveStatus(sa.status)) _startElapsedTicker(sa);
+    return root;
+}
+
+function onSubagentStatus(sa) {
+    if (!sa) return;
+    ensureSubagentRoot(sa);
+    _refreshHeader(sa);
+
+    if (_isActiveStatus(sa.status)) {
+        _startElapsedTicker(sa);
+    } else {
+        _stopElapsedTicker(sa.id);
+        if (sa.status === 'error' && sa.error && sa._uiTranscript && !sa._uiErrorRendered) {
+            sa._uiErrorRendered = true;
+            const errEl = document.createElement('div');
+            errEl.className = 'subagent-error-banner';
+            errEl.innerHTML = `<span class="icon" style="font-size:15px;">error</span><span>${_esc(sa.error)}</span>`;
+            sa._uiTranscript.appendChild(errEl);
+            _scrollTranscriptIfPinned(sa);
+        }
+    }
+
+    if (typeof window.renderTabs === 'function' && window.state?.openTabs?.includes(`subagent:${sa.id}`)) {
+        window.updateTabBusyStates?.();
+    }
+}
+
+function onSubagentTurnStart(sa, turn) {
+    ensureSubagentRoot(sa);
+    const turnEl = document.createElement('div');
+    turnEl.className = 'subagent-turn';
+    turnEl.dataset.turn = String(turn);
+    turnEl.innerHTML = `<div class="subagent-turn-divider">Turn ${turn}</div>`;
+    sa._uiTranscript.appendChild(turnEl);
+    _scrollTranscriptIfPinned(sa);
+
+    return {
+        turn,
+        turnEl,
+        thoughtBox: null,
+        thoughtBody: null,
+        thoughtTimerEl: null,
+        thoughtStartTs: 0,
+        contentEl: null,
+        lastContentRenderTs: 0,
+        lastReasoningText: '',
+        lastContentText: ''
+    };
+}
+
+function onSubagentReasoning(sa, turnUi, fullReasoning) {
+    if (!turnUi || !fullReasoning) return;
+    turnUi.lastReasoningText = fullReasoning;
+    if (!turnUi.thoughtBox) {
+        turnUi.thoughtStartTs = Date.now();
+        const box = document.createElement('div');
+        box.className = 'thought-box collapsed';
+        box.innerHTML = `
+            <div class="thought-header">
+                <span class="icon icon-chevron">expand_more</span>
+                <span class="icon" style="font-size:14px; color:var(--dim);">psychology</span>
+                <span class="thought-timer">Thinking…</span>
+            </div>
+            <div class="thought-body"></div>
+        `;
+        turnUi.turnEl.appendChild(box);
+        turnUi.thoughtBox = box;
+        turnUi.thoughtBody = box.querySelector('.thought-body');
+        turnUi.thoughtTimerEl = box.querySelector('.thought-timer');
+    }
+    if (turnUi.thoughtBody) {
+        turnUi.thoughtBody.textContent = fullReasoning;
+    }
+    _scrollTranscriptIfPinned(sa);
+}
+
+function _renderTurnMarkdown(sa, turnUi, fullContent) {
+    if (!turnUi || !fullContent || !fullContent.trim()) return;
+    if (!turnUi.contentEl) {
+        const el = document.createElement('div');
+        el.className = 'subagent-turn-content md-content';
+        turnUi.turnEl.appendChild(el);
+        turnUi.contentEl = el;
+    }
+    const html = typeof window.formatMarkdownSnippet === 'function'
+        ? window.normalizeBlockHTML(window.formatMarkdownSnippet(fullContent))
+        : _esc(fullContent);
+    if (typeof window.patchMarkdownStream === 'function') {
+        window.patchMarkdownStream(turnUi.contentEl, html);
+    } else {
+        turnUi.contentEl.innerHTML = html;
+    }
+    _scrollTranscriptIfPinned(sa);
+}
+
+function onSubagentContent(sa, turnUi, fullContent) {
+    if (!turnUi) return;
+    turnUi.lastContentText = fullContent || '';
+    const now = performance.now();
+    if (now - turnUi.lastContentRenderTs < 60) return;
+    turnUi.lastContentRenderTs = now;
+    _renderTurnMarkdown(sa, turnUi, turnUi.lastContentText);
+}
+
+function onSubagentTurnStreamEnd(sa, turnUi, streamRes) {
+    if (!turnUi) return;
+    if (turnUi.thoughtBox && turnUi.thoughtTimerEl) {
+        const elapsed = turnUi.thoughtStartTs ? Date.now() - turnUi.thoughtStartTs : 0;
+        turnUi.thoughtTimerEl.textContent = elapsed >= 500
+            ? `Thought for ${_fmtElapsed(elapsed)}`
+            : 'Thought';
+        if (turnUi.thoughtBody && streamRes?.reasoning) {
+            turnUi.thoughtBody.textContent = streamRes.reasoning;
+        }
+    }
+    const finalContent = streamRes?.content || turnUi.lastContentText || '';
+    if (finalContent && finalContent.trim()) {
+        _renderTurnMarkdown(sa, turnUi, finalContent);
+    }
+    _refreshHeader(sa);
+}
+
+function onSubagentToolGroupStart(sa, turnUi, count) {
+    ensureSubagentRoot(sa);
+    const parentEl = turnUi?.turnEl || sa._uiTranscript;
+    if (!count || count <= 1) return parentEl;
+
+    const grp = document.createElement('div');
+    grp.className = 'tool-group';
+    grp.innerHTML = `
+        <div class="tool-group-header">
+            <span class="icon icon-chevron">expand_more</span>
+            ${typeof window.toolIOIndicatorHTML === 'function' ? window.toolIOIndicatorHTML(null, 'read') : ''}
+            <span class="tool-badge">tools</span>
+            <span class="tool-summary">${count} read tool calls</span>
+        </div>
+        <div class="tool-group-body"></div>
+    `;
+    parentEl.appendChild(grp);
+    _scrollTranscriptIfPinned(sa);
+    return grp;
+}
+
+function onSubagentToolStart(sa, turnGroupEl, toolName, args) {
+    ensureSubagentRoot(sa);
+    const container = turnGroupEl || sa._uiTranscript;
+    if (typeof window.renderRunningToolBox !== 'function') return null;
+    const box = window.renderRunningToolBox(toolName, args, container, sa.parentSessionId, { forceContainer: true });
+    _scrollTranscriptIfPinned(sa);
+    return box;
+}
+
+function onSubagentToolHeader(sa, runningBoxEl, msg) {
+    if (!runningBoxEl || !msg) return;
+    const sumEl = runningBoxEl.querySelector('.tool-summary');
+    if (sumEl && sumEl.textContent !== msg) sumEl.textContent = msg;
+}
+
+function onSubagentToolLiveHtml(sa, runningBoxEl, html) {
+    if (!runningBoxEl || !runningBoxEl.classList.contains('running-tool-box')) return;
+    const body = runningBoxEl.querySelector('.tool-box-body');
+    if (!body) return;
+    const prev = [...body.querySelectorAll('[data-live-scroll]')].map(el => ({
+        top: el.scrollTop,
+        pinned: el.scrollHeight - el.scrollTop - el.clientHeight < 24
+    }));
+    const target = body.querySelector('.tool-live-frame') || body;
+    target.innerHTML = typeof window.normalizeBlockHTML === 'function'
+        ? window.normalizeBlockHTML(String(html))
+        : String(html);
+    body.querySelectorAll('[data-live-scroll]').forEach((el, i) => {
+        const st = prev[i];
+        el.scrollTop = (!st || st.pinned) ? el.scrollHeight : st.top;
+    });
+    _scrollTranscriptIfPinned(sa);
+}
+
+function onSubagentToolDone(sa, turnGroupEl, runningBoxEl, info) {
+    ensureSubagentRoot(sa);
+    const container = turnGroupEl || sa._uiTranscript;
+    const { toolName, args, output, displayHtml, summary, isError, images } = info || {};
+
+    let box = null;
+    if (typeof window.safeRenderToolCallBox === 'function') {
+        box = window.safeRenderToolCallBox(
+            toolName,
+            args,
+            output,
+            false,
+            !!isError,
+            container,
+            runningBoxEl,
+            sa.parentSessionId,
+            displayHtml || null,
+            summary || null,
+            { forceContainer: true }
+        );
+    }
+
+    if (isError && turnGroupEl && turnGroupEl.classList?.contains('tool-group')) {
+        window.markToolGroupFailed?.(turnGroupEl, toolName, output);
+    }
+
+    if (box && Array.isArray(images) && images.length > 0) {
+        const body = box.querySelector('.tool-box-body');
+        if (body) {
+            const strip = document.createElement('div');
+            strip.className = 'subagent-image-strip';
+            for (const im of images) {
+                if (!im || typeof im.url !== 'string') continue;
+                const item = document.createElement('div');
+                item.className = 'subagent-image-thumb';
+                item.title = im.label ? `${im.label} (click to zoom)` : 'Click to toggle zoom';
+                item.innerHTML = `<img src="${_esc(im.url)}" alt="${_esc(im.label || toolName)}">` +
+                    (im.label ? `<div class="subagent-image-caption">${_esc(im.label)}</div>` : '');
+                strip.appendChild(item);
+            }
+            if (strip.children.length) body.appendChild(strip);
+        }
+    }
+
+    _refreshHeader(sa);
+    _scrollTranscriptIfPinned(sa);
+    return box;
+}
+
+function mountSubagentView(id) {
+    const container = document.getElementById('subagent-view-container');
+    if (!container) return;
+    container.innerHTML = '';
+
+    const sa = window.subagentsCore?.getSubagent?.(id);
+    if (!sa) {
+        container.innerHTML = `
+            <div class="subagent-empty-state">
+                <span class="icon" style="font-size:28px; opacity:0.6;">history</span>
+                <div>Subagent transcript is only kept in memory for the current session.</div>
+            </div>
+        `;
+        container.style.display = 'flex';
+        return;
+    }
+
+    const root = ensureSubagentRoot(sa);
+    container.appendChild(root);
+    container.style.display = 'flex';
+    _refreshHeader(sa);
+    requestAnimationFrame(() => _scrollTranscriptIfPinned(sa));
+}
+
+function hideSubagentView() {
+    const container = document.getElementById('subagent-view-container');
+    if (!container) return;
+    container.style.display = 'none';
+}
+
+function disposeSubagentView(id) {
+    _stopElapsedTicker(id);
+    const sa = window.subagentsCore?.getSubagent?.(id);
+    if (sa && sa.uiRoot) {
+        try { sa.uiRoot.remove(); } catch (_) {}
+        sa.uiRoot = null;
+        sa._uiTranscript = null;
+    }
+    const tabId = `subagent:${id}`;
+    if (window.state?.openTabs?.includes(tabId) && typeof window.closeTabNoConfirm === 'function') {
+        window.closeTabNoConfirm(tabId);
+    }
+}
+
+function openSubagentTab(id) {
+    const sa = window.subagentsCore?.getSubagent?.(id);
+    if (!sa) {
+        window.showToast?.('Subagent transcript is only kept in memory for the current session', 'info', 3000);
+        return false;
+    }
+    const tabId = `subagent:${id}`;
+    if (!window.state.openTabs.includes(tabId)) {
+        window.state.openTabs.push(tabId);
+    }
+    window.switchTab?.(tabId);
+    return true;
+}
+
+function buildParentCardHtml(sa) {
+    if (!sa) return '';
+    const profileIcon = sa.profile === 'research' ? 'travel_explore' : 'account_tree';
+    const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : '';
+    const elapsed = _fmtElapsed((sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now()));
+    const tokTotal = _fmtTok((sa.usage?.total_tokens || 0) + (sa._liveTurnUsage?.total_tokens || 0));
+    const headline = sa.rationale || sa.task || '';
+    const shortHeadline = headline.length > 160 ? headline.slice(0, 157) + '…' : headline;
+    const summaryText = sa.summary || sa.error || '';
+    const previewText = summaryText.length > 1200 ? summaryText.slice(0, 1200) + '…' : summaryText;
+    const isActive = _isActiveStatus(sa.status);
+
+    return `
+        <div class="tool-ui-wrap subagent-parent-card" data-subagent-id="${_esc(sa.id)}">
+            <div class="tool-ui-bar">
+                <div class="tool-ui-header-info">
+                    <span class="subagent-badge profile-${_esc(sa.profile)}">
+                        <span class="icon" style="font-size:12px;">${profileIcon}</span>
+                        <span>${_esc(sa.profile)} #${sa.seq}</span>
+                    </span>
+                    <span class="subagent-status-pill status-${_esc(sa.status)}">${_esc(sa.status)}</span>
+                    ${modelLabel ? `<span style="font-size:11px; color:var(--dim);">${_esc(modelLabel)}</span>` : ''}
+                </div>
+                <div class="tool-ui-header-stats" style="display:flex; align-items:center; gap:8px;">
+                    <span style="font-size:11px; color:var(--dim); font-variant-numeric:tabular-nums;">Turn ${sa.turn}/${sa.maxTurns} · ${sa.toolCallCount} tools · ${tokTotal} tok · ${elapsed}</span>
+                    <button type="button" class="pill-btn subagent-open-thread-btn" data-open-subagent-id="${_esc(sa.id)}" title="Open live read-only subagent thread tab">
+                        <span class="icon" style="font-size:12px;">open_in_new</span>
+                        <span>View thread</span>
+                    </button>
+                </div>
+            </div>
+            <div class="tool-ui-box" style="padding:8px 10px;">
+                <div class="subagent-card-headline">${_esc(shortHeadline)}</div>
+                ${isActive && sa.lastActivity ? `<div class="dim" style="font-size:11px; margin-top:4px;">${_esc(sa.lastActivity)}</div>` : ''}
+                ${!isActive && previewText ? `
+                    <details class="subagent-card-preview">
+                        <summary>Summary preview</summary>
+                        <div class="subagent-card-preview-body">${_esc(previewText)}</div>
+                    </details>
+                ` : ''}
+            </div>
+        </div>
+    `;
+}
+
+function updateStatusBarPill() {
+    const pill = document.getElementById('statusbar-subagents-pill');
+    if (!pill) return;
+
+    // Priority 1: Cross-session pending permission alert (prevents invisible background prompts).
+    const bgPerms = typeof window.getPendingBackgroundPermissions === 'function'
+        ? window.getPendingBackgroundPermissions()
+        : [];
+    if (bgPerms.length > 0) {
+        const first = bgPerms[0];
+        pill.className = 'statusbar-subagents-pill is-alert';
+        pill.innerHTML = `<span class="icon">notifications_active</span><span>Approval needed (${bgPerms.length}) · Switch session</span>`;
+        pill.title = `${first.subagentLabel ? `[${first.subagentLabel}] ` : ''}${first.actionDesc || first.toolName} — click to switch to that session`;
+        pill.dataset.pillAction = 'switch-session';
+        pill.dataset.targetSessionId = first.sessionId;
+        delete pill.dataset.targetSubagentId;
+        pill.style.display = 'inline-flex';
+        return;
+    }
+
+    // Priority 2: Active subagents for the current session.
+    const activeSid = window.state?.activeSessionId;
+    const sessionSubs = window.subagentsCore?.getAllSubagents?.(activeSid) || [];
+    const activeSubs = sessionSubs.filter(sa => _isActiveStatus(sa.status));
+    const pendingUndelivered = sessionSubs.filter(sa => !sa.deliveredToParent && !_isActiveStatus(sa.status));
+
+    if (activeSubs.length > 0) {
+        const latest = activeSubs[activeSubs.length - 1];
+        const totalBatch = activeSubs.length + pendingUndelivered.length;
+        const label = pendingUndelivered.length > 0
+            ? `Subagents: ${pendingUndelivered.length}/${totalBatch} done`
+            : `Subagents: ${activeSubs.length} running`;
+        pill.className = 'statusbar-subagents-pill is-active';
+        pill.innerHTML = `<span class="icon">account_tree</span><span>${_esc(label)}</span>`;
+        pill.title = `Click to view ${latest.profile} #${latest.seq} thread`;
+        pill.dataset.pillAction = 'open-subagent';
+        pill.dataset.targetSubagentId = latest.id;
+        delete pill.dataset.targetSessionId;
+        pill.style.display = 'inline-flex';
+        return;
+    }
+
+    pill.style.display = 'none';
+    delete pill.dataset.pillAction;
+    delete pill.dataset.targetSessionId;
+    delete pill.dataset.targetSubagentId;
+}
+
+function _bindStatusBarPill() {
+    const pill = document.getElementById('statusbar-subagents-pill');
+    if (!pill || pill._subagentPillBound) return;
+    pill._subagentPillBound = true;
+    pill.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const action = pill.dataset.pillAction;
+        if (action === 'switch-session' && pill.dataset.targetSessionId) {
+            window.switchSession?.(pill.dataset.targetSessionId);
+        } else if (action === 'open-subagent' && pill.dataset.targetSubagentId) {
+            openSubagentTab(pill.dataset.targetSubagentId);
+        }
+    });
+}
+
+if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', _bindStatusBarPill);
+    } else {
+        _bindStatusBarPill();
+    }
+}
+
+const subagentsUI = {
+    ensureSubagentRoot,
+    onSubagentStatus,
+    onSubagentTurnStart,
+    onSubagentReasoning,
+    onSubagentContent,
+    onSubagentTurnStreamEnd,
+    onSubagentToolGroupStart,
+    onSubagentToolStart,
+    onSubagentToolHeader,
+    onSubagentToolLiveHtml,
+    onSubagentToolDone,
+    mountSubagentView,
+    hideSubagentView,
+    disposeSubagentView,
+    openSubagentTab,
+    buildParentCardHtml,
+    updateStatusBarPill
+};
+
+// --- AST_EXPORTS_START ---
+window.subagentsUI = subagentsUI;
+// --- AST_EXPORTS_END ---
+
+export { subagentsUI };
