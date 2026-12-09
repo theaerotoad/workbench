@@ -1,7 +1,7 @@
 // py_exec_file - tool definition
 const TOOL_META = {
     name: "py_run",
-    description: "Execute Python code directly (via 'code') or run an existing script from the workspace (via 'filepath') in an in-browser Pyodide (WebAssembly) sandbox.\n\nENVIRONMENT & PYODIDE CONSTRAINTS (NOT full native Python):\n- Client-Side Wasm Sandbox: Runs in Pyodide on WebAssembly inside the browser, NOT on a native operating system or server.\n- Single-Threaded / CPU Only: No multiprocessing, threading, or OS signals. GPU/CUDA acceleration is not available.\n- No Subprocesses / Shell: Commands like `subprocess`, `os.system`, or shell pipelines will fail.\n- Supported Packages: Out-of-the-box support for Pyodide-compiled packages including numpy, scipy, pandas, matplotlib, scikit-learn, sympy (auto-loaded on import). Pure-Python packages can be installed via micropip if network access is enabled.\n- Unsupported Packages: Native C-extensions not ported to Pyodide (e.g., native TensorFlow, OpenCV) are NOT supported.\n- Network: Python has no network access by default.\n- File & Figure Sync: Files written to or deleted from the virtual filesystem and matplotlib plots are automatically captured and synced.\n- Figures: Matplotlib figures are shown to the user, but you cannot see them. The output log lists which images were displayed; print key values (numbers, summaries) if you need to reason about a plot.",
+    description: "Execute Python code directly (via 'code') or run an existing script from the workspace (via 'filepath') in an in-browser Pyodide (WebAssembly) sandbox.\n\nENVIRONMENT & PYODIDE CONSTRAINTS (NOT full native Python):\n- Client-Side Wasm Sandbox: Runs in Pyodide on WebAssembly inside the browser, NOT on a native operating system or server.\n- Single-Threaded / CPU Only: No multiprocessing, threading, or OS signals. GPU/CUDA acceleration is not available.\n- No Subprocesses / Shell: Commands like `subprocess`, `os.system`, or shell pipelines will fail.\n- Supported Packages: Out-of-the-box support for Pyodide-compiled packages including numpy, scipy, pandas, matplotlib, scikit-learn, sympy (auto-loaded on import). Pure-Python packages can be installed via micropip if network access is enabled.\n- Unsupported Packages: Native C-extensions not ported to Pyodide (e.g., native TensorFlow, OpenCV) are NOT supported.\n- Network: Python has no network access by default.\n- File & Figure Sync: Files written to or deleted from the virtual filesystem and matplotlib plots are automatically captured and synced.\n- Lazy Workspace Loading (default): only the script and small seed files (.py/.json/.csv/.txt/.yaml/etc.) are transferred up front — no full-workspace download. The sandbox knows every workspace path: use `pyfs.files()`, `pyfs.exists(path)`, `pyfs.listdir(dir)` (sync), and `await pyfs.read_text/read_bytes/materialize(path)` or `await pyfs.mount_subtree('dir/')` (async — top-level await works) to pull other files on demand. A plain `open()` of a not-yet-fetched workspace file raises LazyFileError with instructions. Only files you actually wrote (or materialized-then-modified) sync back; untouched lazily-read files never do. Deletions only apply to files materialized during the run. Set the tool's \"legacySnapshot\" setting for the old full-snapshot behavior.\n- Figures: Matplotlib figures are shown to the user, but you cannot see them. The output log lists which images were displayed; print key values (numbers, summaries) if you need to reason about a plot.",
     parameters: {
         type: "object",
         properties: {
@@ -63,6 +63,13 @@ const TOOL_META = {
             default: true
         },
         {
+            key: "legacySnapshot",
+            label: "Legacy mode: transfer a full workspace snapshot before each run (lazy loading is the default)",
+            type: "boolean",
+            default: false,
+            description: "Off (default): only the script and small seed files are transferred up front; other workspace files are fetched on demand via pyfs / lazy open(). On: transfer the entire workspace before each run (old behavior)."
+        },
+        {
             key: "autoExpand",
             label: "Auto-expand tool card",
             type: "boolean",
@@ -84,6 +91,10 @@ const PY_IGNORED_DIRS = new Set([
     '.agent', '.ion', 'node_modules', '.git', 'venv', '.venv', '__pycache__',
     '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', 'target', 'build', 'dist'
 ]);
+// Lazy loading: small text/code/config files are transferred up front ("seeds") so that
+// import scanning and common data reads keep working without the host bridge.
+const PY_LAZY_SEED_EXTS = new Set(['.py', '.pyi', '.toml', '.cfg', '.ini', '.txt', '.json', '.yaml', '.yml', '.csv', '.tsv', '.sql']);
+const PY_LAZY_SEED_TOTAL = 16 * 1024 * 1024;
 
 // --- Live streaming limits ----------------------------------------------------
 const PY_LIVE_TAIL_CHARS = 6000;   // live card shows only the last N chars of output
@@ -1362,6 +1373,17 @@ _FIG_DIR = "figures"
 def _ion_set_save_figs(flag):
     _SAVE_FIGS[0] = bool(flag)
 
+# --- Lazy workspace state (set per run from JS; unused in legacy mode) ---
+_ion_manifest = None   # set of host-known workspace paths (relative, slash-separated)
+_ion_lazy = False      # True when this run uses on-demand fetching
+_ion_host = None       # JS bridge function, registered by the worker at init
+_ion_get_buffer = None # JS function: bufId -> ArrayBuffer payload of a host reply
+
+def _ion_set_manifest(manifest_json, lazy):
+    global _ion_manifest, _ion_lazy
+    _ion_manifest = set(json.loads(manifest_json or "[]"))
+    _ion_lazy = bool(lazy)
+
 def _ion_reset():
     plt = sys.modules.get("matplotlib.pyplot")
     if plt is not None:
@@ -1515,10 +1537,369 @@ if "_ion_emit" in globals():
     sys.stderr = _IonStream()
 `;
 
+// --- Lazy workspace FS module (written to /shim/_ion_pyfs.py, imported as `pyfs`) ---
+// The host bridge contract: _ion_host(op, path) returns a JS Promise resolving to a
+// JSON STRING (never a plain object — resolving objects was verified to hang Pyodide).
+// Binary payloads travel as an ArrayBuffer registered under a bufId, fetched via
+// _ion_get_buffer(bufId) (a .to_bytes() copy of the buffer).
+const PY_PYFS = String.raw`"""On-demand workspace access for the py_run sandbox (lazy loading).
+
+import pyfs  # already importable; no setup needed
+
+The host bridge is postMessage-based, so fetching a file from the host page is
+inherently asynchronous: the fetch APIs below are coroutines (use 'await';
+top-level await works in this sandbox).
+
+API:
+    pyfs.files()                     -> all host-known workspace paths (relative)
+    pyfs.exists(path)                -> bool (local FS or host manifest)
+    pyfs.listdir(path='.')           -> sorted local+manifest entries under prefix
+    await pyfs.stat(path)            -> {size, mtime} (either may be None) or None
+    await pyfs.read_bytes(path)      -> bytes (fetched from host if not local)
+    await pyfs.read_text(path, enc)  -> str
+    await pyfs.read(path, mode='r')  -> str / bytes like open()
+    await pyfs.materialize(path)     -> fetch into the real FS, return local path
+    await pyfs.mount_subtree(prefix) -> materialize every manifest path under
+                                        prefix (6-way parallel); returns failures
+
+builtins.open() is patched for dirty-tracking (writes) and for reading files
+that are already in the sandbox FS. A plain open() of a host file that has NOT
+been fetched yet raises LazyFileError with instructions — synchronous fetching
+is impossible over the bridge; call 'await pyfs.materialize(path)' first (or
+read via 'await pyfs.read(path)').
+"""
+import builtins
+import io
+import json
+import os
+import sys
+
+WS = "/workspace"
+
+_manifest = set()
+_seeded = set()     # paths already transferred up front (never need a fetch)
+_fetched = set()    # manifest paths lazily materialized this run
+_dirty = set()      # paths written by user code (sync-back candidates)
+_patched = [False]
+
+_orig_open = builtins.open
+
+
+def _pyfs_setup(manifest_json, lazy, seeded_json):
+    global _manifest, _seeded
+    _manifest = set(json.loads(manifest_json or "[]"))
+    _seeded = set(json.loads(seeded_json or "[]"))
+    _fetched.clear()
+    _dirty.clear()
+    _patched[0] = False
+
+
+def _pyfs_state():
+    return json.dumps({
+        "manifest": len(_manifest),
+        "seeded": sorted(_seeded),
+        "fetched": sorted(_fetched),
+        "dirty": sorted(_dirty),
+    })
+
+
+def _bridge(name):
+    # The bridge functions live on the harness/__main__ module globals, NOT in
+    # this module's globals — always fall back to __main__ when looking up.
+    fn = globals().get(name)
+    if fn is None:
+        fn = getattr(sys.modules.get("__main__"), name, None)
+    return fn
+
+
+def _norm(path):
+    if path is None:
+        return None
+    p = str(path)
+    if not p:
+        return None
+    if p == WS:
+        return None
+    if p.startswith(WS + "/"):
+        p = p[len(WS) + 1:]
+    p = p.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    parts = []
+    for seg in p.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(seg)
+    return "/".join(parts) or None
+
+
+def _local(rel):
+    return os.path.join(WS, *(rel.split("/")))
+
+
+def _known(rel):
+    return rel is not None and (rel in _manifest or rel in _seeded)
+
+
+class LazyFileError(FileNotFoundError):
+    """A workspace file exists on the host but has not been fetched into the sandbox."""
+
+
+async def _host_request(op, path):
+    """Round-trip to the host page. Returns the parsed JSON reply.
+
+    The bridge function returns a JS Promise resolving to a JSON *string*
+    (verified: resolving a plain JS object from Python hangs). Awaiting it from
+    Python works — including inside eval_code_async, i.e. user code with
+    top-level await. Raises RuntimeError on host errors."""
+    fn = _bridge("_ion_host")
+    if fn is None:
+        raise RuntimeError("host bridge is not available in this sandbox")
+    reply = await fn(op, path)
+    if not isinstance(reply, str):
+        # Defensive: if a build ever hands back a JsProxy/bytes instead of a str.
+        try:
+            reply = str(reply)
+        except Exception:
+            raise RuntimeError("host bridge returned an unusable reply")
+    data = json.loads(reply)
+    if not data.get("ok"):
+        raise RuntimeError(data.get("error") or ("host request failed: " + op))
+    return data
+
+
+def _reply_bytes(data):
+    """Extract the file bytes from a host 'read' reply."""
+    if data.get("binary"):
+        getter = _bridge("_ion_get_buffer")
+        if getter is None:
+            raise RuntimeError("binary buffer getter is not available")
+        payload = getter(data["bufId"])
+        return payload.to_bytes() if hasattr(payload, "to_bytes") else bytes(payload)
+    return data["text"].encode("utf-8")
+
+
+async def _fetch_read(rel):
+    """Fetch one host file's bytes WITHOUT writing them into the FS (no tracking)."""
+    return _reply_bytes(await _host_request("read", rel))
+
+
+async def _materialize(rel):
+    """Fetch one host file and cache it into the real FS. Returns bytes.
+
+    Deliberately bypasses the interposed open (a cache fill is never dirty)."""
+    b = _reply_bytes(await _host_request("read", rel))
+    local = _local(rel)
+    d = os.path.dirname(local)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with _orig_open(local, "wb") as fh:
+        fh.write(b)
+    _fetched.add(rel)
+    return b
+
+
+def _read_local(rel):
+    local = _local(rel)
+    if os.path.exists(local):
+        with _orig_open(local, "rb") as fh:
+            return fh.read()
+    return None
+
+
+def _open(file, mode="r", *args, **kwargs):
+    if not _patched[0] or isinstance(file, int):
+        return _orig_open(file, mode, *args, **kwargs)
+    if isinstance(file, (bytes, bytearray)):
+        try:
+            file = os.fsdecode(file)
+        except Exception:
+            return _orig_open(file, mode, *args, **kwargs)
+    if not isinstance(file, str):
+        return _orig_open(file, mode, *args, **kwargs)
+    # Only reads/writes of paths under the workspace are interposed.
+    if not (file == WS or file.startswith(WS + "/")):
+        return _orig_open(file, mode, *args, **kwargs)
+    rel = _norm(file)
+    if rel is None:
+        return _orig_open(file, mode, *args, **kwargs)
+    writing = any(c in mode for c in "wax+")
+    if writing:
+        _dirty.add(rel)
+        return _orig_open(file, mode, *args, **kwargs)
+    if os.path.exists(_local(rel)):
+        return _orig_open(file, mode, *args, **kwargs)
+    if _known(rel):
+        # Host file not in the sandbox yet. Fetching is a postMessage round-trip,
+        # so it cannot happen inside a synchronous open() — guide the user code.
+        raise LazyFileError(
+            2,
+            "'%s' exists in the workspace but has not been fetched into the sandbox. "
+            "Use: import pyfs; await pyfs.materialize(%r)  (or read it directly with "
+            "await pyfs.read(%r)). Files with seed extensions (.py/.json/.csv/.txt/...) "
+            "are pre-fetched, as is anything you materialize earlier in the run."
+            % (rel, rel, rel),
+            rel,
+        )
+    # Unknown path: let the real open raise the usual FileNotFoundError.
+    return _orig_open(file, mode, *args, **kwargs)
+
+
+def _install_patch():
+    if _patched[0]:
+        return
+    builtins.open = _open
+    try:
+        io.open = _open  # pd.read_csv and friends use io.open in some paths
+    except Exception:
+        pass
+    _patched[0] = True
+
+
+async def _gather(prefix, limit=6):
+    import asyncio
+    todo = [p for p in sorted(_manifest)
+            if (not prefix or p.startswith(prefix)) and p not in _fetched and p not in _seeded]
+    failures = []
+
+    async def one(rel):
+        try:
+            await _materialize(rel)
+        except Exception as e:
+            failures.append(rel + ": " + str(e))
+
+    for i in range(0, len(todo), limit):
+        await asyncio.gather(*(one(rel) for rel in todo[i:i + limit]))
+    return failures
+
+
+def files():
+    return sorted(_manifest)
+
+
+def exists(path):
+    rel = _norm(path)
+    if rel is None:
+        return False
+    return os.path.exists(_local(rel)) or _known(rel)
+
+
+async def stat(path):
+    rel = _norm(path)
+    if rel is None:
+        return None
+    local = _local(rel)
+    if os.path.exists(local):
+        st = os.stat(local)
+        return {"size": st.st_size, "mtime": None}
+    if _known(rel):
+        try:
+            s = (await _host_request("stat", rel)).get("stat")
+            if s:
+                return s
+        except Exception:
+            pass
+        return {"size": None, "mtime": None}
+    return None
+
+
+def listdir(path="."):
+    rel = _norm(path)
+    prefix = "" if rel is None else rel + "/"
+    local = WS if rel is None else _local(rel)
+    entries = set()
+    try:
+        for name in os.listdir(local):
+            full = os.path.join(local, name)
+            entries.add(name + ("/" if os.path.isdir(full) else ""))
+    except OSError:
+        pass
+    for p in _manifest:
+        if p.startswith(prefix):
+            rest = p[len(prefix):]
+            if rest:
+                first = rest.split("/")[0]
+                entries.add(first + ("/" if "/" in rest else ""))
+    return sorted(entries)
+
+
+async def read_bytes(path):
+    rel = _norm(path)
+    if rel is None:
+        raise ValueError("empty path")
+    b = _read_local(rel)
+    if b is not None:
+        return b
+    if _known(rel):
+        return await _fetch_read(rel)
+    raise FileNotFoundError(2, "No such file or directory", rel)
+
+
+async def read_text(path, encoding="utf-8"):
+    return (await read_bytes(path)).decode(encoding)
+
+
+async def read(path, mode="r"):
+    rel = _norm(path)
+    if rel is None:
+        raise ValueError("empty path")
+    local = _local(rel)
+    if os.path.exists(local):
+        with _orig_open(local, mode) as fh:
+            data = fh.read()
+        if "b" not in mode and isinstance(data, bytes):
+            data = data.decode("utf-8")
+        return data
+    if _known(rel):
+        raw = await _fetch_read(rel)
+        return raw if "b" in mode else raw.decode("utf-8")
+    raise FileNotFoundError(2, "No such file or directory", rel)
+
+
+async def materialize(path):
+    rel = _norm(path)
+    if rel is None:
+        raise ValueError("empty path")
+    local = _local(rel)
+    if not os.path.exists(local) and _known(rel):
+        # Fetch even seeded paths: the worker pre-writes seeds, but a seed can be
+        # removed mid-run, and materialize's contract is "file exists locally".
+        await _materialize(rel)
+    if not os.path.exists(local):
+        raise FileNotFoundError(2, "No such file or directory", rel)
+    return local
+
+
+async def mount_subtree(prefix=""):
+    rel = _norm(prefix)
+    prefix = "" if rel is None else rel + "/"
+    _install_patch()
+    return await _gather(prefix)
+`;
+
 // --- Worker side -------------------------------------------------------------
 function __pyWorkerMain() {
     let py = null;
     const post = (m, t) => self.postMessage(m, t || []);
+
+    // --- Host bridge (lazy mode): the main page answers host_request messages
+    // while Python is suspended on await _ion_run(...) — the event loop yields at
+    // every await, so onmessage fires normally mid-run. ---
+    const hostPending = new Map(); // id -> {resolve, reject}
+    const hostBuffers = new Map(); // bufId -> ArrayBuffer (binary payloads)
+    let hostSeq = 0;
+
+    function hostRequest(op, path) {
+        return new Promise((resolve, reject) => {
+            const id = ++hostSeq;
+            hostPending.set(id, { resolve, reject });
+            post({ type: 'host_request', op, path, id });
+        });
+    }
 
     function blockNetwork() {
         const saved = {};
@@ -1577,14 +1958,54 @@ function __pyWorkerMain() {
 
         py.globals.set('_ion_emit', (t) => post({ type: 'write', text: String(t) }));
         py.runPython(m.harness);
+
+        // Host bridge for lazy file fetching. The returned JS promise resolves to
+        // a JSON *string* only (resolving plain objects was verified to hang Pyodide);
+        // binary payloads ride as transferable ArrayBuffers keyed by bufId.
+        py.globals.set('_ion_host', (op, path) => hostRequest(String(op), String(path)));
+        py.globals.set('_ion_get_buffer', (bufId) => {
+            const b = hostBuffers.get(String(bufId));
+            if (!b) throw new Error('unknown buffer: ' + bufId);
+            hostBuffers.delete(String(bufId));
+            return b;
+        });
+
+        // Register `import pyfs` via a meta-path finder reading /shim/_ion_pyfs.py.
+        if (m.pyfs) {
+            try {
+                py.FS.mkdirTree('/shim');
+                py.FS.writeFile('/shim/_ion_pyfs.py', m.pyfs);
+                py.runPython(
+                    "import importlib.abc, importlib.util, sys\n" +
+                    "class _IonPyfsFinder(importlib.abc.MetaPathFinder):\n" +
+                    "    def find_spec(self, name, path=None, target=None):\n" +
+                    "        if name != 'pyfs':\n" +
+                    "            return None\n" +
+                    "        return importlib.util.spec_from_file_location('pyfs', '/shim/_ion_pyfs.py')\n" +
+                    "if not any(getattr(f, '__name__', '') == '_IonPyfsFinder' for f in sys.meta_path):\n" +
+                    "    sys.meta_path.insert(0, _IonPyfsFinder())\n"
+                );
+            } catch (_) { /* pyfs is best-effort; lazy open() still works */ }
+        }
         return { version: py.version };
     }
 
     async function run(m) {
         const FS = py.FS;
         const dec = new TextDecoder();
+        const lazy = !!m.lazy;
         py.globals.get('_ion_reset')();
         py.globals.get('_ion_set_save_figs')(!!m.saveFigures);
+        if (lazy) {
+            // Reset pyfs state (manifest, fetched/dirty tracking, open() patch) and
+            // re-arm it for this run. Seeds are pre-written below, so they count as
+            // local; everything else comes from the host on demand.
+            const seedsJson = JSON.stringify((m.files || []).map(f => f.path).filter(p => p !== m.path));
+            py.globals.get('_ion_set_manifest')(JSON.stringify(m.manifest || []), true);
+            py.runPython("import pyfs; pyfs._pyfs_setup(" + JSON.stringify(JSON.stringify(m.manifest || [])) + ", True, " + JSON.stringify(seedsJson) + "); pyfs._install_patch()");
+        } else {
+            try { py.globals.get('_ion_set_manifest')('[]', false); } catch (_) {}
+        }
 
         const before = new Map();
         for (const f of m.files) {
@@ -1632,17 +2053,53 @@ function __pyWorkerMain() {
         const changed = [];
         const afterPaths = JSON.parse(py.globals.get('_ion_list')());
         const afterSet = new Set(afterPaths);
+
+        let dirty = null;
+        let fetched = null;
+        if (lazy) {
+            // One round-trip for both tracking sets. runPython returns the JSON
+            // string itself, so no PyProxy is involved here.
+            try {
+                const st = JSON.parse(py.runPython("import pyfs; pyfs._pyfs_state()") || '{}');
+                dirty = new Set(st.dirty || []);
+                fetched = new Set(st.fetched || []);
+            } catch (_) { dirty = new Set(); fetched = new Set(); }
+        }
+
         for (const p of afterPaths) {
+            const prev = before.get(p);
+            if (lazy) {
+                // Dirty tracking: a file only syncs back if user code wrote it.
+                // Cache-fills from lazy reads bypass the interposed open, so
+                // lazily-materialized files are byte-identical to the host by
+                // construction and never appear here.
+                if (!dirty.has(p)) continue;
+                const data = FS.readFile('/workspace/' + p);
+                if (data.length > MAXF) { skipped.push(p); continue; }
+                changed.push({ path: p, data });
+                continue;
+            }
             const data = FS.readFile('/workspace/' + p);
             if (data.length > MAXF) { skipped.push(p); continue; }
-            const prev = before.get(p);
             if (!prev || prev.length !== data.length || !prev.every((v, i) => v === data[i])) {
                 changed.push({ path: p, data });
             }
         }
         const deleted = [];
-        for (const p of before.keys()) {
-            if (!afterSet.has(p)) deleted.push(p);
+        if (lazy) {
+            // Only files materialized THIS run can be deleted on the host — an
+            // unfetched manifest path is simply absent from the sandbox, which
+            // must never be interpreted as a deletion.
+            for (const p of fetched) {
+                if (!afterSet.has(p) && !before.has(p)) deleted.push(p);
+            }
+            for (const p of before.keys()) {
+                if (!afterSet.has(p)) deleted.push(p);
+            }
+        } else {
+            for (const p of before.keys()) {
+                if (!afterSet.has(p)) deleted.push(p);
+            }
         }
         py.globals.get('_ion_reset')();
         post({ id: m.id, type: 'result', res, files: changed, deleted, shown, skipped }, changed.map(c => c.data.buffer));
@@ -1650,10 +2107,29 @@ function __pyWorkerMain() {
 
     self.onmessage = async (e) => {
         const m = e.data;
+        // host_request: answer from the main page (pyCall's hostHandler param). Binary
+        // payloads travel as a transferable ArrayBuffer attached to the reply; the
+        // JSON metadata always stays a plain string field (object-valued promise
+        // resolutions hang the Pyodide side, so nothing structured is embedded).
+        if (m && m.type === 'host_response') {
+            const p = hostPending.get(m.id);
+            if (!p) return;
+            hostPending.delete(m.id);
+            if (m.bufId && m.buf) {
+                hostBuffers.set(String(m.bufId), m.buf);
+                if (m.buf.byteLength) m.buf = m.buf.slice(0); // detach the transferred copy
+            }
+            // CRITICAL: resolve with a JSON *string*, never the message object —
+            // awaiting a JS promise that resolves to a plain object hangs Pyodide
+            // (verified empirically; see docs/LESSONS_LEARNED_PY_RUN_LAZY.md).
+            p.resolve(typeof m.json === 'string' ? m.json : JSON.stringify({ ok: false, error: 'empty host reply' }));
+            return;
+        }
         try {
             if (m.type === 'init') post({ id: m.id, type: 'ready', info: await init(m) });
             else if (m.type === 'run') await run(m);
         } catch (err) {
+            hostPending.clear();
             post({ id: m.id, type: 'error', message: String((err && err.message) || err), fatal: true });
         }
     };
@@ -1671,7 +2147,7 @@ function pyKill() {
 }
 
 function pyRuntimeSig(indexURL, torchShimEnabled) {
-    const src = PY_HARNESS + (torchShimEnabled ? PY_TORCH_SHIM : '') + __pyWorkerMain.toString();
+    const src = PY_HARNESS + PY_PYFS + (torchShimEnabled ? PY_TORCH_SHIM : '') + __pyWorkerMain.toString();
     let h = 2166136261;
     for (let i = 0; i < src.length; i++) { h ^= src.charCodeAt(i); h = Math.imul(h, 16777619); }
     return indexURL + '#' + (h >>> 0).toString(36);
@@ -1698,13 +2174,38 @@ function pyGet(indexURL, torchShimEnabled) {
     return st;
 }
 
-function pyCall(st, msg, transfer, onEvent, timeoutMs, timeoutMessage) {
+function pyCall(st, msg, transfer, onEvent, timeoutMs, timeoutMessage, hostHandler) {
     const id = ++st.seq;
     return new Promise((resolve, reject) => {
         let timer = null;
         const done = (fn, v) => { clearTimeout(timer); st.listeners.delete(listener); fn(v); };
         const listener = (d) => {
             if (d.type === 'fatal') return done(reject, new Error(d.message));
+            // host_request messages from the sandbox (lazy file fetching) are answered
+            // by the handler's host-side callback. They carry the worker's OWN seq id,
+            // which can collide with st.seq, so the type check must come BEFORE the
+            // d.id === id response check below.
+            if (d.type === 'host_request') {
+                if (!hostHandler || typeof hostHandler.handle !== 'function') return;
+                Promise.resolve().then(() => hostHandler.handle(d)).then((reply) => {
+                    const out = { type: 'host_response', id: d.id, json: JSON.stringify(reply || { ok: false, error: 'empty host reply' }) };
+                    const xfer = [];
+                    if (reply && reply.binary && reply.bufId) {
+                        const buf = hostHandler.bufMap ? hostHandler.bufMap.get(reply.bufId) : null;
+                        if (buf) {
+                            // Move the bytes out-of-band; the JSON string never contains them.
+                            out.buf = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+                            out.bufId = reply.bufId;
+                            xfer.push(out.buf);
+                            hostHandler.bufMap.delete(reply.bufId); // don't leak across runs
+                        }
+                    }
+                    try { st.worker.postMessage(out, xfer); } catch (e) { /* worker gone */ }
+                }).catch((e) => {
+                    try { st.worker.postMessage({ type: 'host_response', id: d.id, json: JSON.stringify({ ok: false, error: String((e && e.message) || e) }) }); } catch (_) { }
+                });
+                return;
+            }
             if (d.id === id) {
                 if (d.type === 'error') return done(reject, Object.assign(new Error(d.message), { fatalRuntime: !!d.fatal }));
                 return done(resolve, d);
@@ -1759,6 +2260,101 @@ async function gatherWorkspace(api, targetPath, code, notes) {
     for (let i = 0; i < wanted.length; i += 6) await Promise.all(wanted.slice(i, i + 6).map(load));
     files.set(targetPath, enc.encode(code));
     return { files, targetExisted };
+}
+
+// --- Lazy workspace support (default path; gatherWorkspace above is the legacy escape hatch) ---
+
+// One cheap in-memory listing + ignored-dir filter (mirrors bash_run's listWorkspaceManifest).
+async function listWorkspaceManifest(api) {
+    const paths = (typeof api?.listFiles === 'function') ? await api.listFiles() : [];
+    return paths.filter(p => {
+        if (typeof p !== 'string') return false;
+        const dirs = p.split('/').slice(0, -1);
+        return !dirs.some(seg => PY_IGNORED_DIRS.has(seg));
+    });
+}
+
+// Transfers only what the run needs up front: the script itself plus small
+// text/code/config files ("seeds") so import scanning and common data reads work.
+// Everything else stays on the host and is fetched on demand through the bridge.
+async function collectSeeds(api, targetPath, code, notes) {
+    const enc = new TextEncoder();
+    const manifest = await listWorkspaceManifest(api);
+    const targetExisted = manifest.includes(targetPath);
+    const files = new Map();
+    files.set(targetPath, enc.encode(code));
+    let total = files.get(targetPath).length;
+    const wanted = manifest.filter(p => {
+        if (p === targetPath) return false;
+        const dot = p.lastIndexOf('.');
+        if (dot <= p.lastIndexOf('/')) return false;
+        return PY_LAZY_SEED_EXTS.has(p.slice(dot).toLowerCase());
+    });
+    for (const fp of wanted) {
+        try {
+            const t = await api.readFile(fp);
+            if (typeof t !== 'string' || t.startsWith('ERROR:')) continue;
+            const bytes = enc.encode(t);
+            if (bytes.length > PY_MAX_TEXT_FILE) { notes.push(`seed skipped: ${fp} (larger than ${PY_MAX_TEXT_FILE >> 20} MB)`); continue; }
+            if (total + bytes.length > PY_LAZY_SEED_TOTAL) { notes.push(`seed skipped: ${fp} (seed limit reached)`); continue; }
+            total += bytes.length;
+            files.set(fp, bytes);
+        } catch (e) { /* skip unreadable seeds */ }
+    }
+    return { files, manifest, targetExisted };
+}
+
+// Host-side answer to the worker's host_request messages: read / stat / statMany.
+// Binary bytes ride back out-of-band as a transferable ArrayBuffer; everything
+// else travels as a JSON string (a plain object resolving a postMessage promise
+// was verified to hang the Pyodide side — JSON strings are the reliable channel).
+async function makeHostRequestHandler(api) {
+    let bufSeq = 0;
+    const bufMap = new Map(); // bufId -> Uint8Array (transferred in the reply postMessage)
+    return {
+        bufMap,
+        handle: async (d) => {
+            try {
+                if (d.op === 'read') {
+                    const fp = String(d.path || '');
+                    let binary = PY_BINARY_EXT.test(fp);
+                    if (!binary && typeof api.isBinary === 'function') {
+                        try { binary = !!(await api.isBinary(fp)); } catch (_) {}
+                    }
+                    if (binary) {
+                        if (typeof api.readFileBytes !== 'function') return { ok: false, error: `binary reads are not supported by this host` };
+                        let b = await api.readFileBytes(fp);
+                        if (!(b instanceof Uint8Array)) return { ok: false, error: `${fp}: not readable as binary` };
+                        if (b.length > PY_MAX_BIN_FILE) return { ok: false, error: `skipped ${fp} (larger than ${PY_MAX_BIN_FILE >> 20} MB)` };
+                        const bufId = 'b' + (++bufSeq);
+                        bufMap.set(bufId, b);
+                        return { ok: true, binary: true, bufId, size: b.length };
+                    }
+                    const t = await api.readFile(fp);
+                    if (typeof t !== 'string' || t.startsWith('ERROR:')) return { ok: false, error: `${fp}: ${String(t).replace(/^ERROR:\s*/, '') || 'not readable'}` };
+                    if (t.length > PY_MAX_TEXT_FILE) return { ok: false, error: `skipped ${fp} (larger than ${PY_MAX_TEXT_FILE >> 20} MB)` };
+                    return { ok: true, text: t };
+                }
+                if (d.op === 'stat') {
+                    const st = (typeof api.statFile === 'function') ? await api.statFile(String(d.path || '')) : null;
+                    return { ok: true, stat: st ? { size: st.size ?? null, mtime: st.mtime ?? null } : null };
+                }
+                if (d.op === 'statMany') {
+                    const out = {};
+                    for (const fp of (Array.isArray(d.paths) ? d.paths : [])) {
+                        try {
+                            const st = (typeof api.statFile === 'function') ? await api.statFile(fp) : null;
+                            out[fp] = st ? { size: st.size ?? null, mtime: st.mtime ?? null } : null;
+                        } catch (_) { out[fp] = null; }
+                    }
+                    return { ok: true, stats: out };
+                }
+                return { ok: false, error: `unknown host op: ${d.op}` };
+            } catch (e) {
+                return { ok: false, error: String((e && e.message) || e) };
+            }
+        }
+    };
 }
 
 async function ensureParentDir(api, filePath) {
@@ -1978,13 +2574,24 @@ async function handler(args, api) {
     const saveFigures = !!(await api?.getSetting?.('saveFigures'));
     const torchShimEnabled = (await api?.getSetting?.('torchShim')) !== false;
     const syncDeletions = (await api?.getSetting?.('syncDeletions')) !== false;
+    const legacySnapshot = !!(await api?.getSetting?.('legacySnapshot'));
     const argv = [targetPath, ...(Array.isArray(args.args) ? args.args.map(String) : [])];
 
-    updateStatus('Collecting workspace files...', true);
     const notes = [];
-    const { files, targetExisted } = await gatherWorkspace(api, targetPath, code, notes);
+    let fileList, manifest = null, targetExisted;
+    if (legacySnapshot) {
+        updateStatus('Collecting workspace files...', true);
+        const gathered = await gatherWorkspace(api, targetPath, code, notes);
+        fileList = [...gathered.files.entries()].map(([path, data]) => ({ path, data }));
+        targetExisted = gathered.targetExisted;
+    } else {
+        updateStatus('Preparing lazy workspace (script + seeds)...', true);
+        const lazy = await collectSeeds(api, targetPath, code, notes);
+        fileList = [...lazy.files.entries()].map(([path, data]) => ({ path, data }));
+        manifest = lazy.manifest;
+        targetExisted = lazy.targetExisted;
+    }
     const targetWasInWorkspace = inlineCode === null || targetExisted;
-    const fileList = [...files.entries()].map(([path, data]) => ({ path, data }));
 
     let out = '';
     let status = '';
@@ -2005,16 +2612,21 @@ async function handler(args, api) {
                 if (d.type === 'status') { status = d.text; updateStatus(d.text); live.push(); }
                 else if (d.type === 'out' || d.type === 'write') { term.feed(d.text); out = term.text(); live.push(); }
             };
+            // Lazy mode: answer the sandbox's host_request messages (on-demand file
+            // fetches) from this page. Legacy mode passes no handler, so requests
+            // (which should never occur) simply go unanswered.
+            const hostHandler = manifest === null ? null : await makeHostRequestHandler(api);
             if (!st.ready) {
                 updateStatus('Loading Pyodide runtime (first run can take 10-30 s)...', true);
-                st.ready = pyCall(st, { type: 'init', indexURL, harness: PY_HARNESS, torchShim: torchShimEnabled ? PY_TORCH_SHIM : null }, [], onEvent, PY_INIT_TIMEOUT_MS,
+                st.ready = pyCall(st, { type: 'init', indexURL, harness: PY_HARNESS, pyfs: PY_PYFS, torchShim: torchShimEnabled ? PY_TORCH_SHIM : null }, [], onEvent, PY_INIT_TIMEOUT_MS,
                     'Timed out while loading the Pyodide runtime. Check your connection or the Pyodide URL setting.');
                 st.ready.catch(() => { });
             }
             try { await st.ready; } catch (e) { pyKill(); throw e; }
             const transfer = fileList.map(f => f.data.buffer);
-            return await pyCall(st, { type: 'run', code, path: targetPath, argv, files: fileList, allowNetwork, saveFigures },
-                transfer, onEvent);
+            const runMsg = { type: 'run', code, path: targetPath, argv, files: fileList, allowNetwork, saveFigures };
+            if (manifest !== null) { runMsg.lazy = true; runMsg.manifest = manifest; }
+            return await pyCall(st, runMsg, transfer, onEvent, 0, null, hostHandler);
         });
     } catch (e) {
         live.stop();
