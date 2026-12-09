@@ -1,0 +1,1105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LibreOffice WASM — Office to PDF Viewer</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #171a23;
+      --panel-elev: #1e2230;
+      --border: #2a3042;
+      --text: #e6e9f2;
+      --muted: #939bb4;
+      --accent: #5b8cff;
+      --accent-hover: #4677f5;
+      --success: #34d399;
+      --warn: #fbbf24;
+      --error: #f87171;
+      --docx: #3b82f6;
+      --pptx: #f97316;
+      --xlsx: #10b981;
+      --other: #a855f7;
+      --radius: 10px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    .app {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Header */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .brand span.sub {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .header-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--panel-elev);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+
+    .pill.ready .dot { background: var(--success); }
+    .pill.loading .dot { background: var(--warn); animation: pulse 1.2s infinite; }
+    .pill.error .dot { background: var(--error); }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--panel-elev);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+    }
+
+    button:hover:not(:disabled) {
+      background: #272c3e;
+      border-color: #3a435c;
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* Main split layout */
+    main {
+      display: grid;
+      grid-template-columns: 350px 1fr;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    @media (max-width: 900px) {
+      main {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto 1fr;
+      }
+    }
+
+    /* Sidebar */
+    aside {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 16px;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      min-height: 0;
+    }
+
+    .banner {
+      padding: 10px 12px;
+      border-radius: var(--radius);
+      border: 1px solid rgba(248, 113, 113, 0.4);
+      background: rgba(248, 113, 113, 0.1);
+      color: #fecaca;
+      font-size: 12px;
+      display: none;
+    }
+
+    .banner.visible {
+      display: block;
+    }
+
+    .banner code {
+      font-family: var(--font-mono);
+      background: rgba(0, 0, 0, 0.3);
+      padding: 1px 4px;
+      border-radius: 4px;
+    }
+
+    /* Dropzone */
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: var(--radius);
+      padding: 22px 16px;
+      text-align: center;
+      background: var(--panel-elev);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .dropzone:hover,
+    .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(91, 140, 255, 0.08);
+    }
+
+    .dropzone-title {
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    .dropzone-hint {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .format-chips {
+      display: flex;
+      justify-content: center;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .chip {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 5px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .chip.docx { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+    .chip.pptx { background: rgba(249, 115, 22, 0.18); color: #fdba74; }
+    .chip.xlsx { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    .chip.other { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
+
+    /* Progress box */
+    .progress-box {
+      padding: 12px;
+      border-radius: var(--radius);
+      background: var(--panel-elev);
+      border: 1px solid var(--border);
+      display: none;
+    }
+
+    .progress-box.visible {
+      display: block;
+    }
+
+    .progress-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      margin-bottom: 6px;
+    }
+
+    .progress-track {
+      height: 7px;
+      border-radius: 999px;
+      background: #0f1117;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.2s ease;
+    }
+
+    /* File list */
+    .section-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .file-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+      min-height: 100px;
+    }
+
+    .empty-list {
+      color: var(--muted);
+      font-size: 12px;
+      text-align: center;
+      padding: 20px 10px;
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+    }
+
+    .file-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px 12px;
+      border-radius: var(--radius);
+      background: var(--panel-elev);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .file-card:hover {
+      border-color: #3f4863;
+    }
+
+    .file-card.active {
+      border-color: var(--accent);
+      background: rgba(91, 140, 255, 0.1);
+    }
+
+    .file-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .file-name {
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+
+    .file-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .status-text.ok { color: var(--success); }
+    .status-text.busy { color: var(--warn); }
+    .status-text.err { color: var(--error); }
+
+    /* Config accordion */
+    details.config {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--panel-elev);
+      padding: 8px 12px;
+    }
+
+    details.config summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      user-select: none;
+    }
+
+    .config-fields {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+
+    .field input {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    /* Log box */
+    .log-box {
+      background: #0b0d12;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 8px 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      max-height: 140px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .log-line.info { color: #cbd5e1; }
+    .log-line.success { color: var(--success); }
+    .log-line.warn { color: var(--warn); }
+    .log-line.error { color: var(--error); }
+
+    /* Viewer pane */
+    .viewer-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: #12151e;
+    }
+
+    .viewer-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .viewer-info {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .viewer-title {
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .viewer-stats {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .viewer-actions {
+      display: flex;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .viewer-body {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .placeholder {
+      text-align: center;
+      max-width: 420px;
+      padding: 24px;
+      color: var(--muted);
+    }
+
+    .placeholder h2 {
+      margin: 0 0 8px;
+      font-size: 17px;
+      color: var(--text);
+    }
+
+    iframe#pdfFrame {
+      width: 100%;
+      height: 100%;
+      border: none;
+      display: none;
+      background: #2b2f3c;
+    }
+
+    iframe#pdfFrame.visible {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <div>
+          <h1>LibreOffice WASM Converter</h1>
+          <span class="sub">Local in-browser DOCX / PPTX / XLSX → PDF</span>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <span id="isolationPill" class="pill" title="SharedArrayBuffer cross-origin isolation status">
+          <span class="dot"></span>
+          <span id="isolationText">Checking COOP/COEP...</span>
+        </span>
+        <span id="enginePill" class="pill">
+          <span class="dot"></span>
+          <span id="engineStatusText">Engine Idle</span>
+        </span>
+        <button id="initBtn" class="primary">Load WASM Engine</button>
+      </div>
+    </header>
+
+    <main>
+      <aside>
+        <div id="isolationBanner" class="banner">
+          <strong>Cross-Origin Isolation missing.</strong><br />
+          LibreOffice WASM needs <code>SharedArrayBuffer</code>. Serve this page with
+          <code>Cross-Origin-Opener-Policy: same-origin</code> and
+          <code>Cross-Origin-Embedder-Policy: require-corp</code> (run <code>npm start</code>).
+        </div>
+
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload Office files">
+          <div class="dropzone-title">Drop Office files here or click to browse</div>
+          <div class="dropzone-hint">Converted locally in WebAssembly — files never leave your browser</div>
+          <div class="format-chips">
+            <span class="chip docx">DOCX</span>
+            <span class="chip pptx">PPTX</span>
+            <span class="chip xlsx">XLSX</span>
+            <span class="chip other">ODT / ODP / ODS</span>
+          </div>
+          <input
+            id="fileInput"
+            type="file"
+            multiple
+            accept=".docx,.doc,.pptx,.ppt,.xlsx,.xls,.odt,.odp,.ods,.rtf"
+            hidden
+          />
+        </div>
+
+        <div id="progressBox" class="progress-box">
+          <div class="progress-header">
+            <span id="progressMsg">Initializing LibreOffice WASM...</span>
+            <span id="progressPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="progressFill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="section-label">
+          <span>Files (<span id="fileCount">0</span>)</span>
+          <button id="clearBtn" style="padding: 3px 8px; font-size: 11px;" disabled>Clear</button>
+        </div>
+
+        <div id="fileList" class="file-list">
+          <div class="empty-list">No files added yet. Drop a .docx, .pptx, or .xlsx file above.</div>
+        </div>
+
+        <details class="config">
+          <summary>Engine Asset Paths</summary>
+          <div class="config-fields">
+            <div class="field">
+              <label for="moduleUrlInput">Browser Module URL</label>
+              <input id="moduleUrlInput" type="text" value="/libreoffice/dist/browser.js" />
+            </div>
+            <div class="field">
+              <label for="workerUrlInput">Browser Worker JS URL</label>
+              <input id="workerUrlInput" type="text" value="/libreoffice/dist/browser.worker.js" />
+            </div>
+            <div class="field">
+              <label for="wasmBaseInput">WASM Assets Base Path</label>
+              <input id="wasmBaseInput" type="text" value="/libreoffice/wasm/" />
+            </div>
+            <button id="reloadEngineBtn">Apply & Re-initialize Engine</button>
+          </div>
+        </details>
+
+        <div class="section-label">
+          <span>Activity Log</span>
+        </div>
+        <div id="logBox" class="log-box" aria-live="polite"></div>
+      </aside>
+
+      <section class="viewer-pane">
+        <div class="viewer-toolbar">
+          <div class="viewer-info">
+            <span id="viewerTitle" class="viewer-title">No PDF rendered</span>
+            <span id="viewerStats" class="viewer-stats"></span>
+          </div>
+          <div class="viewer-actions">
+            <button id="reconvertBtn" disabled>Re-render</button>
+            <button id="openTabBtn" disabled>Open in Tab</button>
+            <button id="downloadBtn" class="primary" disabled>Download PDF</button>
+          </div>
+        </div>
+
+        <div class="viewer-body">
+          <div id="placeholder" class="placeholder">
+            <h2>Ready to convert Office documents</h2>
+            <p>
+              Drop a <strong>.docx</strong>, <strong>.pptx</strong>, or <strong>.xlsx</strong> file on the left.
+              The first conversion downloads and boots the LibreOffice WebAssembly runtime
+              (~150–240 MB, cached by the browser afterward); subsequent conversions run in milliseconds.
+            </p>
+          </div>
+          <iframe id="pdfFrame" title="Rendered PDF preview"></iframe>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module">
+    const els = {
+      isolationPill: document.getElementById('isolationPill'),
+      isolationText: document.getElementById('isolationText'),
+      isolationBanner: document.getElementById('isolationBanner'),
+      enginePill: document.getElementById('enginePill'),
+      engineStatusText: document.getElementById('engineStatusText'),
+      initBtn: document.getElementById('initBtn'),
+      reloadEngineBtn: document.getElementById('reloadEngineBtn'),
+      dropzone: document.getElementById('dropzone'),
+      fileInput: document.getElementById('fileInput'),
+      progressBox: document.getElementById('progressBox'),
+      progressMsg: document.getElementById('progressMsg'),
+      progressPct: document.getElementById('progressPct'),
+      progressFill: document.getElementById('progressFill'),
+      fileCount: document.getElementById('fileCount'),
+      clearBtn: document.getElementById('clearBtn'),
+      fileList: document.getElementById('fileList'),
+      moduleUrlInput: document.getElementById('moduleUrlInput'),
+      workerUrlInput: document.getElementById('workerUrlInput'),
+      wasmBaseInput: document.getElementById('wasmBaseInput'),
+      logBox: document.getElementById('logBox'),
+      viewerTitle: document.getElementById('viewerTitle'),
+      viewerStats: document.getElementById('viewerStats'),
+      reconvertBtn: document.getElementById('reconvertBtn'),
+      openTabBtn: document.getElementById('openTabBtn'),
+      downloadBtn: document.getElementById('downloadBtn'),
+      placeholder: document.getElementById('placeholder'),
+      pdfFrame: document.getElementById('pdfFrame'),
+    };
+
+    /** @type {Array<{ id: string, file: File, ext: string, status: 'pending'|'converting'|'done'|'error', error?: string, pdfUrl?: string, pdfFilename?: string, pdfSize?: number, durationMs?: number }>} */
+    const items = [];
+    let selectedId = null;
+    let converter = null;
+    let initPromise = null;
+    let conversionChain = Promise.resolve();
+
+    function log(message, level = 'info') {
+      const line = document.createElement('div');
+      line.className = `log-line ${level}`;
+      const ts = new Date().toLocaleTimeString([], { hour12: false });
+      line.textContent = `[${ts}] ${message}`;
+      els.logBox.appendChild(line);
+      els.logBox.scrollTop = els.logBox.scrollHeight;
+    }
+
+    function formatBytes(bytes) {
+      if (bytes == null) return '';
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function getExt(filename) {
+      const idx = filename.lastIndexOf('.');
+      return idx >= 0 ? filename.slice(idx + 1).toLowerCase() : '';
+    }
+
+    function getChipClass(ext) {
+      if (ext === 'docx' || ext === 'doc' || ext === 'odt' || ext === 'rtf') return 'docx';
+      if (ext === 'pptx' || ext === 'ppt' || ext === 'odp') return 'pptx';
+      if (ext === 'xlsx' || ext === 'xls' || ext === 'ods') return 'xlsx';
+      return 'other';
+    }
+
+    function setEngineBadge(state, text) {
+      els.enginePill.className = `pill ${state}`;
+      els.engineStatusText.textContent = text;
+    }
+
+    function setProgress(percent, message) {
+      const clamped = Math.max(0, Math.min(100, Math.round(percent || 0)));
+      els.progressBox.classList.add('visible');
+      els.progressFill.style.width = `${clamped}%`;
+      els.progressPct.textContent = `${clamped}%`;
+      if (message) {
+        els.progressMsg.textContent = message;
+      }
+    }
+
+    function hideProgress() {
+      els.progressBox.classList.remove('visible');
+    }
+
+    function checkCrossOriginIsolation() {
+      const ok = window.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined';
+      if (ok) {
+        els.isolationPill.className = 'pill ready';
+        els.isolationText.textContent = 'COOP/COEP Active';
+        els.isolationBanner.classList.remove('visible');
+      } else {
+        els.isolationPill.className = 'pill error';
+        els.isolationText.textContent = 'No SharedArrayBuffer';
+        els.isolationBanner.classList.add('visible');
+        log('Warning: Page is not cross-origin isolated. WASM worker may fail.', 'warn');
+      }
+    }
+
+    async function loadServerConfig() {
+      try {
+        const res = await fetch('/libreoffice/config.json', { cache: 'no-cache' });
+        if (!res.ok) return;
+        const cfg = await res.json();
+        if (cfg.browserModuleUrl) els.moduleUrlInput.value = cfg.browserModuleUrl;
+        if (cfg.workerUrl) els.workerUrlInput.value = cfg.workerUrl;
+        if (cfg.wasmBaseUrl) els.wasmBaseInput.value = cfg.wasmBaseUrl;
+        if (cfg.installed) {
+          log(`Detected @matbee/libreoffice-converter v${cfg.version}`, 'info');
+        } else {
+          log('Server reports @matbee/libreoffice-converter is not installed yet.', 'error');
+        }
+      } catch {
+        // Running without server.mjs; keep editable defaults
+      }
+    }
+
+    async function destroyConverter() {
+      if (converter) {
+        try {
+          await converter.destroy();
+          log('Previous LibreOffice worker destroyed.', 'info');
+        } catch (err) {
+          log(`Error destroying worker: ${err.message}`, 'warn');
+        }
+        converter = null;
+      }
+      initPromise = null;
+    }
+
+    async function ensureEngineInitialized() {
+      if (converter) return converter;
+      if (initPromise) return initPromise;
+
+      const moduleUrl = els.moduleUrlInput.value.trim();
+      const workerUrl = els.workerUrlInput.value.trim();
+      let wasmBase = els.wasmBaseInput.value.trim();
+      if (wasmBase && !wasmBase.endsWith('/')) wasmBase += '/';
+
+      els.initBtn.disabled = true;
+      setEngineBadge('loading', 'Loading WASM...');
+      setProgress(2, 'Loading @matbee/libreoffice-converter module...');
+      log(`Importing ${moduleUrl}`);
+
+      initPromise = (async () => {
+        try {
+          const mod = await import(moduleUrl);
+          const { WorkerBrowserConverter, createWasmPaths } = mod;
+
+          if (!WorkerBrowserConverter || !createWasmPaths) {
+            throw new Error(
+              'Module did not export WorkerBrowserConverter and createWasmPaths.'
+            );
+          }
+
+          const instance = new WorkerBrowserConverter({
+            ...createWasmPaths(wasmBase),
+            browserWorkerJs: workerUrl,
+            onProgress: (info) => {
+              const pct = info?.percent ?? 0;
+              const msg = info?.message || 'Loading LibreOffice WASM...';
+              setProgress(pct, msg);
+            },
+          });
+
+          const t0 = performance.now();
+          log(`Initializing LibreOffice WASM worker (${workerUrl})...`);
+          await instance.initialize();
+          const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+
+          converter = instance;
+          setEngineBadge('ready', 'Engine Ready');
+          setProgress(100, 'LibreOffice WASM ready');
+          setTimeout(hideProgress, 900);
+          log(`LibreOffice WASM initialized in ${elapsed}s.`, 'success');
+          els.initBtn.textContent = 'Engine Loaded';
+          return converter;
+        } catch (err) {
+          initPromise = null;
+          converter = null;
+          setEngineBadge('error', 'Init Failed');
+          hideProgress();
+          els.initBtn.disabled = false;
+          els.initBtn.textContent = 'Retry Engine Load';
+          log(`Initialization failed: ${err.message}`, 'error');
+          throw err;
+        }
+      })();
+
+      return initPromise;
+    }
+
+    function renderFileList() {
+      els.fileCount.textContent = String(items.length);
+      els.clearBtn.disabled = items.length === 0;
+      els.fileList.innerHTML = '';
+
+      if (items.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-list';
+        empty.textContent = 'No files added yet. Drop a .docx, .pptx, or .xlsx file above.';
+        els.fileList.appendChild(empty);
+        return;
+      }
+
+      for (const item of items) {
+        const card = document.createElement('div');
+        card.className = `file-card${item.id === selectedId ? ' active' : ''}`;
+        card.addEventListener('click', () => selectItem(item.id));
+
+        const top = document.createElement('div');
+        top.className = 'file-card-top';
+
+        const chip = document.createElement('span');
+        chip.className = `chip ${getChipClass(item.ext)}`;
+        chip.textContent = item.ext || 'file';
+
+        const name = document.createElement('span');
+        name.className = 'file-name';
+        name.textContent = item.file.name;
+        name.title = item.file.name;
+
+        top.appendChild(chip);
+        top.appendChild(name);
+
+        const meta = document.createElement('div');
+        meta.className = 'file-meta';
+
+        const sizeSpan = document.createElement('span');
+        sizeSpan.textContent = formatBytes(item.file.size);
+
+        const statusSpan = document.createElement('span');
+        if (item.status === 'done') {
+          statusSpan.className = 'status-text ok';
+          statusSpan.textContent = `PDF (${item.durationMs} ms)`;
+        } else if (item.status === 'converting') {
+          statusSpan.className = 'status-text busy';
+          statusSpan.textContent = 'Converting...';
+        } else if (item.status === 'error') {
+          statusSpan.className = 'status-text err';
+          statusSpan.textContent = 'Failed';
+          statusSpan.title = item.error || 'Conversion error';
+        } else {
+          statusSpan.className = 'status-text';
+          statusSpan.textContent = 'Queued';
+        }
+
+        meta.appendChild(sizeSpan);
+        meta.appendChild(statusSpan);
+
+        card.appendChild(top);
+        card.appendChild(meta);
+        els.fileList.appendChild(card);
+      }
+    }
+
+    function updateViewer() {
+      const item = items.find((i) => i.id === selectedId);
+      if (!item) {
+        els.viewerTitle.textContent = 'No PDF rendered';
+        els.viewerStats.textContent = '';
+        els.reconvertBtn.disabled = true;
+        els.openTabBtn.disabled = true;
+        els.downloadBtn.disabled = true;
+        els.pdfFrame.classList.remove('visible');
+        els.pdfFrame.removeAttribute('src');
+        els.placeholder.style.display = 'block';
+        return;
+      }
+
+      els.viewerTitle.textContent = item.pdfFilename || item.file.name;
+      els.reconvertBtn.disabled = item.status === 'converting';
+
+      if (item.status === 'done' && item.pdfUrl) {
+        els.viewerStats.textContent =
+          `${formatBytes(item.file.size)} → ${formatBytes(item.pdfSize)} • ${item.durationMs} ms`;
+        els.openTabBtn.disabled = false;
+        els.downloadBtn.disabled = false;
+        els.placeholder.style.display = 'none';
+        els.pdfFrame.src = item.pdfUrl;
+        els.pdfFrame.classList.add('visible');
+      } else if (item.status === 'converting' || item.status === 'pending') {
+        els.viewerStats.textContent = 'Rendering PDF...';
+        els.openTabBtn.disabled = true;
+        els.downloadBtn.disabled = true;
+        els.pdfFrame.classList.remove('visible');
+        els.placeholder.style.display = 'block';
+        els.placeholder.innerHTML = '';
+        const h2 = document.createElement('h2');
+        h2.textContent = `Converting ${item.file.name}...`;
+        const p = document.createElement('p');
+        p.textContent = 'LibreOffice WASM is rendering your document to PDF inside a Web Worker.';
+        els.placeholder.appendChild(h2);
+        els.placeholder.appendChild(p);
+      } else if (item.status === 'error') {
+        els.viewerStats.textContent = 'Conversion error';
+        els.openTabBtn.disabled = true;
+        els.downloadBtn.disabled = true;
+        els.pdfFrame.classList.remove('visible');
+        els.placeholder.style.display = 'block';
+        els.placeholder.innerHTML = '';
+        const h2 = document.createElement('h2');
+        h2.textContent = 'Conversion failed';
+        const p = document.createElement('p');
+        p.textContent = item.error || 'Unknown error while converting document.';
+        els.placeholder.appendChild(h2);
+        els.placeholder.appendChild(p);
+      }
+    }
+
+    function selectItem(id) {
+      selectedId = id;
+      renderFileList();
+      updateViewer();
+    }
+
+    function queueConversion(item) {
+      item.status = 'pending';
+      item.error = undefined;
+      renderFileList();
+      if (selectedId === item.id) updateViewer();
+
+      conversionChain = conversionChain.then(async () => {
+        if (!items.includes(item)) return;
+
+        item.status = 'converting';
+        renderFileList();
+        if (selectedId === item.id) updateViewer();
+
+        try {
+          const engine = await ensureEngineInitialized();
+          const buffer = await item.file.arrayBuffer();
+          const inputBytes = new Uint8Array(buffer);
+
+          log(`Converting "${item.file.name}" (${formatBytes(item.file.size)}) to PDF...`);
+          const t0 = performance.now();
+          const result = await engine.convert(
+            inputBytes,
+            { outputFormat: 'pdf' },
+            item.file.name
+          );
+          const durationMs = Math.round(performance.now() - t0);
+
+          if (item.pdfUrl) {
+            URL.revokeObjectURL(item.pdfUrl);
+          }
+
+          const pdfBlob = new Blob([result.data], {
+            type: result.mimeType || 'application/pdf',
+          });
+          item.pdfUrl = URL.createObjectURL(pdfBlob);
+          item.pdfSize = pdfBlob.size;
+          item.pdfFilename =
+            result.filename ||
+            item.file.name.replace(/\.[^.]+$/, '') + '.pdf';
+          item.durationMs = durationMs;
+          item.status = 'done';
+
+          log(
+            `Rendered "${item.pdfFilename}" (${formatBytes(item.pdfSize)}) in ${durationMs} ms.`,
+            'success'
+          );
+        } catch (err) {
+          item.status = 'error';
+          item.error = err?.message || String(err);
+          log(`Failed to convert "${item.file.name}": ${item.error}`, 'error');
+        }
+
+        renderFileList();
+        if (selectedId === item.id) updateViewer();
+      });
+    }
+
+    function addFiles(fileList) {
+      const files = Array.from(fileList || []);
+      if (files.length === 0) return;
+
+      let firstAddedId = null;
+      for (const file of files) {
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const item = {
+          id,
+          file,
+          ext: getExt(file.name),
+          status: 'pending',
+        };
+        items.unshift(item);
+        if (!firstAddedId) firstAddedId = id;
+        queueConversion(item);
+      }
+
+      selectItem(firstAddedId);
+    }
+
+    // Event wiring
+    els.initBtn.addEventListener('click', () => {
+      ensureEngineInitialized().catch(() => {});
+    });
+
+    els.reloadEngineBtn.addEventListener('click', async () => {
+      await destroyConverter();
+      els.initBtn.disabled = false;
+      els.initBtn.textContent = 'Load WASM Engine';
+      setEngineBadge('', 'Engine Idle');
+      ensureEngineInitialized().catch(() => {});
+    });
+
+    els.dropzone.addEventListener('click', () => els.fileInput.click());
+    els.dropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        els.fileInput.click();
+      }
+    });
+
+    els.fileInput.addEventListener('change', (e) => {
+      addFiles(e.target.files);
+      e.target.value = '';
+    });
+
+    ['dragenter', 'dragover'].forEach((evtName) => {
+      els.dropzone.addEventListener(evtName, (e) => {
+        e.preventDefault();
+        els.dropzone.classList.add('dragover');
+      });
+    });
+
+    ['dragleave', 'drop'].forEach((evtName) => {
+      els.dropzone.addEventListener(evtName, (e) => {
+        e.preventDefault();
+        els.dropzone.classList.remove('dragover');
+      });
+    });
+
+    els.dropzone.addEventListener('drop', (e) => {
+      addFiles(e.dataTransfer?.files);
+    });
+
+    els.clearBtn.addEventListener('click', () => {
+      for (const item of items) {
+        if (item.pdfUrl) URL.revokeObjectURL(item.pdfUrl);
+      }
+      items.length = 0;
+      selectedId = null;
+      renderFileList();
+      updateViewer();
+      log('Cleared file list.', 'info');
+    });
+
+    els.reconvertBtn.addEventListener('click', () => {
+      const item = items.find((i) => i.id === selectedId);
+      if (item) queueConversion(item);
+    });
+
+    els.openTabBtn.addEventListener('click', () => {
+      const item = items.find((i) => i.id === selectedId);
+      if (item?.pdfUrl) {
+        window.open(item.pdfUrl, '_blank', 'noopener,noreferrer');
+      }
+    });
+
+    els.downloadBtn.addEventListener('click', () => {
+      const item = items.find((i) => i.id === selectedId);
+      if (!item?.pdfUrl) return;
+      const a = document.createElement('a');
+      a.href = item.pdfUrl;
+      a.download = item.pdfFilename || 'converted.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    });
+
+    window.addEventListener('beforeunload', () => {
+      for (const item of items) {
+        if (item.pdfUrl) URL.revokeObjectURL(item.pdfUrl);
+      }
+      if (converter) {
+        converter.destroy().catch(() => {});
+      }
+    });
+
+    // Boot
+    checkCrossOriginIsolation();
+    loadServerConfig();
+    renderFileList();
+    updateViewer();
+  </script>
+</body>
+</html>
