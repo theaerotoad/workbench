@@ -457,7 +457,8 @@ const PROMPTS_DIR = '.agent/prompts';
 const PROTECTED_PATTERNS = [
     '.git', '.env', '.env.*', '*.key', '*.pem', '*.p12', '*.pfx', '*.jks', '*.keystore',
     'id_rsa', 'id_rsa.*', 'id_dsa', 'id_dsa.*', 'id_ecdsa', 'id_ecdsa.*', 'id_ed25519', 'id_ed25519.*',
-    '.ssh/', '.aws/', '.gnupg/', '*credentials*', '*secret*', '*.sqlite', '*.sqlite3', '*.db',
+    '.ssh/', '.aws/', '.gnupg/', '*credentials*', '*secret*',
+    '*.db-journal', '*.db-wal', '*.db-shm', '*.sqlite-journal', '*.sqlite-wal', '*.sqlite-shm', '*.sqlite3-journal', '*.sqlite3-wal', '*.sqlite3-shm',
     '__pycache__/', '*.pyc', 'data/', '.vscode/', '*.crswap'
 ];
 const SEARCH_MAX_FILE_RESULTS = 20;
@@ -820,6 +821,33 @@ const TOOL_API_METHODS = {
         }
         const res = await window.writeDisk(fp, content, { fromLLMTool: true, sessionId });
         return (res && res.output) ? res.output : null;
+    },
+    mkdir: async (toolName, [fp], sessionId) => {
+        const raw = String(fp || '').trim().replace(/\\/g, '/');
+        const normFp = raw.replace(/\/{2,}/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+|\/+$/g, '');
+        if (!normFp) return `ERROR: Invalid directory path.`;
+        if (normFp.split('/').some(seg => !seg || seg === '.' || seg === '..')) {
+            return `ERROR: Path cannot contain "." or ".." segments.`;
+        }
+        if (window.isSecurityProtectedPath(normFp)) {
+            return `ERROR: ${normFp} is a protected path and cannot be created by a tool call.`;
+        }
+        if (window.isSensitiveUserFile(normFp)) {
+            return `ERROR: ${normFp} is a private user settings path and cannot be created by a tool call.`;
+        }
+        if (window.isAgentPath(normFp)) {
+            return `ERROR: ${normFp} is inside .agent and cannot be created by a tool call.`;
+        }
+        if (window.shouldHideFromTools(normFp)) {
+            return `ERROR: ${normFp} has .agent extension and is hidden from tool access.`;
+        }
+        try {
+            const res = await window.fs.mkdir(normFp, { mode: 'tool', sessionId });
+            try { await window.syncWorkspace?.(false); } catch (_) {}
+            return (res && res.error) ? res.error : null;
+        } catch (e) {
+            return `ERROR: ${e && e.message ? e.message : e}`;
+        }
     },
     readImage: async (toolName, [fp, crop, opts = {}]) => {
         if (typeof fp !== 'string' || !fp) return { error: 'ERROR: filepath is required.' };
@@ -1789,7 +1817,7 @@ const VIEWERS_DIR = '.agent/viewers';
 const TOOL_SETTING_TYPES = ['number', 'text', 'boolean', 'select', 'model'];
 const TOOL_TIMEOUT_DEFAULT_MS = 120000;
 const TRANSIENT_LIVE_SELECTOR = '[data-live-spinner], .retry-status, [data-pending-tool], .tool-ui-wait';
-const VFS_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon', pdf: 'application/pdf', mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', flac: 'audio/flac', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime', avi: 'video/x-msvideo', mkv: 'video/x-matroska' };
+const VFS_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon', pdf: 'application/pdf', mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', flac: 'audio/flac', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime', avi: 'video/x-msvideo', mkv: 'video/x-matroska', db: 'application/vnd.sqlite3', sqlite: 'application/vnd.sqlite3', sqlite3: 'application/vnd.sqlite3' };
 const VIRTUAL_AGENT_FILES = [MODELS_FILE, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE];
 
 window.ACCENT_PRESETS = ACCENT_PRESETS;

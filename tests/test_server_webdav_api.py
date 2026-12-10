@@ -475,5 +475,57 @@ class TestSkillsAPI(unittest.TestCase):
         self.assertEqual(res2.status_code, 404)
 
 
+@unittest.skipUnless(TestClient, "starlette TestClient (httpx) required for WebDAV PUT")
+class TestWebDAVBinaryRoundTrip(unittest.TestCase):
+    """SQLite files must round-trip byte-exactly through the /webdav mount."""
+
+    def setUp(self):
+        import sqlite3
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root_path = self.temp_dir.name
+        self.app = create_app(webdav_dir=self.root_path)
+        self.client = TestClient(self.app)
+
+        # Build a real SQLite database with the stdlib driver.
+        db_path = os.path.join(self.root_path, "_source.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("create table a(x)")
+        conn.execute("insert into a values (1)")
+        conn.commit()
+        conn.close()
+        with open(db_path, "rb") as f:
+            self.payload = f.read()
+        os.remove(db_path)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_put_get_sqlite_bytes_round_trip(self):
+        self.assertTrue(self.payload.startswith(b"SQLite format 3\x00"))
+
+        os.makedirs(os.path.join(self.root_path, "sub"), exist_ok=True)
+        for url in ("/webdav/test.db", "/webdav/sub/x.sqlite3"):
+            put = self.client.put(url, content=self.payload,
+                                  headers={"Content-Type": "application/octet-stream"})
+            self.assertIn(put.status_code, (200, 201, 204), f"PUT {url} -> {put.status_code}")
+
+            get = self.client.get(url)
+            self.assertEqual(get.status_code, 200, f"GET {url}")
+            self.assertEqual(get.content, self.payload, f"bytes differ for {url}")
+            self.assertTrue(get.content.startswith(b"SQLite format 3\x00"))
+
+        # Bytes on the server disk must match exactly too.
+        with open(os.path.join(self.root_path, "test.db"), "rb") as f:
+            self.assertEqual(f.read(), self.payload)
+
+    def test_tree_lists_sqlite_file(self):
+        with open(os.path.join(self.root_path, "test.db"), "wb") as f:
+            f.write(self.payload)
+        res = self.client.get("/api/webdav/tree")
+        self.assertEqual(res.status_code, 200)
+        paths = [e["path"] for e in res.json()["entries"]]
+        self.assertIn("test.db", paths)
+
+
 if __name__ == "__main__":
     unittest.main()

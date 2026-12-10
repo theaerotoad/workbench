@@ -196,7 +196,7 @@ const BASH_TERM_LINES = 28;
 const BASH_TERM_BOX = `font-size:11px; line-height:1.5; max-height:calc(${BASH_TERM_LINES} * 1.5em + 16px); overflow:auto;`;
 const BASH_MAX_TEXT_FILE = 16 * 1024 * 1024;
 const BASH_MAX_BIN_FILE = 32 * 1024 * 1024;
-const BASH_BINARY_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|zip|gz|tar|tgz|7z|rar|wasm|npy|npz|pkl|pickle|parquet|feather|h5|hdf5|joblib|bin|onnx|wav|mp3|mp4|mov|avi|woff2?|ttf|otf|eot|exe|dll|so|dylib|sqlite|db)$/i;
+const BASH_BINARY_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|zip|gz|tar|tgz|7z|rar|wasm|npy|npz|pkl|pickle|parquet|feather|h5|hdf5|joblib|bin|onnx|wav|mp3|mp4|mov|avi|woff2?|ttf|otf|eot|exe|dll|so|dylib|sqlite|sqlite3|db)$/i;
 const BASH_IGNORED_DIRS = new Set([
     '.agent', '.ion', 'node_modules', '.git', 'venv', '.venv', '__pycache__',
     '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', 'target', 'build', 'dist'
@@ -800,9 +800,7 @@ function __bashWorkerMain() {
         'data', '.vscode', '.ssh', '.aws', '.gnupg'
     ]);
     const HIDDEN_FILE_RES = [
-        /\.sqlite$/i,
-        /\.sqlite3$/i,
-        /\.db$/i,
+        /\.(db|sqlite3?)-(journal|wal|shm)$/i,
         /\.pyc$/i,
         /\.crswap$/i
     ];

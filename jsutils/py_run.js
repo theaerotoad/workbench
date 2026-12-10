@@ -1,7 +1,7 @@
 // py_exec_file - tool definition
 const TOOL_META = {
     name: "py_run",
-    description: "Execute Python code directly (via 'code') or run an existing script from the workspace (via 'filepath') in an in-browser Pyodide (WebAssembly) sandbox.\n\nENVIRONMENT & PYODIDE CONSTRAINTS (NOT full native Python):\n- Client-Side Wasm Sandbox: Runs in Pyodide on WebAssembly inside the browser, NOT on a native operating system or server.\n- Single-Threaded / CPU Only: No multiprocessing, threading, or OS signals. GPU/CUDA acceleration is not available.\n- No Subprocesses / Shell: Commands like `subprocess`, `os.system`, or shell pipelines will fail.\n- Supported Packages: Out-of-the-box support for Pyodide-compiled packages including numpy, scipy, pandas, matplotlib, scikit-learn, sympy (auto-loaded on import). Pure-Python packages can be installed via micropip if network access is enabled.\n- Unsupported Packages: Native C-extensions not ported to Pyodide (e.g., native TensorFlow, OpenCV) are NOT supported.\n- Network: Python has no network access by default.\n- File & Figure Sync: Files written to or deleted from the virtual filesystem and matplotlib plots are automatically captured and synced.\n- Lazy Workspace Loading (default): only the script and small seed files (.py/.json/.csv/.txt/.yaml/etc.) are transferred up front — no full-workspace download. The sandbox knows every workspace path: use `pyfs.files()`, `pyfs.exists(path)`, `pyfs.listdir(dir)` (sync), and `await pyfs.read_text/read_bytes/materialize(path)` or `await pyfs.mount_subtree('dir/')` (async — top-level await works) to pull other files on demand. A plain `open()` of a not-yet-fetched workspace file raises LazyFileError with instructions. Only files you actually wrote (or materialized-then-modified) sync back; untouched lazily-read files never do. Deletions only apply to files materialized during the run. Set the tool's \"legacySnapshot\" setting for the old full-snapshot behavior.\n- Figures: Matplotlib figures are shown to the user, but you cannot see them. The output log lists which images were displayed; print key values (numbers, summaries) if you need to reason about a plot.",
+    description: "Execute Python code directly (via 'code') or run an existing script from the workspace (via 'filepath') in an in-browser Pyodide (WebAssembly) sandbox.\n\nENVIRONMENT & PYODIDE CONSTRAINTS (NOT full native Python):\n- Client-Side Wasm Sandbox: Runs in Pyodide on WebAssembly inside the browser, NOT on a native operating system or server.\n- Single-Threaded / CPU Only: No multiprocessing, threading, or OS signals. GPU/CUDA acceleration is not available.\n- No Subprocesses / Shell: Commands like `subprocess`, `os.system`, or shell pipelines will fail.\n- Supported Packages: Out-of-the-box support for Pyodide-compiled packages including numpy, scipy, pandas, matplotlib, scikit-learn, sympy (auto-loaded on import). Pure-Python packages can be installed via micropip if network access is enabled.\n- Unsupported Packages: Native C-extensions not ported to Pyodide (e.g., native TensorFlow, OpenCV) are NOT supported.\n- Network: Python has no network access by default.\n- File & Figure Sync: Every file created, modified, renamed or deleted under /workspace syncs back, whatever API wrote it (open, pathlib, os.open, numpy/PIL/pandas writers, os.rename/shutil.move; relative or absolute paths). Empty directories sync too. Writes outside /workspace (e.g. /tmp) are scratch. Matplotlib plots are captured automatically.\n- Lazy Workspace Loading (default): only the script and small seed files (.py/.json/.csv/.txt/.md/.yaml/etc.) are transferred up front — no full-workspace download. The sandbox knows every workspace path: use `pyfs.files()`, `pyfs.exists(path)`, `pyfs.listdir(dir)` (sync), and `await pyfs.read_text/read_bytes/materialize(path)` or `await pyfs.mount_subtree('dir/')` (async — top-level await works) to pull other files on demand. Host files whose paths appear as string literals in your code are prefetched automatically. For paths computed at runtime, `open()`/`os.rename()` of a not-yet-fetched workspace file raises LazyFileError with instructions, and `os.path.exists()` returns False (use `pyfs.exists`). Untouched lazily-read files never sync back. `os.remove()` of a workspace file deletes it on the host. Set the tool's \"legacySnapshot\" setting for the old full-snapshot behavior.\n- Figures: Matplotlib figures are shown to the user, but you cannot see them. The output log lists which images were displayed; print key values (numbers, summaries) if you need to reason about a plot.",
     parameters: {
         type: "object",
         properties: {
@@ -86,14 +86,14 @@ const PY_MAX_TEXT_FILE = 16 * 1024 * 1024;
 const PY_MAX_BIN_FILE = 32 * 1024 * 1024;
 const PY_MAX_TOTAL = 128 * 1024 * 1024;
 const PY_IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
-const PY_BINARY_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|zip|gz|npy|npz|pkl|pickle|parquet|feather|h5|hdf5|joblib|bin|onnx|wav|mp3|mp4|woff2?|ttf|otf)$/i;
+const PY_BINARY_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|zip|gz|npy|npz|pkl|pickle|parquet|feather|h5|hdf5|joblib|bin|onnx|wav|mp3|mp4|woff2?|ttf|otf|db|sqlite|sqlite3)$/i;
 const PY_IGNORED_DIRS = new Set([
     '.agent', '.ion', 'node_modules', '.git', 'venv', '.venv', '__pycache__',
     '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', 'target', 'build', 'dist'
 ]);
 // Lazy loading: small text/code/config files are transferred up front ("seeds") so that
 // import scanning and common data reads keep working without the host bridge.
-const PY_LAZY_SEED_EXTS = new Set(['.py', '.pyi', '.toml', '.cfg', '.ini', '.txt', '.json', '.yaml', '.yml', '.csv', '.tsv', '.sql']);
+const PY_LAZY_SEED_EXTS = new Set(['.py', '.pyi', '.toml', '.cfg', '.ini', '.txt', '.json', '.yaml', '.yml', '.csv', '.tsv', '.sql', '.md', '.rst', '.xml']);
 const PY_LAZY_SEED_TOTAL = 16 * 1024 * 1024;
 
 // --- Live streaming limits ----------------------------------------------------
@@ -1484,9 +1484,28 @@ def _ion_list():
             out.append(os.path.relpath(os.path.join(root, f), WS).replace(os.sep, "/"))
     return json.dumps(out)
 
+def _ion_list_dirs():
+    # Directories whose subtree contains no files (so they would otherwise be lost).
+    # Only leaves are reported: creating a leaf creates its parents too.
+    out = []
+    for root, dirs, files in os.walk(WS):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        if root == WS or dirs:
+            continue
+        if any(not f.endswith(".pyc") for f in files):
+            continue
+        out.append(os.path.relpath(root, WS).replace(os.sep, "/"))
+    return json.dumps(sorted(out))
+
 async def _ion_run(code, path, argv_json):
     from pyodide.code import eval_code_async
     sys.argv = json.loads(argv_json)
+    if _ion_lazy:
+        try:
+            import pyfs
+            await pyfs._prefetch_from_code(code)
+        except Exception:
+            pass
     ns = {"__name__": "__main__", "__file__": path, "__builtins__": __builtins__}
     out = {"status": "ok", "text": "", "result": None}
     try:
@@ -1562,16 +1581,25 @@ API:
     await pyfs.mount_subtree(prefix) -> materialize every manifest path under
                                         prefix (6-way parallel); returns failures
 
-builtins.open() is patched for dirty-tracking (writes) and for reading files
-that are already in the sandbox FS. A plain open() of a host file that has NOT
-been fetched yet raises LazyFileError with instructions — synchronous fetching
-is impossible over the bridge; call 'await pyfs.materialize(path)' first (or
-read via 'await pyfs.read(path)').
+Sync-back: every file created or modified under /workspace syncs to the host,
+whatever API wrote it (open, pathlib, os.open, numpy/PIL/pandas writers, rename
+destinations), relative or absolute path. Empty directories sync too. Files
+fetched from the host and left unmodified never sync back.
+
+Lazy reads: host files whose paths appear as string LITERALS in your code are
+prefetched before it runs. For paths computed at runtime, a plain open() /
+os.rename() of a host file that has NOT been fetched yet raises LazyFileError
+with instructions — synchronous fetching is impossible over the bridge; call
+'await pyfs.materialize(path)' first (or read via 'await pyfs.read(path)').
+os.path.exists() is False for unfetched files; use pyfs.exists(). os.remove()
+of an unfetched host file deletes it on the host.
 """
 import builtins
+import hashlib
 import io
 import json
 import os
+import re
 import sys
 
 WS = "/workspace"
@@ -1579,10 +1607,17 @@ WS = "/workspace"
 _manifest = set()
 _seeded = set()     # paths already transferred up front (never need a fetch)
 _fetched = set()    # manifest paths lazily materialized this run
-_dirty = set()      # paths written by user code (sync-back candidates)
+_dirty = set()      # paths written via open() (informational; sync uses _pyfs_changes)
+_fetched_hash = {}  # rel -> (size, sha1) of the bytes as fetched from the host
+_explicit_deletes = set()  # unfetched host files removed via os.remove/os.unlink
 _patched = [False]
 
 _orig_open = builtins.open
+_orig_io_open = io.open
+_orig_rename = os.rename
+_orig_replace = os.replace
+_orig_remove = os.remove
+_orig_unlink = os.unlink
 
 
 def _pyfs_setup(manifest_json, lazy, seeded_json):
@@ -1591,7 +1626,9 @@ def _pyfs_setup(manifest_json, lazy, seeded_json):
     _seeded = set(json.loads(seeded_json or "[]"))
     _fetched.clear()
     _dirty.clear()
-    _patched[0] = False
+    _fetched_hash.clear()
+    _explicit_deletes.clear()
+    _uninstall_patch()
 
 
 def _pyfs_state():
@@ -1600,6 +1637,51 @@ def _pyfs_state():
         "seeded": sorted(_seeded),
         "fetched": sorted(_fetched),
         "dirty": sorted(_dirty),
+    })
+
+
+def _sha1_file(path):
+    h = hashlib.sha1()
+    with _orig_open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _pyfs_changes():
+    """Content-based change detection over the whole sandbox workspace.
+
+    changed:  files user code created or modified (any API: open, pathlib,
+              os.open, library writers, rename destinations, ...)
+    seeded:   seed files present at the end; the worker byte-compares these
+    explicit_deletes: unfetched host files the user removed via os.remove"""
+    changed = []
+    seeded = []
+    for root, dirs, fnames in os.walk(WS):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for f in fnames:
+            if f.endswith(".pyc"):
+                continue
+            full = os.path.join(root, f)
+            rel = os.path.relpath(full, WS).replace(os.sep, "/")
+            if rel in _fetched_hash:
+                size, digest = _fetched_hash[rel]
+                try:
+                    if os.path.getsize(full) != size or _sha1_file(full) != digest:
+                        changed.append(rel)
+                except OSError:
+                    changed.append(rel)
+            elif rel in _seeded:
+                seeded.append(rel)
+            else:
+                changed.append(rel)
+    return json.dumps({
+        "changed": changed,
+        "seeded": seeded,
+        "explicit_deletes": sorted(_explicit_deletes),
     })
 
 
@@ -1630,11 +1712,50 @@ def _norm(path):
         if seg in ("", "."):
             continue
         if seg == "..":
-            if parts:
-                parts.pop()
+            if not parts:
+                return None  # escapes the workspace root
+            parts.pop()
             continue
         parts.append(seg)
     return "/".join(parts) or None
+
+
+def _abs_ws(file):
+    """Resolve any path-like (str, bytes, PathLike; relative or absolute) to a
+    workspace-relative path, or None if it is not under /workspace."""
+    if file is None or isinstance(file, int):
+        return None
+    try:
+        p = os.fspath(file)
+        if isinstance(p, (bytes, bytearray)):
+            p = os.fsdecode(bytes(p))
+    except Exception:
+        return None
+    if not isinstance(p, str) or not p:
+        return None
+    if not os.path.isabs(p):
+        try:
+            p = os.path.join(os.getcwd(), p)
+        except Exception:
+            return None
+    p = os.path.normpath(p)
+    if not p.startswith(WS + "/"):
+        return None
+    rel = p[len(WS) + 1:].replace(os.sep, "/")
+    return rel or None
+
+
+def _lazy_error(rel):
+    return LazyFileError(
+        2,
+        "'%s' exists in the workspace but has not been fetched into the sandbox. "
+        "Literal paths in your code are prefetched automatically, but this path was "
+        "computed at runtime. Use: import pyfs; await pyfs.materialize(%r)  (or read "
+        "it directly with await pyfs.read(%r)). Note os.path.exists() is False for "
+        "unfetched files; use pyfs.exists() instead."
+        % (rel, rel, rel),
+        rel,
+    )
 
 
 def _local(rel):
@@ -1700,6 +1821,7 @@ async def _materialize(rel):
     with _orig_open(local, "wb") as fh:
         fh.write(b)
     _fetched.add(rel)
+    _fetched_hash[rel] = (len(b), hashlib.sha1(b).hexdigest())
     return b
 
 
@@ -1712,23 +1834,14 @@ def _read_local(rel):
 
 
 def _open(file, mode="r", *args, **kwargs):
+    # Always hand the ORIGINAL argument to the real open (PathLike, bytes, fd...).
     if not _patched[0] or isinstance(file, int):
         return _orig_open(file, mode, *args, **kwargs)
-    if isinstance(file, (bytes, bytearray)):
-        try:
-            file = os.fsdecode(file)
-        except Exception:
-            return _orig_open(file, mode, *args, **kwargs)
-    if not isinstance(file, str):
-        return _orig_open(file, mode, *args, **kwargs)
-    # Only reads/writes of paths under the workspace are interposed.
-    if not (file == WS or file.startswith(WS + "/")):
-        return _orig_open(file, mode, *args, **kwargs)
-    rel = _norm(file)
+    rel = _abs_ws(file)
     if rel is None:
         return _orig_open(file, mode, *args, **kwargs)
-    writing = any(c in mode for c in "wax+")
-    if writing:
+    m = mode if isinstance(mode, str) else "r"
+    if any(c in m for c in "wax+"):
         _dirty.add(rel)
         return _orig_open(file, mode, *args, **kwargs)
     if os.path.exists(_local(rel)):
@@ -1736,17 +1849,57 @@ def _open(file, mode="r", *args, **kwargs):
     if _known(rel):
         # Host file not in the sandbox yet. Fetching is a postMessage round-trip,
         # so it cannot happen inside a synchronous open() — guide the user code.
-        raise LazyFileError(
-            2,
-            "'%s' exists in the workspace but has not been fetched into the sandbox. "
-            "Use: import pyfs; await pyfs.materialize(%r)  (or read it directly with "
-            "await pyfs.read(%r)). Files with seed extensions (.py/.json/.csv/.txt/...) "
-            "are pre-fetched, as is anything you materialize earlier in the run."
-            % (rel, rel, rel),
-            rel,
-        )
+        raise _lazy_error(rel)
     # Unknown path: let the real open raise the usual FileNotFoundError.
     return _orig_open(file, mode, *args, **kwargs)
+
+
+def _unfetched(path):
+    """WS-relative path if 'path' is a host-known file that is NOT local, else None."""
+    rel = _abs_ws(path)
+    if rel is None or not _known(rel):
+        return None
+    try:
+        if os.path.lexists(_local(rel)):
+            return None
+    except Exception:
+        return None
+    return rel
+
+
+def _rename(src, dst, *args, **kwargs):
+    if _patched[0]:
+        rel = _unfetched(src)
+        if rel is not None:
+            raise _lazy_error(rel)
+    return _orig_rename(src, dst, *args, **kwargs)
+
+
+def _replace(src, dst, *args, **kwargs):
+    if _patched[0]:
+        rel = _unfetched(src)
+        if rel is not None:
+            raise _lazy_error(rel)
+    return _orig_replace(src, dst, *args, **kwargs)
+
+
+def _remove(path, *args, **kwargs):
+    if _patched[0] and not args and not kwargs:
+        rel = _unfetched(path)
+        if rel is not None:
+            # Explicit intent to delete a host file that was never fetched.
+            _explicit_deletes.add(rel)
+            return None
+    return _orig_remove(path, *args, **kwargs)
+
+
+def _unlink(path, *args, **kwargs):
+    if _patched[0] and not args and not kwargs:
+        rel = _unfetched(path)
+        if rel is not None:
+            _explicit_deletes.add(rel)
+            return None
+    return _orig_unlink(path, *args, **kwargs)
 
 
 def _install_patch():
@@ -1757,7 +1910,62 @@ def _install_patch():
         io.open = _open  # pd.read_csv and friends use io.open in some paths
     except Exception:
         pass
+    os.rename = _rename
+    os.replace = _replace
+    os.remove = _remove
+    os.unlink = _unlink
     _patched[0] = True
+
+
+def _uninstall_patch():
+    builtins.open = _orig_open
+    try:
+        io.open = _orig_io_open
+    except Exception:
+        pass
+    os.rename = _orig_rename
+    os.replace = _orig_replace
+    os.remove = _orig_remove
+    os.unlink = _orig_unlink
+    _patched[0] = False
+
+
+_LITERAL_RE = re.compile(r"'([^'\\\n]{1,400})'" + "|" + r'"([^"\\\n]{1,400})"')
+
+
+async def _prefetch_from_code(code, max_files=50, max_bytes=64 * 1024 * 1024):
+    """Materialize host files whose paths appear as string literals in the code,
+    so sync APIs (pd.read_csv, os.rename, os.path.exists...) just work for them.
+    Prefetched files are hashed, so unmodified ones never sync back."""
+    if not code or not _manifest:
+        return []
+    want = []
+    seen = set()
+    for mt in _LITERAL_RE.finditer(code):
+        s = mt.group(1) if mt.group(1) is not None else mt.group(2)
+        if not s or "/" not in s and "." not in s:
+            continue
+        rel = _norm(s.strip())
+        if rel is None or rel in seen:
+            continue
+        seen.add(rel)
+        if rel in _manifest and rel not in _seeded and rel not in _fetched \
+                and not os.path.exists(_local(rel)):
+            want.append(rel)
+            if len(want) >= max_files:
+                break
+    total = 0
+    got = []
+    for rel in want:
+        if total >= max_bytes:
+            break
+        try:
+            b = await _materialize(rel)
+            total += len(b)
+            got.append(rel)
+        except Exception:
+            pass
+    return got
 
 
 async def _gather(prefix, limit=6):
@@ -2005,6 +2213,8 @@ function __pyWorkerMain() {
             py.runPython("import pyfs; pyfs._pyfs_setup(" + JSON.stringify(JSON.stringify(m.manifest || [])) + ", True, " + JSON.stringify(seedsJson) + "); pyfs._install_patch()");
         } else {
             try { py.globals.get('_ion_set_manifest')('[]', false); } catch (_) {}
+            // A reused worker may still carry the lazy-mode open()/os.* patches.
+            try { py.runPython("import pyfs; pyfs._uninstall_patch()"); } catch (_) {}
         }
 
         const before = new Map();
@@ -2054,35 +2264,47 @@ function __pyWorkerMain() {
         const afterPaths = JSON.parse(py.globals.get('_ion_list')());
         const afterSet = new Set(afterPaths);
 
-        let dirty = null;
-        let fetched = null;
+        const sameBytes = (a, b) => {
+            if (!a || a.length !== b.length) return false;
+            for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+            return true;
+        };
+
+        let fetched = new Set();
+        let explicitDeletes = [];
         if (lazy) {
-            // One round-trip for both tracking sets. runPython returns the JSON
-            // string itself, so no PyProxy is involved here.
+            // Content-based change detection: pyfs hashes every lazily fetched
+            // file, so ANY write path (open, pathlib, os.open, library writers,
+            // rename destinations) is caught, while unmodified cache fills are
+            // never synced back. runPython returns JSON strings (no PyProxy).
+            let ch = { changed: [], seeded: [], explicit_deletes: [] };
             try {
                 const st = JSON.parse(py.runPython("import pyfs; pyfs._pyfs_state()") || '{}');
-                dirty = new Set(st.dirty || []);
                 fetched = new Set(st.fetched || []);
-            } catch (_) { dirty = new Set(); fetched = new Set(); }
-        }
-
-        for (const p of afterPaths) {
-            const prev = before.get(p);
-            if (lazy) {
-                // Dirty tracking: a file only syncs back if user code wrote it.
-                // Cache-fills from lazy reads bypass the interposed open, so
-                // lazily-materialized files are byte-identical to the host by
-                // construction and never appear here.
-                if (!dirty.has(p)) continue;
+            } catch (_) {}
+            try {
+                ch = JSON.parse(py.runPython("import pyfs; pyfs._pyfs_changes()") || '{}');
+            } catch (e) {
+                // Fall back to byte-diffing everything rather than dropping writes.
+                ch = { changed: afterPaths.filter(p => !before.has(p) && !fetched.has(p)), seeded: afterPaths.filter(p => before.has(p)), explicit_deletes: [] };
+                post({ type: 'out', text: 'pyfs change detection failed: ' + (e && e.message || e) + '\n' });
+            }
+            for (const p of ch.changed || []) {
                 const data = FS.readFile('/workspace/' + p);
                 if (data.length > MAXF) { skipped.push(p); continue; }
                 changed.push({ path: p, data });
-                continue;
             }
-            const data = FS.readFile('/workspace/' + p);
-            if (data.length > MAXF) { skipped.push(p); continue; }
-            if (!prev || prev.length !== data.length || !prev.every((v, i) => v === data[i])) {
-                changed.push({ path: p, data });
+            for (const p of ch.seeded || []) {
+                const data = FS.readFile('/workspace/' + p);
+                if (data.length > MAXF) { skipped.push(p); continue; }
+                if (!sameBytes(before.get(p), data)) changed.push({ path: p, data });
+            }
+            explicitDeletes = ch.explicit_deletes || [];
+        } else {
+            for (const p of afterPaths) {
+                const data = FS.readFile('/workspace/' + p);
+                if (data.length > MAXF) { skipped.push(p); continue; }
+                if (!sameBytes(before.get(p), data)) changed.push({ path: p, data });
             }
         }
         const deleted = [];
@@ -2096,13 +2318,18 @@ function __pyWorkerMain() {
             for (const p of before.keys()) {
                 if (!afterSet.has(p)) deleted.push(p);
             }
+            for (const p of explicitDeletes) {
+                if (!afterSet.has(p) && !deleted.includes(p)) deleted.push(p);
+            }
         } else {
             for (const p of before.keys()) {
                 if (!afterSet.has(p)) deleted.push(p);
             }
         }
+        let dirs = [];
+        try { dirs = JSON.parse(py.globals.get('_ion_list_dirs')() || '[]'); } catch (_) {}
         py.globals.get('_ion_reset')();
-        post({ id: m.id, type: 'result', res, files: changed, deleted, shown, skipped }, changed.map(c => c.data.buffer));
+        post({ id: m.id, type: 'result', res, files: changed, deleted, dirs, shown, skipped }, changed.map(c => c.data.buffer));
     }
 
     self.onmessage = async (e) => {
@@ -2355,23 +2582,6 @@ async function makeHostRequestHandler(api) {
             }
         }
     };
-}
-
-async function ensureParentDir(api, filePath) {
-    const slash = filePath.lastIndexOf('/');
-    if (slash <= 0) return;
-    const dir = filePath.slice(0, slash);
-    const parts = dir.split('/').filter(Boolean);
-    let cur = '';
-    for (const part of parts) {
-        cur = cur ? `${cur}/${part}` : part;
-        for (const method of ['mkdir', 'createDirectory', 'createFolder', 'mkdirp', 'mkdirTree']) {
-            if (typeof api?.[method] === 'function') {
-                try { await api[method](cur); } catch (_) {}
-                break;
-            }
-        }
-    }
 }
 
 // --- Card rendering (shared by the live frame and the final result) ----------
@@ -2649,10 +2859,10 @@ async function handler(args, api) {
         out += (out && !out.endsWith('\n') ? '\n' : '') + r.result;
     }
     for (const s of outcome.skipped || []) notes.push(`not synced back: ${s} (larger than 32 MB)`);
-    return finish(out, outcome.files || [], outcome.deleted || [], outcome.shown || [], r, notes, targetPath, targetWasInWorkspace, syncDeletions, api, startedAt, r.status || 'ok', updateStatus, args, code);
+    return finish(out, outcome.files || [], outcome.deleted || [], outcome.shown || [], r, notes, targetPath, targetWasInWorkspace, syncDeletions, api, startedAt, r.status || 'ok', updateStatus, args, code, outcome.dirs || []);
 }
 
-async function finish(out, changedFiles, deletedFiles, shownImages, r, notes, targetPath, targetWasInWorkspace, syncDeletions, api, startedAt, status, updateStatus, args, code) {
+async function finish(out, changedFiles, deletedFiles, shownImages, r, notes, targetPath, targetWasInWorkspace, syncDeletions, api, startedAt, status, updateStatus, args, code, createdDirs = []) {
     updateStatus('Syncing files...', true);
     const images = [];
     const seenImages = new Set();
@@ -2686,10 +2896,13 @@ async function finish(out, changedFiles, deletedFiles, shownImages, r, notes, ta
             `[${images.length} image${images.length > 1 ? 's' : ''} displayed to the user: ${images.map(i => i.path).join(', ')}]`;
     }
 
+    const ignoredPath = (p) => PY_IGNORED_DIRS.has(String(p).split('/')[0]);
+    const syncedDirs = [];
+
     for (const f of changedFiles) {
         if (f.path === targetPath) continue;
+        if (ignoredPath(f.path)) { notes.push(`not synced back: ${f.path} (ignored directory)`); continue; }
         try {
-            await ensureParentDir(api, f.path);
             let content = f.data;
             if (!PY_BINARY_EXT.test(f.path)) {
                 try { content = dec.decode(f.data); } catch (e) { content = f.data; }
@@ -2703,28 +2916,40 @@ async function finish(out, changedFiles, deletedFiles, shownImages, r, notes, ta
                     writeErr = e;
                 }
 
-                const hasErr = writeErr || (typeof res === 'string' && res.startsWith('ERROR:'));
-                if (hasErr && f.path.includes('/')) {
-                    const base = f.path.split('/').pop();
-                    try {
-                        const fbRes = await api.writeFile(base, content);
-                        if (typeof fbRes !== 'string' || !fbRes.startsWith('ERROR:')) {
-                            synced.push(`${base} (saved to root)`);
-                            continue;
-                        }
-                    } catch (_) {}
-                }
-
                 if (writeErr) {
                     notes.push(`sync error on ${f.path}: ${writeErr.message || writeErr}`);
                 } else if (typeof res === 'string' && res.startsWith('ERROR:')) {
                     notes.push(`could not write ${f.path}: ${res.replace(/^ERROR:\s*/, '')}`);
+                } else if (res == null) {
+                    // writeFile returns null both on success and on some silent
+                    // early exits — confirm the file actually landed.
+                    let ok = false;
+                    try { ok = typeof api?.fileExists === 'function' ? !!(await api.fileExists(f.path)) : true; } catch (_) {}
+                    if (ok) synced.push(f.path);
+                    else notes.push(`could not write ${f.path} (blocked or not persisted)`);
                 } else {
                     synced.push(f.path);
                 }
+            } else {
+                notes.push(`could not write ${f.path}: host writeFile API unavailable`);
             }
         } catch (err) {
             notes.push(`sync error on ${f.path}: ${err.message || err}`);
+        }
+    }
+
+    for (const dir of (createdDirs || [])) {
+        if (!dir || ignoredPath(dir)) continue;
+        if (typeof api?.mkdir !== 'function') { notes.push(`empty folder ${dir} not created: host mkdir API unavailable`); break; }
+        try {
+            const res = await api.mkdir(dir);
+            if (typeof res === 'string' && res.startsWith('ERROR:')) {
+                notes.push(`could not create folder ${dir}: ${res.replace(/^ERROR:\s*/, '')}`);
+            } else {
+                syncedDirs.push(dir + '/');
+            }
+        } catch (err) {
+            notes.push(`mkdir error on ${dir}: ${err.message || err}`);
         }
     }
 
@@ -2733,6 +2958,7 @@ async function finish(out, changedFiles, deletedFiles, shownImages, r, notes, ta
         for (const fp of deletedFiles) {
             if (changedSet.has(fp)) continue;
             if (fp === targetPath && !targetWasInWorkspace) continue;
+            if (ignoredPath(fp)) continue;
             try {
                 const res = await api.deleteFile(fp);
                 if (typeof res === 'string' && res.startsWith('ERROR:')) {
@@ -2750,6 +2976,7 @@ async function finish(out, changedFiles, deletedFiles, shownImages, r, notes, ta
     const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
     let text = clip(out.trim() || '(no output)');
     if (synced.length) text += `\n[files synced to explorer: ${synced.join(', ')}]`;
+    if (syncedDirs.length) text += `\n[folders created in explorer: ${syncedDirs.join(', ')}]`;
     if (deleted.length) text += `\n[files deleted: ${deleted.join(', ')}]`;
     if (notes.length) text += `\n[${notes.join('; ')}]`;
 

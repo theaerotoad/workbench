@@ -952,8 +952,8 @@ window.addEventListener('beforeunload', (e) => {
 })();
 
 (function makeToolApiFresh() {
-    const MUTATING_TOOL_APIS = new Set(['writeFile', 'renameFile', 'deleteFile']);
-    ['readFile', 'writeFile', 'readImage', 'readFileBytes', 'renameFile', 'deleteFile', 'fileExists', 'statFile', 'isBinary'].forEach(name => {
+    const MUTATING_TOOL_APIS = new Set(['writeFile', 'renameFile', 'deleteFile', 'mkdir']);
+    ['readFile', 'writeFile', 'readImage', 'readFileBytes', 'renameFile', 'deleteFile', 'mkdir', 'fileExists', 'statFile', 'isBinary'].forEach(name => {
         const orig = TOOL_API_METHODS[name];
         const force = MUTATING_TOOL_APIS.has(name);
         TOOL_API_METHODS[name] = async (toolName, args, ...rest) => {
