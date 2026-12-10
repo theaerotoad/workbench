@@ -1,12 +1,12 @@
 // view_office - optional jsutils tool (copy of the built-in view_pdf, adapted).
 // Inspects Office documents (docx/doc/xlsx/xls/pptx/ppt/odt/ods/odp) by converting them
-// to PDF with LibreOffice WASM (in-browser, via the workbench Office engine tab) and
-// reusing the PDF text/render pipeline. Requires: Settings > Workspace > Office Documents
-// enabled, and assets installed with `python3 scripts/fetch_assets.py fetch libreoffice`.
+// to PDF with LibreOffice on the machine running server.py and reusing the PDF text/render
+// pipeline. Requires: Settings > Workspace > Office Documents enabled, and LibreOffice
+// installed on the server (or started with --soffice-path).
 // NOTE: keep in sync with unpacked/tools/view_pdf.js when fixing shared logic.
 const TOOL_META = {
     "name": "view_office",
-    "description": "Inspect an Office document (docx, doc, xlsx, xls, pptx, ppt, odt, ods, odp) by converting it to PDF with LibreOffice (in-browser) and returning per-page text, metadata/outline and/or rendered page images. Pages correspond to the converted PDF's pages: printed pages for documents, slides for presentations, and print pages for spreadsheets. Omit `pages` on your first call to get metadata, page count and the first few pages. Use `mode=\"text\"` (default) for reading/searching; `mode=\"image\"` or `mode=\"both\"` (vision models only) for layout, charts and figures, optionally with crop `x`, `y`, `width`, `height` (0.0-1.0) on a single page; `mode=\"thumbnails\"` (vision models only) to locate pages/slides visually. The first view of a file may take a while (conversion); later calls reuse a cached conversion.",
+    "description": "Inspect an Office document (docx, doc, xlsx, xls, pptx, ppt, odt, ods, odp) by converting it to PDF with LibreOffice (on the server) and returning per-page text, metadata/outline and/or rendered page images. Pages correspond to the converted PDF's pages: printed pages for documents, slides for presentations, and print pages for spreadsheets. Omit `pages` on your first call to get metadata, page count and the first few pages. Use `mode=\"text\"` (default) for reading/searching; `mode=\"image\"` or `mode=\"both\"` (vision models only) for layout, charts and figures, optionally with crop `x`, `y`, `width`, `height` (0.0-1.0) on a single page; `mode=\"thumbnails\"` (vision models only) to locate pages/slides visually. The first view of a file may take a while (conversion); later calls reuse a cached conversion.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -461,7 +461,7 @@ async function handler(args, api) {
         return fail(api, fp, 'Office viewing is disabled. Ask the user to enable Settings > Workspace > Office Documents.');
     }
     if (!st.installed) {
-        return fail(api, fp, 'Office engine assets are not installed. Ask the user to run: python3 scripts/fetch_assets.py fetch libreoffice');
+        return fail(api, fp, 'LibreOffice is not available on the server. Ask the user to install LibreOffice or start server.py with --soffice-path.');
     }
 
     const requestedMode = args.mode === undefined || args.mode === null || args.mode === ''

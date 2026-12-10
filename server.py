@@ -28,6 +28,13 @@ from mcp_proxy import StdioToSSEProxy
 from state_store import StateStore
 from lease_manager import LeaseManager
 from state_api import make_state_routes
+from office_convert import (
+    OfficeConvertError,
+    convert_bytes,
+    find_soffice,
+    safe_source_name,
+    soffice_version,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("unified_server")
@@ -36,65 +43,6 @@ logger = logging.getLogger("unified_server")
 mimetypes.add_type("application/wasm", ".wasm")
 mimetypes.add_type("text/javascript", ".mjs")
 
-
-class ScopedIsolationHeaders:
-    """Pure-ASGI middleware adding cross-origin isolation headers ONLY to
-    selected path prefixes (the Office engine page and the shared assets).
-
-    The main app must stay non-isolated (it loads CDN scripts, Google Fonts,
-    data: workers and sandboxed iframes), so nothing else is touched.
-    Also hides dot-prefixed names under /assets/ (e.g. .tmp staging dirs).
-    """
-
-    def __init__(self, app, prefixes=("/jsutils/office_engine/", "/assets/"), assets_prefix="/assets/"):
-        self.app = app
-        self.prefixes = tuple(prefixes)
-        self.assets_prefix = assets_prefix
-
-    @staticmethod
-    def _is_hidden_asset(rel):
-        return any(part.startswith(".") for part in rel.split("/") if part)
-
-    async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http":
-            await self.app(scope, receive, send)
-            return
-        path = scope.get("path") or ""
-        if path.startswith(self.assets_prefix) and self._is_hidden_asset(path[len(self.assets_prefix):]):
-            await Response("Not Found", status_code=404)(scope, receive, send)
-            return
-
-        isolate = path.startswith(self.prefixes) or path.rstrip("/") == "/jsutils/office_engine"
-        if path == "/api/assets":
-            cache = "no-cache"
-        elif path.startswith(self.assets_prefix):
-            rel = path[len(self.assets_prefix):].split("/")
-            # /assets/<pack>/<version>/<file...> is versioned -> immutable
-            cache = "public, max-age=31536000, immutable" if len(rel) >= 3 and all(rel[:3]) else "no-cache"
-        elif isolate:
-            cache = "no-cache"
-        else:
-            cache = None
-
-        if not isolate and cache is None:
-            await self.app(scope, receive, send)
-            return
-
-        async def send_wrapper(message):
-            if message.get("type") == "http.response.start":
-                headers = [(k, v) for (k, v) in message.get("headers", [])
-                           if not (cache and k.lower() == b"cache-control")]
-                if isolate:
-                    headers.append((b"cross-origin-opener-policy", b"same-origin"))
-                    headers.append((b"cross-origin-embedder-policy", b"require-corp"))
-                    headers.append((b"cross-origin-resource-policy", b"same-origin"))
-                if cache:
-                    headers.append((b"cache-control", cache.encode("latin1")))
-                message = dict(message)
-                message["headers"] = headers
-            await send(message)
-
-        await self.app(scope, receive, send_wrapper)
 
 def create_webdav_app(root_path: str):
     """
@@ -125,7 +73,11 @@ def create_app(
     sync_secrets=False,
     max_record_mb=64,
     skills_dir=None,
-    assets_dir=None,
+    soffice_path=None,
+    max_office_mb=400,
+    office_timeout_s=180,
+    office_concurrency=1,
+    office_allowed_origins=None,
 ):
     routes = []
 
@@ -627,41 +579,93 @@ def create_app(
     routes.append(Route("/api/jsutils", list_jsutils, methods=["GET"]))
     routes.append(Route("/api/tools", list_jsutils, methods=["GET"]))
     routes.append(Route("/api/viewers", list_viewers, methods=["GET"]))
-    # Office engine helper page (cross-origin isolated by ScopedIsolationHeaders).
-    # Mounted with html=True so /jsutils/office_engine/ serves index.html.
-    office_engine_path = os.path.join(jsutils_path, "office_engine")
-    if os.path.isdir(office_engine_path):
-        routes.append(Mount("/jsutils/office_engine", app=StaticFiles(directory=office_engine_path, html=True), name="office_engine"))
     routes.append(Mount("/jsutils", app=StaticFiles(directory=jsutils_path), name="jsutils"))
 
-    # 2.5.0 Shared runtime assets (large optional packs fetched by scripts/fetch_assets.py)
-    assets_path = os.path.abspath(os.path.expanduser(
-        assets_dir
-        or os.environ.get("WORKBENCH_ASSETS_DIR")
-        or os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
-    ))
-    logger.info(f"Shared assets directory: {assets_path} (served at /assets, manifest at /api/assets)")
+    # 2.5.0 Office -> PDF conversion via server-side LibreOffice (see office_convert.py).
+    # Only the POST route accepts a body; both routes are guarded by _office_origin_ok.
+    soffice_bin = find_soffice(soffice_path)
+    office_max_bytes = int(max_office_mb * 1024 * 1024)
+    office_version_cache = {}
+    office_sem = {"sem": None}  # created lazily inside the running event loop
+    allowed_office_origins = set(office_allowed_origins or ())
+    if soffice_bin:
+        logger.info(f"Office conversion: LibreOffice found at {soffice_bin}")
+    else:
+        logger.warning("Office conversion: LibreOffice not found. Install it or pass --soffice-path (or set WORKBENCH_SOFFICE).")
 
-    async def list_assets(request: Request):
-        manifest_fp = os.path.join(assets_path, "manifest.json")
-        if not os.path.isfile(manifest_fp):
-            return JSONResponse({"schema": 1, "packs": {}, "baseUrl": "/assets/"})
+    def _office_origin_ok(request: Request) -> bool:
+        # CORSMiddleware allows every origin, so this check is the real protection.
+        if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
+            return False
+        origin = request.headers.get("origin")
+        if origin is None:  # same-origin navigation, or a non-browser client
+            return True
+        own = f"{request.url.scheme}://{request.headers.get('host', '')}"
+        return origin == own or origin in allowed_office_origins
+
+    async def office_status(request: Request):
+        if not _office_origin_ok(request):
+            return JSONResponse({"error": "Forbidden origin"}, status_code=403)
+        if soffice_bin and "version" not in office_version_cache:
+            office_version_cache["version"] = await run_in_threadpool(soffice_version, soffice_bin)
+        return JSONResponse({
+            "available": bool(soffice_bin),
+            "path": soffice_bin,
+            "version": office_version_cache.get("version"),
+            "maxBytes": office_max_bytes,
+            "timeoutSec": office_timeout_s,
+        })
+
+    async def office_convert(request: Request):
+        if not _office_origin_ok(request):
+            return JSONResponse({"error": "Forbidden origin"}, status_code=403)
+        if not soffice_bin:
+            return JSONResponse({"error": "LibreOffice is not available on the server. Install it or start server.py with --soffice-path.", "code": "unavailable"}, status_code=503)
+        filename = request.query_params.get("filename", "")
         try:
-            with open(manifest_fp, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                raise ValueError("manifest is not a JSON object")
-        except Exception as e:
-            logger.error(f"Failed to read assets manifest: {e}")
-            return JSONResponse({"error": f"invalid assets manifest: {e}"}, status_code=500)
-        data.setdefault("schema", 1)
-        data.setdefault("packs", {})
-        data["baseUrl"] = "/assets/"
-        return JSONResponse(data)
+            safe_source_name(filename)
+        except ValueError as e:
+            return JSONResponse({"error": f"invalid filename: {e}", "code": "bad_request"}, status_code=400)
 
-    routes.append(Route("/api/assets", list_assets, methods=["GET"]))
-    if os.path.isdir(assets_path):
-        routes.append(Mount("/assets", app=StaticFiles(directory=assets_path), name="assets"))
+        # Reject oversized uploads before buffering them.
+        declared = request.headers.get("content-length")
+        if declared is not None:
+            try:
+                if int(declared) > office_max_bytes:
+                    return JSONResponse({"error": f"file is larger than the {office_max_bytes // (1024 * 1024)} MB limit", "code": "too_large"}, status_code=413)
+            except ValueError:
+                return JSONResponse({"error": "invalid Content-Length", "code": "bad_request"}, status_code=400)
+        chunks = []
+        received = 0
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > office_max_bytes:
+                return JSONResponse({"error": f"file is larger than the {office_max_bytes // (1024 * 1024)} MB limit", "code": "too_large"}, status_code=413)
+            chunks.append(chunk)
+        data = b"".join(chunks)
+
+        if office_sem["sem"] is None:
+            office_sem["sem"] = asyncio.Semaphore(office_concurrency)
+        try:
+            await asyncio.wait_for(office_sem["sem"].acquire(), timeout=office_timeout_s)
+        except asyncio.TimeoutError:
+            return JSONResponse({"error": "server is busy converting other documents; try again", "code": "busy"}, status_code=503)
+        try:
+            pdf = await run_in_threadpool(
+                convert_bytes, soffice_bin, data, filename,
+                timeout_s=office_timeout_s, max_bytes=office_max_bytes,
+            )
+        except OfficeConvertError as e:
+            logger.warning(f"Office conversion of {filename!r} failed: {e}")
+            return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status)
+        except ValueError as e:
+            return JSONResponse({"error": f"invalid filename: {e}", "code": "bad_request"}, status_code=400)
+        finally:
+            office_sem["sem"].release()
+        return Response(content=pdf, media_type="application/pdf", headers={"Cache-Control": "no-store"})
+
+    routes.append(Route("/api/convert/office/status", office_status, methods=["GET"]))
+    routes.append(Route("/api/convert/office", office_convert, methods=["POST"]))
 
     # 2.5.1 Skills Directory API (read-only; enabled via --skills-dir)
     MAX_SKILL_MD_BYTES = 256 * 1024
@@ -856,11 +860,6 @@ def create_app(
     app = Starlette(debug=True, routes=routes)
     app.state.state_store = state_store
     app.state.lease_manager = lease_manager
-    app.state.assets_dir = assets_path
-
-    # Cross-origin isolation ONLY for the Office engine page + shared assets.
-    app.add_middleware(ScopedIsolationHeaders)
-    
     # Global CORS (Catches OPTIONS requests before they hit specific mounts)
     app.add_middleware(
         CORSMiddleware,
@@ -883,7 +882,11 @@ def main():
     parser.add_argument("--data-dir", type=str, default=None, help="Directory for persistent SQLite state storage (enables server sync)")
     parser.add_argument("--sync-secrets", action="store_true", default=False, help="Allow syncing model API keys and WebDAV passwords to the server")
     parser.add_argument("--max-record-mb", type=int, default=64, help="Maximum decompressed size of a single stored record in MB (default: 64)")
-    parser.add_argument("--assets-dir", type=str, default=None, help="Shared runtime assets directory (default: $WORKBENCH_ASSETS_DIR or <server dir>/assets)")
+    parser.add_argument("--soffice-path", type=str, default=None, help="Path to the LibreOffice soffice executable for Office->PDF conversion (default: $WORKBENCH_SOFFICE, then PATH and common install locations)")
+    parser.add_argument("--office-max-mb", type=int, default=400, help="Maximum Office document size to convert, in MB (default: 400)")
+    parser.add_argument("--office-timeout-s", type=int, default=180, help="Timeout for one Office conversion, in seconds (default: 180)")
+    parser.add_argument("--office-concurrency", type=int, default=1, help="Maximum concurrent Office conversions (default: 1)")
+    parser.add_argument("--office-allowed-origin", action="append", default=[], help="Extra Origin allowed to call the Office conversion API (repeatable; default: same-origin only)")
     parser.add_argument("--skills-dir", type=str, default=None, help="Directory of available skills to import into workspaces (each subdirectory with a SKILL.md becomes a skill)")
     
     args = parser.parse_args()
@@ -897,7 +900,11 @@ def main():
         sync_secrets=args.sync_secrets,
         max_record_mb=args.max_record_mb,
         skills_dir=args.skills_dir,
-        assets_dir=args.assets_dir,
+        soffice_path=args.soffice_path,
+        max_office_mb=args.office_max_mb,
+        office_timeout_s=args.office_timeout_s,
+        office_concurrency=args.office_concurrency,
+        office_allowed_origins=args.office_allowed_origin,
     )
 
     logger.info(f"Starting Unified Server on http://{args.host}:{args.port}")

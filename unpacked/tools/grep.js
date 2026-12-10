@@ -80,7 +80,7 @@ const TOOL_META = {
             "label": "Search Office Documents",
             "type": "boolean",
             "default": true,
-            "description": "Also search converted text of Office documents when Office viewing is enabled (uses cached conversions; converts uncached files only if the engine is running)."
+            "description": "Also search converted text of Office documents when Office viewing is enabled (uses cached conversions; converts uncached files only if LibreOffice is available on the server)."
         }
     ]
 };
@@ -547,12 +547,12 @@ async function handler(args, api) {
         topNotices.push(`[note: skipped ${skippedRealPdfErrors.length} unreadable PDF${skippedRealPdfErrors.length === 1 ? '' : 's'}: ${shown}${more}]`);
     }
     if (skippedOfficeErrors.length > 0) {
-        const engineDown = skippedOfficeErrors.filter(e => /engine is not running/i.test(e.reason));
-        const other = skippedOfficeErrors.filter(e => !/engine is not running/i.test(e.reason));
+        const engineDown = skippedOfficeErrors.filter(e => /Office conversion unavailable/i.test(e.reason));
+        const other = skippedOfficeErrors.filter(e => !/Office conversion unavailable/i.test(e.reason));
         if (engineDown.length > 0) {
             const shown = engineDown.slice(0, 5).map(e => e.fp).join(', ');
             const more = engineDown.length > 5 ? `, +${engineDown.length - 5} more` : '';
-            topNotices.push(`[note: skipped ${engineDown.length} unconverted Office document${engineDown.length === 1 ? '' : 's'} because the Office engine is not running: ${shown}${more}. Ask the user to click "Start engine" in Settings > Workspace > Office Documents to include them.]`);
+            topNotices.push(`[note: skipped ${engineDown.length} unconverted Office document${engineDown.length === 1 ? '' : 's'} because LibreOffice is not available on the server: ${shown}${more}. Ask the user to install LibreOffice or start server.py with --soffice-path to include them.]`);
         }
         if (other.length > 0) {
             const shown = other.slice(0, 5).map(e => `${e.fp} (${e.reason})`).join('; ');

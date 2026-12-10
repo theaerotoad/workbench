@@ -2538,32 +2538,14 @@ async function switchTab(tabId, opts = {}) {
                 const name = tabId.split('/').pop();
                 const st = window.officeHost.getStatus();
                 const viewerOpts = { ...opts, loadingText: `Converting ${name} with LibreOffice…` };
-                // Even if the engine is offline, try: a cached conversion still opens.
+                // Conversion happens on server.py; a cached conversion still opens without it.
                 if (st.engine !== 'ready') {
                     viewerOpts.errorAction = {
-                        label: st.installed ? 'Start Office engine' : 'How to install',
-                        run: () => {
-                            const cur = window.officeHost.getStatus();
-                            if (!cur.installed) {
-                                window.showToast?.(`Run: ${window.officeHost.INSTALL_HINT}, then restart server.py`, 'info', 8000);
-                                window.officeHost.refreshManifest?.();
-                                return;
-                            }
-                            window.officeHost.startEngine();
-                            window.pdfViewer.showStatusMessage?.('Starting Office engine…');
-                            const off = window.officeHost.onStatus((s) => {
-                                if (state.activeTab !== tabId) { off(); return; }
-                                if (s.engine === 'ready') {
-                                    off();
-                                    try { window.pdfViewer.close(tabId); } catch (_) {}
-                                    switchTab(tabId);
-                                } else if (s.engine === 'error') {
-                                    window.pdfViewer.showStatusMessage?.(`Office engine error: ${s.message || 'unknown'}`, { error: true });
-                                } else {
-                                    const pct = s.percent ? ` ${Math.round(s.percent)}%` : '';
-                                    window.pdfViewer.showStatusMessage?.(`Office engine: ${s.message || s.engine}${pct}`);
-                                }
-                            });
+                        label: 'Retry',
+                        run: async () => {
+                            await window.officeHost.refreshStatus?.();
+                            try { window.pdfViewer.close(tabId); } catch (_) {}
+                            switchTab(tabId);
                         }
                     };
                 }

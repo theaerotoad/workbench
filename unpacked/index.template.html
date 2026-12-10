@@ -358,17 +358,13 @@
                                     <span id="settings-office-status" class="dim" style="font-size: 12px;">Not installed</span>
                                 </div>
                                 <div class="settings-field-row" style="display:flex; gap:8px; flex-wrap:wrap;">
-                                    <button type="button" id="settings-office-start" class="pill-btn" title="Open the Office engine helper tab (must stay open while converting)">
-                                        <span class="icon" style="font-size:14px;">play_arrow</span>
-                                        <span>Start engine</span>
-                                    </button>
                                     <button type="button" id="settings-office-clear" class="pill-btn" title="Delete all cached Office → PDF conversions">
                                         <span class="icon" style="font-size:14px;">delete_sweep</span>
                                         <span>Clear converted cache</span>
                                     </button>
                                 </div>
                                 <div class="settings-field-row">
-                                    <span class="dim" style="font-size: 12px; line-height: 1.45;">Requires assets: <code>python3 scripts/fetch_assets.py fetch libreoffice</code>. The engine runs in a separate tab (about 240 MB download on first start, cached by the browser; up to about 1 GB RAM).</span>
+                                    <span class="dim" style="font-size: 12px; line-height: 1.45;">Requires LibreOffice on the machine running <code>server.py</code> (or start it with <code>--soffice-path</code>). Files up to 400 MB; conversion times out after 180 s.</span>
                                 </div>
                             </div>
                         </div>

@@ -9,18 +9,13 @@ function renderOfficeSettingsStatus() {
         return;
     }
     const s = oh.getStatus();
-    const ver = s.version ? ` v${s.version}` : '';
     let text;
-    if (!s.manifestLoaded) text = 'Checking assets…';
-    else if (!s.installed) text = 'Not installed';
-    else if (s.engine === 'ready') text = `Engine ready${ver}`;
-    else if (s.engine === 'loading') text = `Engine loading ${Math.round(s.percent || 0)}%${s.message ? ` · ${s.message}` : ''}`;
-    else if (s.engine === 'error') text = `Engine error: ${s.message || 'unknown'}`;
-    else text = `Installed${ver} · engine offline`;
+    if (!s.manifestLoaded) text = 'Checking server…';
+    else if (s.available) text = `Server conversion: LibreOffice ${s.version || '(version unknown)'}`;
+    else text = `LibreOffice not found on server: ${s.message || 'set --soffice-path'}`;
+    if (s.available && s.converting > 0) text += ` · ${s.message}`;
     if (!s.enabled) text += ' · viewing disabled';
     el.textContent = text;
-    const startBtn = document.getElementById('settings-office-start');
-    if (startBtn) startBtn.disabled = s.engine === 'ready' || s.engine === 'loading';
 }
 
 // --- applyConfigToUI.js ---
@@ -66,7 +61,7 @@ function applyConfigToUI() {
     setDuoSwitch(document.getElementById('settings-split-view'), AppConfig.get('split-view-enabled') === 'true');
     setDuoSwitch(document.getElementById('settings-office-viewer-enabled'), AppConfig.get('office-viewer-enabled', 'false') === 'true');
     renderOfficeSettingsStatus();
-    if (window.officeHost?.refreshManifest) window.officeHost.refreshManifest();
+    if (window.officeHost?.refreshStatus) window.officeHost.refreshStatus();
 
     const ce = document.getElementById('settings-compress-enabled');
     const ct = document.getElementById('settings-compress-threshold');
@@ -227,25 +222,9 @@ function applyConfigToUI() {
         window.initDuoSwitch('settings-office-viewer-enabled', (isOn) => {
             AppConfig.set('office-viewer-enabled', isOn ? 'true' : 'false');
             window.pdfHost?.clearCache?.();
-            window.officeHost?.refreshManifest?.();
+            window.officeHost?.refreshStatus?.();
             renderOfficeSettingsStatus();
         });
-        const officeStartBtn = document.getElementById('settings-office-start');
-        if (officeStartBtn) {
-            officeStartBtn.addEventListener('click', () => {
-                const st = window.officeHost?.getStatus?.();
-                if (!window.officeHost) {
-                    window.showToast?.('Office support module is not loaded.', 'error');
-                    return;
-                }
-                if (st && st.manifestLoaded && !st.installed) {
-                    window.showToast?.(`Office engine assets are not installed. Run: ${window.officeHost.INSTALL_HINT}, then restart server.py`, 'info', 8000);
-                    window.officeHost.refreshManifest?.();
-                    return;
-                }
-                window.officeHost.startEngine();
-            });
-        }
         const officeClearBtn = document.getElementById('settings-office-clear');
         if (officeClearBtn) {
             officeClearBtn.addEventListener('click', async () => {
