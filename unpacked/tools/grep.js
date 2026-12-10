@@ -74,6 +74,13 @@ const TOOL_META = {
             "type": "boolean",
             "default": true,
             "description": "Extract and search text inside .pdf files (results include page numbers as file.pdf:pN:line)."
+        },
+        {
+            "key": "searchOffice",
+            "label": "Search Office Documents",
+            "type": "boolean",
+            "default": true,
+            "description": "Also search converted text of Office documents when Office viewing is enabled (uses cached conversions; converts uncached files only if the engine is running)."
         }
     ]
 };
@@ -154,6 +161,7 @@ function buildContextHunks(totalLines, hitIndices, context) {
 
 const GREP_BINARY_EXT = /\.(png|jpg|jpeg|gif|ico|bmp|webp|tif|tiff|heic|avif|psd|zip|tar|gz|xz|bz2|zst|lzma|7z|rar|exe|dll|so|dylib|mp4|mkv|webm|mp3|m4a|aac|wav|flac|ogg|avi|mov|pyc|pyo|ttf|otf|woff|woff2|eot|sqlite|sqlite3|gguf|ggml|ppu|o|a|lib|class|jar|wasm|node|swf|iso|apk|dmg|pkl|npy|npz|parquet|onnx|safetensors|docx|xlsx|pptx|odt|ods|odp|mdb|accdb|dds|tga|pdb)$/i;
 const GREP_PDF_EXT = /\.pdf$/i;
+const GREP_OFFICE_EXT = /\.(docx?|xlsx?|pptx?|odt|ods|odp)$/i;
 
 function formatPageRanges(pageSet, maxRanges = 12) {
     const nums = Array.from(pageSet).sort((a, b) => a - b);
@@ -238,6 +246,11 @@ async function handler(args, api) {
     const maxPerFile = Number.isInteger(args.max_per_file) && args.max_per_file > 0 ? args.max_per_file : Infinity;
     const rawSearchPdfs = await api.getSetting('searchPdfs');
     const searchPdfs = (rawSearchPdfs === undefined ? true : !!rawSearchPdfs) && typeof api.pdfText === 'function';
+    const rawSearchOffice = await api.getSetting('searchOffice');
+    let officeOn = (rawSearchOffice === undefined ? true : !!rawSearchOffice) && typeof api.pdfText === 'function' && typeof api.officeStatus === 'function';
+    if (officeOn) {
+        try { officeOn = !!(await api.officeStatus())?.enabled; } catch (_) { officeOn = false; }
+    }
     const pathFilter = normalizePathPrefix(args.path);
     const includeFilter = compileIncludeFilter(args.include);
 
@@ -249,6 +262,13 @@ async function handler(args, api) {
     let skippedPdfsDisabled = 0;
 
     for (const fp of allFiles) {
+        if (GREP_OFFICE_EXT.test(fp)) {
+            // Office docs are searched via their converted PDF (file.docx:pN:line).
+            if (officeOn && (!pathFilter || underPrefix(fp)) && (!includeFilter || includeFilter(fp))) {
+                pdfCandidates.push(fp);
+            }
+            continue;
+        }
         if (GREP_BINARY_EXT.test(fp)) continue;
         if (pathFilter && !underPrefix(fp)) continue;
         if (includeFilter && !includeFilter(fp)) continue;
@@ -519,15 +539,35 @@ async function handler(args, api) {
     if (skippedPdfsDisabled > 0 && pathFilter && GREP_PDF_EXT.test(pathFilter)) {
         topNotices.push(`[note: PDF searching is disabled in grep settings (searchPdfs=false); enable it or use view_pdf(filepath="${pathFilter}").]`);
     }
-    if (skippedPdfErrors.length > 0) {
-        const shown = skippedPdfErrors.slice(0, 5).map(e => `${e.fp} (${e.reason})`).join('; ');
-        const more = skippedPdfErrors.length > 5 ? `; +${skippedPdfErrors.length - 5} more` : '';
-        topNotices.push(`[note: skipped ${skippedPdfErrors.length} unreadable PDF${skippedPdfErrors.length === 1 ? '' : 's'}: ${shown}${more}]`);
+    const skippedOfficeErrors = skippedPdfErrors.filter(e => GREP_OFFICE_EXT.test(e.fp));
+    const skippedRealPdfErrors = skippedPdfErrors.filter(e => !GREP_OFFICE_EXT.test(e.fp));
+    if (skippedRealPdfErrors.length > 0) {
+        const shown = skippedRealPdfErrors.slice(0, 5).map(e => `${e.fp} (${e.reason})`).join('; ');
+        const more = skippedRealPdfErrors.length > 5 ? `; +${skippedRealPdfErrors.length - 5} more` : '';
+        topNotices.push(`[note: skipped ${skippedRealPdfErrors.length} unreadable PDF${skippedRealPdfErrors.length === 1 ? '' : 's'}: ${shown}${more}]`);
+    }
+    if (skippedOfficeErrors.length > 0) {
+        const engineDown = skippedOfficeErrors.filter(e => /engine is not running/i.test(e.reason));
+        const other = skippedOfficeErrors.filter(e => !/engine is not running/i.test(e.reason));
+        if (engineDown.length > 0) {
+            const shown = engineDown.slice(0, 5).map(e => e.fp).join(', ');
+            const more = engineDown.length > 5 ? `, +${engineDown.length - 5} more` : '';
+            topNotices.push(`[note: skipped ${engineDown.length} unconverted Office document${engineDown.length === 1 ? '' : 's'} because the Office engine is not running: ${shown}${more}. Ask the user to click "Start engine" in Settings > Workspace > Office Documents to include them.]`);
+        }
+        if (other.length > 0) {
+            const shown = other.slice(0, 5).map(e => `${e.fp} (${e.reason})`).join('; ');
+            const more = other.length > 5 ? `; +${other.length - 5} more` : '';
+            topNotices.push(`[note: skipped ${other.length} unreadable Office document${other.length === 1 ? '' : 's'}: ${shown}${more}]`);
+        }
     }
     if (scannedPdfsNoHits.length > 0) {
         const shown = scannedPdfsNoHits.slice(0, 5).join(', ');
         const more = scannedPdfsNoHits.length > 5 ? `, +${scannedPdfsNoHits.length - 5} more` : '';
-        topNotices.push(`[note: ${scannedPdfsNoHits.length} PDF${scannedPdfsNoHits.length === 1 ? '' : 's'} had little/no extractable text (likely scanned): ${shown}${more}; inspect visually with view_pdf(..., mode="image").]`);
+        const viewTool = scannedPdfsNoHits.every(fp => GREP_OFFICE_EXT.test(fp)) ? 'view_office' : 'view_pdf';
+        topNotices.push(`[note: ${scannedPdfsNoHits.length} PDF${scannedPdfsNoHits.length === 1 ? '' : 's'} had little/no extractable text (likely scanned): ${shown}${more}; inspect visually with ${viewTool}(..., mode="image").]`);
+    }
+    if (matches.some(m => GREP_OFFICE_EXT.test(m.fp)) || fileGroups.some(g => GREP_OFFICE_EXT.test(g.fp))) {
+        topNotices.push('[note: Office document matches (file.docx:pN:line) refer to pages of the converted PDF; inspect them with view_office(filepath=..., pages="N") if that tool is installed.]');
     }
     if (truncated) {
         topNotices.push(filesOnly

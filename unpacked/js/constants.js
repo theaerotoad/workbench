@@ -40,7 +40,8 @@ const CONFIG_DEFAULTS = {
     'subagent-allow-parallel': 'false',
     'subagent-max-concurrent': '3',
     'subagent-max-turns': '15',
-    'subagent-timeout-sec': '600'
+    'subagent-timeout-sec': '600',
+    'office-viewer-enabled': 'false'
     };
 
 const CONFIG_FILE = '.agent/config.json';
@@ -155,7 +156,7 @@ const AppConfig = {
 const ATTACHMENTS_DIR = '.agent/attachments';
 const SKILLS_DIR = '.agent/skills';
 const BINARY_EXT_AMBIGUOUS = /\.(bin|dat|res|lps|obj|db|img|pb)$/i;
-const BINARY_EXT_DEFINITE = /\.(png|jpg|jpeg|gif|ico|bmp|webp|tif|tiff|heic|avif|psd|pdf|zip|tar|gz|xz|bz2|zst|lzma|7z|rar|exe|dll|so|dylib|mp4|mkv|webm|mp3|m4a|aac|wav|flac|ogg|avi|mov|pyc|pyo|ttf|otf|woff|woff2|eot|sqlite|sqlite3|gguf|ggml|ppu|o|a|lib|class|jar|wasm|node|swf|iso|apk|dmg|pkl|npy|npz|parquet|onnx|safetensors|docx|xlsx|pptx|odt|ods|odp|mdb|accdb|dds|tga|pdb)$/i;
+const BINARY_EXT_DEFINITE = /\.(png|jpg|jpeg|gif|ico|bmp|webp|tif|tiff|heic|avif|psd|pdf|zip|tar|gz|xz|bz2|zst|lzma|7z|rar|exe|dll|so|dylib|mp4|mkv|webm|mp3|m4a|aac|wav|flac|ogg|avi|mov|pyc|pyo|ttf|otf|woff|woff2|eot|sqlite|sqlite3|gguf|ggml|ppu|o|a|lib|class|jar|wasm|node|swf|iso|apk|dmg|pkl|npy|npz|parquet|onnx|safetensors|docx|xlsx|pptx|doc|xls|ppt|odt|ods|odp|mdb|accdb|dds|tga|pdb)$/i;
 const BINARY_MAGIC = [
     [0x89, 0x50, 0x4E, 0x47],                        // PNG
     [0xFF, 0xD8, 0xFF],                              // JPEG
@@ -171,7 +172,8 @@ const BINARY_MAGIC = [
     [0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6F, 0x72, 0x6D, 0x61, 0x74, 0x20, 0x33, 0x00], // SQLite
     [0x4F, 0x67, 0x67, 0x53],                        // OggS
     [0x66, 0x4C, 0x61, 0x43],                        // fLaC
-    [0x52, 0x49, 0x46, 0x46]                         // RIFF (wav, avi, webp)
+    [0x52, 0x49, 0x46, 0x46],                        // RIFF (wav, avi, webp)
+    [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] // OLE2 (doc/xls/ppt)
 ];
 const BUILTIN_TOOL_NAMES = ['read', 'edit', 'write', 'grep', 'find', 'rename', 'delete', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'map', 'changes', 'subagent'];
 const CLEARDATA_LS_KEYS = {
@@ -254,6 +256,15 @@ const FILE_ICON_MAP = {
     jpeg: { icon: 'image', color: 'var(--green)' },
     svg: { icon: 'image', color: 'var(--primary)' },
     pdf: { icon: 'picture_as_pdf', color: 'var(--red)' },
+    docx: { icon: 'description', color: 'var(--blue)' },
+    doc: { icon: 'description', color: 'var(--blue)' },
+    odt: { icon: 'description', color: 'var(--blue)' },
+    xlsx: { icon: 'table_chart', color: 'var(--green)' },
+    xls: { icon: 'table_chart', color: 'var(--green)' },
+    ods: { icon: 'table_chart', color: 'var(--green)' },
+    pptx: { icon: 'slideshow', color: 'var(--orange)' },
+    ppt: { icon: 'slideshow', color: 'var(--orange)' },
+    odp: { icon: 'slideshow', color: 'var(--orange)' },
     gguf: { icon: 'deployed_code', color: 'var(--primary)' },
     bin: { icon: 'deployed_code', color: 'var(--dim)' },
     exe: { icon: 'chat', color: 'var(--fg)' },
@@ -280,6 +291,7 @@ const IMAGE_FILE_EXT_RE = /\.(png|jpg|jpeg|gif|bmp|webp|svg|ico)$/i;
 const AUDIO_FILE_EXT_RE = /\.(mp3|ogg|oga|opus|m4a|aac|wav|flac|wma)$/i;
 const VIDEO_FILE_EXT_RE = /\.(mp4|m4v|webm|ogv|mov|avi|mkv)$/i;
 const MEDIA_FILE_EXT_RE = /\.(mp3|ogg|oga|opus|m4a|aac|wav|flac|wma|mp4|m4v|webm|ogv|mov|avi|mkv)$/i;
+const OFFICE_FILE_EXT_RE = /\.(docx?|xlsx?|pptx?|odt|ods|odp)$/i;
 const IMG_ZOOM_MAX = 8;
 const IMG_ZOOM_MIN = 0.2;
 const IMG_ZOOM_STEP_PCT = 20;
@@ -886,6 +898,11 @@ const TOOL_API_METHODS = {
             return { error: 'ERROR: PDF host module is not loaded.' };
         }
         return await window.pdfHost.pdfContactSheet(fp, pages, opts || {}, runEntry?.abortCtrl?.signal);
+    },
+    officeStatus: async () => {
+        return window.officeHost && typeof window.officeHost.getStatus === 'function'
+            ? window.officeHost.getStatus()
+            : { enabled: false, installed: false, engine: 'unavailable' };
     },
     readFileBytes: async (toolName, [fp]) => {
         const MAX_BYTES = 64 * 1024 * 1024; // 64 MB
@@ -1804,6 +1821,7 @@ window.IMG_ZOOM_MAX = IMG_ZOOM_MAX;
 window.IMG_ZOOM_MIN = IMG_ZOOM_MIN;
 window.IMG_ZOOM_STEP_PCT = IMG_ZOOM_STEP_PCT;
 window.MEDIA_FILE_EXT_RE = MEDIA_FILE_EXT_RE;
+window.OFFICE_FILE_EXT_RE = OFFICE_FILE_EXT_RE;
 window.IMPLICIT_DIR_PATTERNS = IMPLICIT_DIR_PATTERNS;
 window.INTERACTIVE_TOOL_TIMEOUT_MS = INTERACTIVE_TOOL_TIMEOUT_MS;
 window.LANG_MAP = LANG_MAP;
@@ -1863,5 +1881,5 @@ window.viewersDefaults = viewersDefaults;
 window.VIRTUAL_AGENT_FILES = VIRTUAL_AGENT_FILES;
 
 export {
-    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE, toolsDefaults, viewersDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, DEFAULT_VIEWERS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, newViewerDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, TOOLS_DIR, VIEWERS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
+    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE, toolsDefaults, viewersDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, DEFAULT_VIEWERS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, OFFICE_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, newViewerDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, TOOLS_DIR, VIEWERS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
 };

@@ -8,6 +8,7 @@ import hashlib
 import time
 import json
 import asyncio
+import mimetypes
 from starlette.applications import Starlette
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
@@ -30,6 +31,70 @@ from state_api import make_state_routes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("unified_server")
+
+# Browsers require exact MIME types for WebAssembly streaming compile and ES modules.
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("text/javascript", ".mjs")
+
+
+class ScopedIsolationHeaders:
+    """Pure-ASGI middleware adding cross-origin isolation headers ONLY to
+    selected path prefixes (the Office engine page and the shared assets).
+
+    The main app must stay non-isolated (it loads CDN scripts, Google Fonts,
+    data: workers and sandboxed iframes), so nothing else is touched.
+    Also hides dot-prefixed names under /assets/ (e.g. .tmp staging dirs).
+    """
+
+    def __init__(self, app, prefixes=("/jsutils/office_engine/", "/assets/"), assets_prefix="/assets/"):
+        self.app = app
+        self.prefixes = tuple(prefixes)
+        self.assets_prefix = assets_prefix
+
+    @staticmethod
+    def _is_hidden_asset(rel):
+        return any(part.startswith(".") for part in rel.split("/") if part)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path") or ""
+        if path.startswith(self.assets_prefix) and self._is_hidden_asset(path[len(self.assets_prefix):]):
+            await Response("Not Found", status_code=404)(scope, receive, send)
+            return
+
+        isolate = path.startswith(self.prefixes) or path.rstrip("/") == "/jsutils/office_engine"
+        if path == "/api/assets":
+            cache = "no-cache"
+        elif path.startswith(self.assets_prefix):
+            rel = path[len(self.assets_prefix):].split("/")
+            # /assets/<pack>/<version>/<file...> is versioned -> immutable
+            cache = "public, max-age=31536000, immutable" if len(rel) >= 3 and all(rel[:3]) else "no-cache"
+        elif isolate:
+            cache = "no-cache"
+        else:
+            cache = None
+
+        if not isolate and cache is None:
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message):
+            if message.get("type") == "http.response.start":
+                headers = [(k, v) for (k, v) in message.get("headers", [])
+                           if not (cache and k.lower() == b"cache-control")]
+                if isolate:
+                    headers.append((b"cross-origin-opener-policy", b"same-origin"))
+                    headers.append((b"cross-origin-embedder-policy", b"require-corp"))
+                    headers.append((b"cross-origin-resource-policy", b"same-origin"))
+                if cache:
+                    headers.append((b"cache-control", cache.encode("latin1")))
+                message = dict(message)
+                message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 def create_webdav_app(root_path: str):
     """
@@ -60,6 +125,7 @@ def create_app(
     sync_secrets=False,
     max_record_mb=64,
     skills_dir=None,
+    assets_dir=None,
 ):
     routes = []
 
@@ -561,7 +627,41 @@ def create_app(
     routes.append(Route("/api/jsutils", list_jsutils, methods=["GET"]))
     routes.append(Route("/api/tools", list_jsutils, methods=["GET"]))
     routes.append(Route("/api/viewers", list_viewers, methods=["GET"]))
+    # Office engine helper page (cross-origin isolated by ScopedIsolationHeaders).
+    # Mounted with html=True so /jsutils/office_engine/ serves index.html.
+    office_engine_path = os.path.join(jsutils_path, "office_engine")
+    if os.path.isdir(office_engine_path):
+        routes.append(Mount("/jsutils/office_engine", app=StaticFiles(directory=office_engine_path, html=True), name="office_engine"))
     routes.append(Mount("/jsutils", app=StaticFiles(directory=jsutils_path), name="jsutils"))
+
+    # 2.5.0 Shared runtime assets (large optional packs fetched by scripts/fetch_assets.py)
+    assets_path = os.path.abspath(os.path.expanduser(
+        assets_dir
+        or os.environ.get("WORKBENCH_ASSETS_DIR")
+        or os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+    ))
+    logger.info(f"Shared assets directory: {assets_path} (served at /assets, manifest at /api/assets)")
+
+    async def list_assets(request: Request):
+        manifest_fp = os.path.join(assets_path, "manifest.json")
+        if not os.path.isfile(manifest_fp):
+            return JSONResponse({"schema": 1, "packs": {}, "baseUrl": "/assets/"})
+        try:
+            with open(manifest_fp, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("manifest is not a JSON object")
+        except Exception as e:
+            logger.error(f"Failed to read assets manifest: {e}")
+            return JSONResponse({"error": f"invalid assets manifest: {e}"}, status_code=500)
+        data.setdefault("schema", 1)
+        data.setdefault("packs", {})
+        data["baseUrl"] = "/assets/"
+        return JSONResponse(data)
+
+    routes.append(Route("/api/assets", list_assets, methods=["GET"]))
+    if os.path.isdir(assets_path):
+        routes.append(Mount("/assets", app=StaticFiles(directory=assets_path), name="assets"))
 
     # 2.5.1 Skills Directory API (read-only; enabled via --skills-dir)
     MAX_SKILL_MD_BYTES = 256 * 1024
@@ -756,6 +856,10 @@ def create_app(
     app = Starlette(debug=True, routes=routes)
     app.state.state_store = state_store
     app.state.lease_manager = lease_manager
+    app.state.assets_dir = assets_path
+
+    # Cross-origin isolation ONLY for the Office engine page + shared assets.
+    app.add_middleware(ScopedIsolationHeaders)
     
     # Global CORS (Catches OPTIONS requests before they hit specific mounts)
     app.add_middleware(
@@ -779,6 +883,7 @@ def main():
     parser.add_argument("--data-dir", type=str, default=None, help="Directory for persistent SQLite state storage (enables server sync)")
     parser.add_argument("--sync-secrets", action="store_true", default=False, help="Allow syncing model API keys and WebDAV passwords to the server")
     parser.add_argument("--max-record-mb", type=int, default=64, help="Maximum decompressed size of a single stored record in MB (default: 64)")
+    parser.add_argument("--assets-dir", type=str, default=None, help="Shared runtime assets directory (default: $WORKBENCH_ASSETS_DIR or <server dir>/assets)")
     parser.add_argument("--skills-dir", type=str, default=None, help="Directory of available skills to import into workspaces (each subdirectory with a SKILL.md becomes a skill)")
     
     args = parser.parse_args()
@@ -792,6 +897,7 @@ def main():
         sync_secrets=args.sync_secrets,
         max_record_mb=args.max_record_mb,
         skills_dir=args.skills_dir,
+        assets_dir=args.assets_dir,
     )
 
     logger.info(f"Starting Unified Server on http://{args.host}:{args.port}")

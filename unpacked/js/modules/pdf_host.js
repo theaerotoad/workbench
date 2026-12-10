@@ -275,7 +275,45 @@ function tagStageError(stage, err) {
     return err;
 }
 
+// ---------------------------------------------------------------------------
+// Source providers: let other modules (e.g. office_host.js) supply PDF bytes for
+// non-PDF paths. A provider is {id, match(fp)->bool, resolve(fp, password, resolveRaw)}
+// and resolve() returns {key, size, readBytes} or {error}. All PDF consumers
+// (viewer, view_pdf API, grep) go through resolvePdfSource, so they work unchanged.
+// ---------------------------------------------------------------------------
+const _sourceProviders = [];
+
+function registerPdfSourceProvider(provider) {
+    if (!provider || typeof provider.id !== 'string' || typeof provider.match !== 'function' || typeof provider.resolve !== 'function') {
+        throw new Error('registerSourceProvider: expected {id, match(fp), resolve(fp, password, resolveRaw)}');
+    }
+    const idx = _sourceProviders.findIndex(p => p.id === provider.id);
+    if (idx >= 0) _sourceProviders.splice(idx, 1, provider);
+    else _sourceProviders.push(provider);
+    clearPdfCache();
+    return () => {
+        const i = _sourceProviders.indexOf(provider);
+        if (i >= 0) { _sourceProviders.splice(i, 1); clearPdfCache(); }
+    };
+}
+
 async function resolvePdfSource(fp, password) {
+    for (const p of _sourceProviders) {
+        let matched = false;
+        try { matched = !!p.match(fp); } catch (_) { matched = false; }
+        if (!matched) continue;
+        try {
+            const res = await p.resolve(fp, password, resolveRawFileSource);
+            return res || { error: `ERROR: ${fp} could not be resolved by the '${p.id}' source provider.` };
+        } catch (e) {
+            const msg = e?.message || String(e);
+            return { error: msg.startsWith('ERROR:') ? msg : `ERROR: ${msg}` };
+        }
+    }
+    return resolveRawFileSource(fp, password);
+}
+
+async function resolveRawFileSource(fp, password) {
     const meta = window.registry?.meta?.[fp] || null;
     const cachedVal = window.registry?.files?.[fp];
     const wsKey = (window.rootHandle && typeof window.wsStorageName === 'function')
@@ -1089,9 +1127,10 @@ const pdfHost = {
     pdfRenderPage,
     pdfContactSheet,
     openPdfForViewer,
-    clearCache: clearPdfCache
+    clearCache: clearPdfCache,
+    registerSourceProvider: registerPdfSourceProvider
 };
 
 window.pdfHost = pdfHost;
 
-export { pdfHost, pdfInfo, pdfText, pdfRenderPage, pdfContactSheet, openPdfForViewer, clearPdfCache };
+export { pdfHost, pdfInfo, pdfText, pdfRenderPage, pdfContactSheet, openPdfForViewer, clearPdfCache, registerPdfSourceProvider };

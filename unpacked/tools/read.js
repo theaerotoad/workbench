@@ -245,6 +245,9 @@ async function handler(args, api) {
         if (/\.pdf$/i.test(fp)) {
             return fail(api, fp, `${fp} is a PDF file and cannot be read as plain text. Use view_pdf(filepath="${fp}") instead.`);
         }
+        if (/\.(docx?|xlsx?|pptx?|odt|ods|odp)$/i.test(fp)) {
+            return fail(api, fp, `${fp} is an Office document and cannot be read as plain text. If the view_office tool is installed and Office viewing is enabled, use view_office(filepath="${fp}").`);
+        }
         return fail(api, fp, `${fp} is a binary file and cannot be read as text.`);
     }
 

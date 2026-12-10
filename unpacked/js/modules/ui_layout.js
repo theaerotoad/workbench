@@ -436,6 +436,14 @@ function updateDocumentControlBar(tabId, metaCtx) {
         iconName = 'picture_as_pdf';
         iconColor = 'var(--red, #f85149)';
         badgeText = meta && meta.size != null ? `PDF · ${formatFileSize(meta.size)}` : 'PDF';
+    } else if (isOfficeTab(tabId)) {
+        kind = 'pdf';
+        const meta = (typeof registry !== 'undefined' && registry && registry.meta) ? registry.meta[tabId] : null;
+        const vInfo = typeof getFileVisualInfo === 'function' ? getFileVisualInfo(tabId) : null;
+        iconName = (vInfo && vInfo.icon) || 'description';
+        iconColor = (vInfo && vInfo.color) || 'var(--blue)';
+        const ext = (tabId.split('.').pop() || '').toUpperCase();
+        badgeText = meta && meta.size != null ? `${ext} → PDF · ${formatFileSize(meta.size)}` : `${ext} → PDF`;
     }
 
     if (tabId.startsWith('attachment:')) {
@@ -2167,7 +2175,14 @@ function isPdfTab(tabId) {
         const att = state.attachmentStore[tabId.replace('attachment:', '')];
         return att && att.type === 'pdf';
     }
-    return /\.(pdf)$/i.test(tabId);
+    return /\.(pdf)$/i.test(tabId) || isOfficeTab(tabId);
+}
+
+// True for a workspace Office document tab (docx/xlsx/pptx/odt/...) that is shown
+// in the PDF viewer after LibreOffice conversion (only when the feature is enabled).
+function isOfficeTab(tabId) {
+    return typeof tabId === 'string' && !!tabId && !tabId.startsWith('attachment:')
+        && !!window.officeHost?.isEnabled?.() && !!window.officeHost?.isOfficePath?.(tabId);
 }
 
 // Hide the in-tab media (audio/video) viewer surface and save the current
@@ -2494,6 +2509,65 @@ async function switchTab(tabId, opts = {}) {
             updateDocumentControlBar(tabId, metaCtx);
             if (typeof window.pdfViewer !== 'undefined' && window.pdfViewer && window.pdfViewer.open) {
                 window.pdfViewer.open(tabId, opts);
+            }
+            return;
+        }
+
+        // ---- Office routing (LibreOffice WASM -> PDF, shown in the PDF viewer) ----
+        if (isOfficeTab(tabId) && !opts.viewerId) {
+            monacoContainer.style.display = 'none';
+            htmlPreviewFrame.style.display = 'none';
+            const mdContainer3 = document.getElementById('markdown-preview-container');
+            if (mdContainer3) mdContainer3.style.display = 'none';
+            editorBinaryNotice.style.display = 'none';
+            editorImagePreview.style.display = 'none';
+            showImgZoomBar(false);
+            hideFileTypeSurface();
+            hideMediaSurface();
+
+            const pdfCtrl = document.getElementById('doc-bar-pdf-controls');
+            const pdfContainer = document.getElementById('pdf-viewer-container');
+            if (pdfContainer) pdfContainer.style.display = 'flex';
+            if (pdfCtrl) pdfCtrl.style.display = 'inline-flex';
+
+            const metaCtx = { kind: 'pdf' };
+            _tabDocMetaCache.set(tabId, metaCtx);
+            updateDocumentControlBar(tabId, metaCtx);
+
+            if (typeof window.pdfViewer !== 'undefined' && window.pdfViewer && window.pdfViewer.open) {
+                const name = tabId.split('/').pop();
+                const st = window.officeHost.getStatus();
+                const viewerOpts = { ...opts, loadingText: `Converting ${name} with LibreOffice…` };
+                // Even if the engine is offline, try: a cached conversion still opens.
+                if (st.engine !== 'ready') {
+                    viewerOpts.errorAction = {
+                        label: st.installed ? 'Start Office engine' : 'How to install',
+                        run: () => {
+                            const cur = window.officeHost.getStatus();
+                            if (!cur.installed) {
+                                window.showToast?.(`Run: ${window.officeHost.INSTALL_HINT}, then restart server.py`, 'info', 8000);
+                                window.officeHost.refreshManifest?.();
+                                return;
+                            }
+                            window.officeHost.startEngine();
+                            window.pdfViewer.showStatusMessage?.('Starting Office engine…');
+                            const off = window.officeHost.onStatus((s) => {
+                                if (state.activeTab !== tabId) { off(); return; }
+                                if (s.engine === 'ready') {
+                                    off();
+                                    try { window.pdfViewer.close(tabId); } catch (_) {}
+                                    switchTab(tabId);
+                                } else if (s.engine === 'error') {
+                                    window.pdfViewer.showStatusMessage?.(`Office engine error: ${s.message || 'unknown'}`, { error: true });
+                                } else {
+                                    const pct = s.percent ? ` ${Math.round(s.percent)}%` : '';
+                                    window.pdfViewer.showStatusMessage?.(`Office engine: ${s.message || s.engine}${pct}`);
+                                }
+                            });
+                        }
+                    };
+                }
+                window.pdfViewer.open(tabId, viewerOpts);
             }
             return;
         }

@@ -137,6 +137,13 @@ function describeToolAction(name, args) {
             const suffix = parts.length ? ` (${parts.join(', ')})` : '';
             return `View PDF ${args.filepath || ''}${suffix}`;
         }
+        case 'view_office': {
+            const parts = [];
+            if (args.pages) parts.push(`pages ${args.pages}`);
+            if (args.mode && args.mode !== 'text') parts.push(`mode=${args.mode}`);
+            const suffix = parts.length ? ` (${parts.join(', ')})` : '';
+            return `View Office ${args.filepath || ''}${suffix}`;
+        }
         case 'subagent': {
             const act = (args.action || 'run').toLowerCase();
             if (act === 'status') return `Check subagent status${args.subagent_id ? ` (${args.subagent_id})` : ''}`;

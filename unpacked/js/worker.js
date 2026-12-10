@@ -75,6 +75,7 @@ async function runTool(runId, toolMeta, args) {
         pdfText: (fp, opts) => callApi(runId, 'pdfText', [fp, opts || {}]),
         pdfRenderPage: (fp, pageNum, opts) => callApi(runId, 'pdfRenderPage', [fp, pageNum, opts || {}]),
         pdfContactSheet: (fp, pages, opts) => callApi(runId, 'pdfContactSheet', [fp, pages || [], opts || {}]),
+        officeStatus: () => callApi(runId, 'officeStatus', []),
         writeFile: (fp, content) => callApi(runId, 'writeFile', [fp, content]),
         renameFile: (oldPath, newPath) => callApi(runId, 'renameFile', [oldPath, newPath]),
         deleteFile: (fp, opts) => callApi(runId, 'deleteFile', [fp, opts || {}]),

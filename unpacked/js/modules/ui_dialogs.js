@@ -1,3 +1,28 @@
+// --- renderOfficeSettingsStatus.js ---
+// Office Documents settings status line (Settings > Workspace > Office Documents).
+function renderOfficeSettingsStatus() {
+    const el = document.getElementById('settings-office-status');
+    if (!el) return;
+    const oh = window.officeHost;
+    if (!oh || typeof oh.getStatus !== 'function') {
+        el.textContent = 'Office support module not loaded';
+        return;
+    }
+    const s = oh.getStatus();
+    const ver = s.version ? ` v${s.version}` : '';
+    let text;
+    if (!s.manifestLoaded) text = 'Checking assets…';
+    else if (!s.installed) text = 'Not installed';
+    else if (s.engine === 'ready') text = `Engine ready${ver}`;
+    else if (s.engine === 'loading') text = `Engine loading ${Math.round(s.percent || 0)}%${s.message ? ` · ${s.message}` : ''}`;
+    else if (s.engine === 'error') text = `Engine error: ${s.message || 'unknown'}`;
+    else text = `Installed${ver} · engine offline`;
+    if (!s.enabled) text += ' · viewing disabled';
+    el.textContent = text;
+    const startBtn = document.getElementById('settings-office-start');
+    if (startBtn) startBtn.disabled = s.engine === 'ready' || s.engine === 'loading';
+}
+
 // --- applyConfigToUI.js ---
 function applyConfigToUI() {
     const themeSelect = document.getElementById('settings-ui-theme');
@@ -39,6 +64,9 @@ function applyConfigToUI() {
     setDuoSwitch(document.getElementById('settings-editor-word-wrap'), AppConfig.get('editor-word-wrap') === 'true');
     setDuoSwitch(document.getElementById('settings-show-code-preview'), AppConfig.get('show-code-preview', 'true') !== 'false');
     setDuoSwitch(document.getElementById('settings-split-view'), AppConfig.get('split-view-enabled') === 'true');
+    setDuoSwitch(document.getElementById('settings-office-viewer-enabled'), AppConfig.get('office-viewer-enabled', 'false') === 'true');
+    renderOfficeSettingsStatus();
+    if (window.officeHost?.refreshManifest) window.officeHost.refreshManifest();
 
     const ce = document.getElementById('settings-compress-enabled');
     const ct = document.getElementById('settings-compress-threshold');
@@ -196,6 +224,38 @@ function applyConfigToUI() {
             AppConfig.set('subagent-allow-parallel', isOn ? 'true' : 'false');
             syncSubagentParallelUI(isOn);
         });
+        window.initDuoSwitch('settings-office-viewer-enabled', (isOn) => {
+            AppConfig.set('office-viewer-enabled', isOn ? 'true' : 'false');
+            window.pdfHost?.clearCache?.();
+            window.officeHost?.refreshManifest?.();
+            renderOfficeSettingsStatus();
+        });
+        const officeStartBtn = document.getElementById('settings-office-start');
+        if (officeStartBtn) {
+            officeStartBtn.addEventListener('click', () => {
+                const st = window.officeHost?.getStatus?.();
+                if (!window.officeHost) {
+                    window.showToast?.('Office support module is not loaded.', 'error');
+                    return;
+                }
+                if (st && st.manifestLoaded && !st.installed) {
+                    window.showToast?.(`Office engine assets are not installed. Run: ${window.officeHost.INSTALL_HINT}, then restart server.py`, 'info', 8000);
+                    window.officeHost.refreshManifest?.();
+                    return;
+                }
+                window.officeHost.startEngine();
+            });
+        }
+        const officeClearBtn = document.getElementById('settings-office-clear');
+        if (officeClearBtn) {
+            officeClearBtn.addEventListener('click', async () => {
+                if (!window.officeHost) return;
+                await window.officeHost.clearCache();
+                window.showToast?.('Cleared converted Office documents cache.', 'success');
+            });
+        }
+        // Listen on window directly so this works even if office_host.js loads after us.
+        window.addEventListener('office-engine-status', () => renderOfficeSettingsStatus());
     }
 
     const clearDataBtn = document.getElementById('btn-clear-data');

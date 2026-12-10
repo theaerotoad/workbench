@@ -25,6 +25,7 @@ const SUBAGENT_EXPLORE_ALLOWLIST = new Set([
     'map',
     'changes',
     'view_pdf',
+    'view_office',
     'preview_image',
     'contact_sheet',
     'load_skill',

@@ -51,3 +51,21 @@ Each active writer tab keeps one SSE stream open for lease revocation (and WebDA
 ## License
 
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+
+## Optional: Office document viewing
+
+Office files (docx, doc, xlsx, xls, pptx, ppt, odt, ods, odp) can be opened in the PDF viewer. LibreOffice (WebAssembly) converts them to PDF in the browser. Viewing is off by default.
+
+1. **Fetch the converter (once, ~240 MB):**
+   `python3 scripts/fetch_assets.py fetch libreoffice`
+   - `--assets-dir DIR` or `WORKBENCH_ASSETS_DIR` sets the shared assets directory (default `workbench/assets`).
+   - Offline machines: download `@matbee/libreoffice-converter-<ver>.tgz` elsewhere and pass `--from-tarball PATH`.
+   - `python3 scripts/fetch_assets.py list | verify | prune` manage installed packs.
+2. **Start the server:** `python3 server.py --static-dir unpacked --webdav-dir <ws>` (add `--assets-dir DIR` if you used a custom directory). `/api/assets` exposes the manifest; `/assets/` serves the files.
+3. **Install the tool:** Settings > Tools > browse, then install `view_office` from `/api/jsutils`.
+4. **Enable it:** Settings > Workspace > Office Documents, switch on "Open Office files…", then click **Start engine**. Keep the helper tab open while converting. Converted PDFs are cached in the browser, so they still open and search after the tab closes.
+5. **Why a separate tab:** the converter needs `SharedArrayBuffer`, which requires cross-origin isolation (COOP/COEP). The main app can't be isolated, so only `/jsutils/office_engine/` and `/assets/` get those headers.
+   - Memory: up to about 1 GB while converting.
+   - Licence: the converter is MPL-2.0. `LICENSE` and `NOTICE*` files are kept in the pack directory.
+
+`grep` also searches converted Office text (`file.docx:pN:line`) when the feature is enabled. `read` redirects Office files to `view_office`.

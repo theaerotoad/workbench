@@ -339,6 +339,40 @@
                             </div>
                         </div>
 
+                        <div class="settings-panel-group" id="settings-office-group">
+                            <div class="settings-panel-header">
+                                <span class="icon">description</span>
+                                <span>Office Documents</span>
+                            </div>
+                            <div class="settings-panel-body">
+                                <div class="settings-field-row">
+                                    <div class="duo-switch-row">
+                                        <span class="duo-switch-label">Open Office files (docx/xlsx/pptx/odt…) in the PDF viewer</span>
+                                        <div class="tri-switch duo-switch" id="settings-office-viewer-enabled">
+                                            <button type="button" class="tri-btn off active off" data-val="off">off</button>
+                                            <button type="button" class="tri-btn on" data-val="on">on</button>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="settings-field-row">
+                                    <span id="settings-office-status" class="dim" style="font-size: 12px;">Not installed</span>
+                                </div>
+                                <div class="settings-field-row" style="display:flex; gap:8px; flex-wrap:wrap;">
+                                    <button type="button" id="settings-office-start" class="pill-btn" title="Open the Office engine helper tab (must stay open while converting)">
+                                        <span class="icon" style="font-size:14px;">play_arrow</span>
+                                        <span>Start engine</span>
+                                    </button>
+                                    <button type="button" id="settings-office-clear" class="pill-btn" title="Delete all cached Office → PDF conversions">
+                                        <span class="icon" style="font-size:14px;">delete_sweep</span>
+                                        <span>Clear converted cache</span>
+                                    </button>
+                                </div>
+                                <div class="settings-field-row">
+                                    <span class="dim" style="font-size: 12px; line-height: 1.45;">Requires assets: <code>python3 scripts/fetch_assets.py fetch libreoffice</code>. The engine runs in a separate tab (about 240 MB download on first start, cached by the browser; up to about 1 GB RAM).</span>
+                                </div>
+                            </div>
+                        </div>
+
                         <div class="settings-section-label">Danger Zone</div>
 
                         <div class="settings-panel-group" id="danger-zone-footer" style="border-color: rgba(224, 108, 117, 0.2); margin-bottom: 0;">
@@ -1542,6 +1576,7 @@
 
 <script type="module" src="./js/modules/pdf_host.js"></script>
 <script type="module" src="./js/modules/pdf_viewer.js"></script>
+<script type="module" src="./js/modules/office_host.js"></script>
 <script type="module" src="./js/modules/media_viewer.js"></script>
 <script type="module" src="./js/modules/viewers_registry.js"></script>
 <script type="module" src="./js/modules/viewer_host.js"></script>

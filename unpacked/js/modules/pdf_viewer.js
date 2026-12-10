@@ -839,6 +839,32 @@
     }
     function hideStatus() {
         if (statusEl) statusEl.classList.remove('visible');
+        removeStatusAction();
+    }
+    function removeStatusAction() {
+        if (!statusEl) return;
+        statusEl.querySelectorAll('.pdf-status-action').forEach(b => b.remove());
+    }
+    function addStatusAction(action) {
+        if (!statusEl || !action || typeof action.run !== 'function') return;
+        removeStatusAction();
+        const inner = statusEl.querySelector('.pdf-viewer-status-inner') || statusEl;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pdf-status-action';
+        btn.textContent = action.label || 'Retry';
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            try { action.run(); } catch (err) { console.warn('[pdfViewer] status action failed', err); }
+        });
+        inner.appendChild(btn);
+    }
+    // Public: show a (non-blocking) status overlay message, e.g. Office engine progress.
+    function showStatusMessage(text, { error = false } = {}) {
+        if (!statusEl) return;
+        showStatus(String(text || ''));
+        statusEl.classList.toggle('error', !!error);
     }
 
     // ---------------- lifecycle ----------------
@@ -901,7 +927,9 @@
         containerEl.style.display = 'flex';
         viewportEl.innerHTML = '';
         intersecting.clear();
-        showStatus('Opening ' + fp.split('/').pop() + '…');
+        removeStatusAction();
+        if (statusEl) statusEl.classList.remove('error');
+        showStatus(opts.loadingText || ('Opening ' + fp.split('/').pop() + '…'));
 
         const res = await window.pdfHost.openPdfForViewer(fp, { password: vs.password });
         if (vs.closed) {
@@ -916,6 +944,9 @@
         if (res.error) {
             setStatus(res.error.replace(/^ERROR:\s*/i, ''));
             statusEl.classList.add('error');
+            if (opts.errorAction && typeof opts.errorAction.run === 'function') {
+                addStatusAction(opts.errorAction);
+            }
             return;
         }
         statusEl.classList.remove('error');
@@ -1252,7 +1283,8 @@
         toggleOutline,
         openFind,
         closeFind,
-        isPdfPath
+        isPdfPath,
+        showStatusMessage
     };
 
     window.pdfViewer = api;
