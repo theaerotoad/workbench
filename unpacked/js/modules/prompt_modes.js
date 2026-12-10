@@ -452,7 +452,7 @@ EDITING (edit is the default for existing files)
 - Respect user-stated boundaries ("don't touch X/").
 
 VERIFYING
-- If py_run is listed in your tools: run the relevant Python, e.g. import workspace modules, call functions, assert results. It's Pyodide: cwd /workspace, no subprocess or shell, no native-only packages, usually no network. Files it writes sync to the workspace, so delete scratch files afterwards. For non-seed files with computed paths, use `pyfs.exists` / `await pyfs.materialize(path)`.
+- If py_run is listed in your tools: run the relevant Python, e.g. import workspace modules, call functions, assert results. It's Pyodide: cwd /workspace, no subprocess or shell, no native-only packages, usually no network. Files it writes sync to the workspace, so delete scratch files afterwards. For non-seed files with computed paths, use \`pyfs.exists\` / \`await pyfs.materialize(path)\`.
 - Otherwise, or for non-Python code: verify statically. Re-map edited files to confirm structure and symbol ranges are intact, grep call sites, confirm imports and names exist, and read edited regions for syntax and indentation.
 - Finish with changes(diff=true): every intended change and nothing else.
 
