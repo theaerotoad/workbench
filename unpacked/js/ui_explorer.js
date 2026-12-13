@@ -570,7 +570,22 @@ window.promptDialog = promptDialog;
             if (modalTitle) modalTitle.textContent = 'Connect WebDAV Workspace';
             connectBtn.textContent = 'Connect';
             if (saveBtn) saveBtn.style.display = 'none';
+            urlInput.value = '';
             urlInput.focus();
+            // Create mode: prefill this server's own WebDAV mount (when served by
+            // server.py with --webdav-dir) so the address isn't retyped per workspace.
+            // Cached/failed probe resolves '' quickly, leaving the field empty.
+            if (typeof window.getSuggestedWebDAVUrl === 'function') {
+                const urlAtOpen = urlInput;
+                Promise.resolve(window.getSuggestedWebDAVUrl())
+                    .then((suggested) => {
+                        if (!suggested) return;
+                        // Don't clobber a typed/pasted value or a switch to edit mode.
+                        if (editingWebDAVFolder || urlAtOpen.value.trim()) return;
+                        urlAtOpen.value = suggested;
+                    })
+                    .catch(() => { /* static build: leave empty */ });
+            }
         }
     }
     window.openWebDAVConfig = (folder) => open(folder);

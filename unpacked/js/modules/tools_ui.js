@@ -594,6 +594,10 @@ function setNewToolPane(pane) {
         } else {
             if (typeof renderGithubToolsList === 'function') renderGithubToolsList();
         }
+    } else if (pane === 'mcp') {
+        // Direct sub-tab clicks bypass the settings modal's tab hydration, so refresh
+        // the advertised server list here too (cached probe, no extra round-trips).
+        if (typeof renderMcpServersList === 'function') renderMcpServersList();
     }
 }
 
@@ -628,8 +632,462 @@ window.setToolSettingValue = setToolSettingValue;
 
 // --- MCP UI Handlers ---
 let mcpFetchedTools = [];
+// The advertised (--stdio-mcp-cfg) server matching the current SSE URL, if any.
+// Carries mount_path/env_keys/env_types so bundle creation can emit settings.
+let mcpActiveServer = null;
+// Second-click confirmation state for overwriting an existing bundle.
+let mcpBundleOverwriteArmed = { name: '', at: 0 };
 
-function generateMcpBundleJs(tools, url, bundleName) {
+// createToolFile only accepts /^[a-zA-Z_][a-zA-Z0-9_]*$/ (tools_registry.js), so
+// mount paths are sanitised rather than rejected.
+function sanitizeToolName(raw) {
+    let s = String(raw || '').trim().replace(/[^a-zA-Z0-9_]/g, '_');
+    if (/^[0-9]/.test(s)) s = '_' + s;
+    return s || 'mcp_tools';
+}
+
+// The path segment before a trailing '/sse' (e.g. '/qmd/sse' -> 'qmd'), or ''.
+function mountPathFromSseUrl(url) {
+    let p = '';
+    try {
+        p = new URL(String(url || ''), (typeof window !== 'undefined' ? window.location.origin : undefined)).pathname;
+    } catch (e) {
+        p = String(url || '');
+    }
+    p = p.replace(/\/+$/, '').replace(/\?[^?]*$/, '');
+    const segs = p.split('/').filter(Boolean);
+    if (segs.length && segs[segs.length - 1].toLowerCase() === 'sse') segs.pop();
+    return segs.length ? segs[segs.length - 1] : '';
+}
+
+// Bundle name for a fetched MCP server: explicit server name wins, then the URL's
+// mount segment, then the hostname — so the bundle matches its mount point.
+function deriveBundleName(url, serverName) {
+    const explicit = sanitizeToolName(serverName || '');
+    if (explicit && explicit !== 'mcp_tools') return explicit;
+    const mount = mountPathFromSseUrl(url);
+    const fromMount = sanitizeToolName(mount);
+    if (fromMount && fromMount !== 'mcp_tools') return fromMount;
+    try {
+        const host = sanitizeToolName(new URL(String(url || '')).hostname.replace(/\./g, '_'));
+        if (host && host !== 'mcp_tools') return host;
+    } catch (e) { /* fall through */ }
+    return 'mcp_tools';
+}
+
+// Existing bundle name for a mount (for the "already bundled" badge), else null.
+function existingBundleForServer(name) {
+    const key = sanitizeToolName(name || '');
+    if (!key) return null;
+    return (window.toolRegistry && window.toolRegistry[key]) ? key : null;
+}
+
+// Match an advertised server against a (possibly hand-typed) SSE URL.
+function findServerForUrl(servers, url) {
+    const list = Array.isArray(servers) ? servers : [];
+    if (!list.length || !url) return null;
+    let parsed;
+    try {
+        parsed = new URL(String(url), (typeof window !== 'undefined' ? window.location.origin : undefined));
+    } catch (e) {
+        return null;
+    }
+    for (const s of list) {
+        if (!s || !s.sse_path) continue;
+        if (parsed.pathname === s.sse_path) return s;
+    }
+    const seg = mountPathFromSseUrl(url);
+    if (seg) {
+        for (const s of list) {
+            if (s && (s.mount_path === seg || s.name === seg)) return s;
+        }
+    }
+    return null;
+}
+
+// Resolve a possibly-relative SSE URL to absolute. MUST only be called on the main
+// thread (at bundle creation time): a generated bundle runs inside a Web Worker, where
+// `window` does not exist and `self.location` is a blob: URL, so the emitted code can
+// never resolve a relative URL by itself.
+function absoluteUrlFromPage(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    try {
+        const base = (typeof window !== 'undefined' && window.location) ? window.location.href : undefined;
+        return new URL(s, base).href;
+    } catch (e) {
+        return s;
+    }
+}
+
+// Turn an advertised server's env map into generateMcpBundleJs() defs.
+function envDefsFromServer(server) {
+    if (!server || !Array.isArray(server.env_keys)) return [];
+    const types = (server.env_types && typeof server.env_types === 'object') ? server.env_types : {};
+    return server.env_keys
+        .filter(k => typeof k === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
+        .map(k => ({ key: k, type: types[k] === 'bool' ? 'boolean' : 'text' }));
+}
+
+// Advertised servers from GET /api/server/info ([] on a static build).
+let mcpAdvertisedServers = [];
+
+function setMcpStatus(msg, color) {
+    const statusEl = document.getElementById('mcp-server-status') || document.getElementById('newtool-mcp-status');
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.style.color = color || 'var(--dim)';
+}
+
+/**
+ * Fetch an MCP server's live tool list over SSE and render the bundle checkboxes.
+ * Extracted from the #mcp-server-connect click handler so the advertised-server rows
+ * can reuse the exact same flow (SSE `endpoint` event -> initialize -> tools/list).
+ * @param {string} url SSE endpoint URL
+ * @returns {Promise<boolean>} true when at least one tool was listed
+ */
+async function fetchMcpToolsFrom(url) {
+    const toolsContainer = document.getElementById('mcp-tools-container') || document.getElementById('newtool-mcp-tools-container');
+    const toolsList = document.getElementById('mcp-tools-list') || document.getElementById('newtool-mcp-tools-list');
+    const bundleNameInput = document.getElementById('mcp-bundle-name') || document.getElementById('newtool-mcp-bundle-name');
+
+    // Settle the (cached) server list first so a fetched URL can be attributed to the
+    // server it belongs to — that's what supplies env_keys for the generated settings.
+    if (typeof window.getServerInfo === 'function') {
+        const info = await window.getServerInfo();
+        mcpAdvertisedServers = (typeof window.getMcpServers === 'function') ? window.getMcpServers(info) : [];
+    }
+
+    // Resolved by whichever terminal path runs first (success, fail(), or the timeout),
+    // so callers can await the whole handshake instead of just its setup.
+    let resolveDone = null;
+    const done = new Promise((resolve) => { resolveDone = resolve; });
+    const finish = (ok) => {
+        refreshMcpServerBadges();
+        if (resolveDone) resolveDone(ok);
+        return ok;
+    };
+
+    const rawUrl = String(url || '').trim();
+    if (!rawUrl) {
+        setMcpStatus('Please enter a URL.', 'var(--red)');
+        return finish(false);
+    }
+
+    setMcpStatus('Connecting to MCP SSE endpoint...');
+    if (toolsContainer) toolsContainer.style.display = 'none';
+    mcpFetchedTools = [];
+
+    let es;
+    try {
+        es = new EventSource(rawUrl);
+    } catch (err) {
+        setMcpStatus('Failed to connect: ' + err.message, 'var(--red)');
+        return finish(false);
+    }
+
+    let settled = false;
+    let timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { es.close(); } catch (e) { /* ignore */ }
+        setMcpStatus('Timeout waiting for endpoint event. Is the server running?', 'var(--red)');
+        finish(false);
+    }, 10000);
+
+    const fail = (msg) => {
+        clearTimeout(timeout);
+        if (settled) return;
+        settled = true;
+        try { es.close(); } catch (e) { /* ignore */ }
+        setMcpStatus(msg, 'var(--red)');
+        finish(false);
+    };
+
+    let messageId = 1;
+    let targetUrl = "";
+
+    es.onerror = () => {
+        fail('EventSource error. Could not connect (check CORS or server status).');
+    };
+
+    // Absolute origin for the relative POST endpoint the server sends back. base-relative
+    // so a typed path like '/qmd/sse' works too (new URL(rawUrl) alone would throw).
+    const sseOrigin = (() => {
+        try {
+            return new URL(rawUrl, (typeof window !== 'undefined') ? window.location.href : undefined).origin;
+        } catch (e) {
+            return (typeof window !== 'undefined') ? window.location.origin : '';
+        }
+    })();
+
+    es.addEventListener("endpoint", async (event) => {
+        clearTimeout(timeout);
+        targetUrl = event.data;
+        if (targetUrl.startsWith('/')) {
+            targetUrl = sseOrigin + targetUrl;
+        } else if (!targetUrl.startsWith('http')) {
+            targetUrl = sseOrigin + '/' + targetUrl;
+        }
+
+        setMcpStatus('Discovered POST endpoint. Initializing...');
+
+        try {
+            const initPayload = {
+                jsonrpc: "2.0",
+                id: messageId,
+                method: "initialize",
+                params: {
+                    protocolVersion: "2024-11-05",
+                    capabilities: {},
+                    clientInfo: { name: "ion-bundled-tool", version: "1.0.0" }
+                }
+            };
+            const res = await fetch(targetUrl, {
+                method: 'POST',
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(initPayload)
+            });
+            if (!res.ok) throw new Error('Init HTTP POST failed: ' + res.status);
+            // The endpoint event arrived; keep watching for the tools/list reply.
+            clearTimeout(timeout);
+            timeout = setTimeout(() => {
+                fail('Timeout waiting for the tools/list response.');
+            }, 15000);
+        } catch (e) {
+            fail('Init POST exception: ' + e.message);
+        }
+    });
+
+    es.onmessage = async (event) => {
+        try {
+            const data = JSON.parse(event.data);
+
+            if (data.id === messageId) {
+                if (data.error) {
+                    return fail("MCP Init Error: " + (data.error.message || "Unknown error"));
+                }
+
+                setMcpStatus('Initialized. Fetching tools list...');
+
+                await fetch(targetUrl, {
+                    method: 'POST',
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })
+                });
+
+                const callPayload = {
+                    jsonrpc: "2.0",
+                    id: messageId + 1,
+                    method: "tools/list",
+                    params: {}
+                };
+
+                await fetch(targetUrl, {
+                    method: 'POST',
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(callPayload)
+                });
+            }
+            else if (data.id === messageId + 1) {
+                clearTimeout(timeout);
+                if (settled) return;
+                settled = true;
+                try { es.close(); } catch (e) { /* ignore */ }
+                if (data.error) {
+                    setMcpStatus("MCP Server Error: " + (data.error.message || "Unknown error"), 'var(--red)');
+                    return finish(false);
+                }
+
+                mcpFetchedTools = data.result?.tools || [];
+                if (mcpFetchedTools.length === 0) {
+                    setMcpStatus("Connected, but no tools found on this server.", 'var(--yellow)');
+                    return finish(false);
+                }
+
+                setMcpStatus(`Found ${mcpFetchedTools.length} tools.`, 'var(--green)');
+
+                if (toolsList) {
+                    toolsList.innerHTML = '';
+                    mcpFetchedTools.forEach((t, i) => {
+                        const row = document.createElement('label');
+                        row.className = 'mcp-tool-item';
+                        row.style.display = 'flex';
+                        row.style.alignItems = 'flex-start';
+                        row.style.gap = '8px';
+                        row.style.padding = '6px';
+                        row.style.borderBottom = '1px solid var(--border)';
+                        row.style.cursor = 'pointer';
+
+                        const cb = document.createElement('input');
+                        cb.type = 'checkbox';
+                        cb.value = i;
+                        cb.checked = true;
+                        cb.style.marginTop = '3px';
+
+                        const desc = document.createElement('div');
+                        desc.style.display = 'flex';
+                        desc.style.flexDirection = 'column';
+
+                        const name = document.createElement('div');
+                        name.textContent = t.name;
+                        name.style.fontWeight = '600';
+                        name.style.fontSize = '12px';
+                        name.style.color = 'var(--fg)';
+
+                        const text = document.createElement('div');
+                        text.textContent = t.description || 'No description';
+                        text.style.fontSize = '11px';
+                        text.style.color = 'var(--dim)';
+
+                        desc.appendChild(name);
+                        desc.appendChild(text);
+                        row.appendChild(cb);
+                        row.appendChild(desc);
+
+                        toolsList.appendChild(row);
+                    });
+                }
+
+                if (toolsContainer) toolsContainer.style.display = 'block';
+
+                // Remember this server so re-opening the pane, and a later Create Bundle,
+                // agree on the URL/mount name and its env var list.
+                try {
+                    localStorage.setItem('mcp_last_url', rawUrl);
+                    localStorage.setItem('mcp_last_server', mountPathFromSseUrl(rawUrl));
+                } catch (e) { /* ignore */ }
+                mcpActiveServer = findServerForUrl(mcpAdvertisedServers, rawUrl);
+                if (bundleNameInput) {
+                    const cur = bundleNameInput.value.trim();
+                    if (mcpActiveServer && (!cur || cur === 'mcp_tools')) {
+                        // Mount-point name becomes the default without clobbering a typed name.
+                        bundleNameInput.value = sanitizeToolName(mcpActiveServer.mount_path || mcpActiveServer.name);
+                    } else if (!cur) {
+                        bundleNameInput.value = deriveBundleName(rawUrl, '');
+                    }
+                }
+                mcpBundleOverwriteArmed = { name: '', at: 0 };
+                finish(true);
+                resolveDone = null;
+                return;
+            }
+        } catch(e) {}
+    };
+
+    return done;
+}
+
+// Re-render the bundled/not-bundled badges without re-hitting the network.
+function refreshMcpServerBadges() {
+    const listEl = document.getElementById('mcp-servers-list');
+    if (!listEl) return;
+    listEl.querySelectorAll('[data-mcp-mount]').forEach((el) => {
+        const existing = existingBundleForServer(el.getAttribute('data-mcp-mount'));
+        el.textContent = existing ? `already bundled as ${existing}` : 'not bundled';
+        el.style.color = existing ? 'var(--green)' : 'var(--dim)';
+    });
+}
+
+/**
+ * Render the "Available MCP Servers" list from GET /api/server/info. Hidden entirely
+ * when no server.py is serving an MCP config (static single-file build).
+ */
+async function renderMcpServersList() {
+    const container = document.getElementById('mcp-servers-container');
+    const listEl = document.getElementById('mcp-servers-list');
+    if (!container || !listEl) return;
+
+    let info = null;
+    if (typeof window.getServerInfo === 'function') {
+        try { info = await window.getServerInfo(); } catch (e) { info = null; }
+    }
+    mcpAdvertisedServers = (typeof window.getMcpServers === 'function') ? window.getMcpServers(info) : [];
+
+    if (!mcpAdvertisedServers.length) {
+        container.style.display = 'none';
+        listEl.innerHTML = '';
+        return;
+    }
+
+    container.style.display = '';
+    listEl.innerHTML = '';
+    const chip = 'display:inline-block; font-family:var(--font-mono, monospace); font-size:10px; padding:1px 5px; margin:1px 3px 1px 0; border:1px solid var(--border); border-radius:3px; background:var(--bg-input); color:var(--dim);';
+
+    for (const server of mcpAdvertisedServers) {
+        if (!server || !server.sse_path) continue;
+        const row = document.createElement('div');
+        row.className = 'mcp-tool-item';
+        row.style.display = 'flex';
+        row.style.alignItems = 'center';
+        row.style.gap = '8px';
+        row.style.padding = '6px';
+        row.style.borderBottom = '1px solid var(--border)';
+
+        const envKeys = Array.isArray(server.env_keys) ? server.env_keys : [];
+        const envHTML = envKeys.length
+            ? envKeys.map(k => `<span class="mcp-env-chip" style="${chip}">${escapeHTML(String(k))}</span>`).join('')
+            : '<span class="dim" style="font-size:10px;">no env vars</span>';
+
+        const infoDiv = document.createElement('div');
+        infoDiv.style.display = 'flex';
+        infoDiv.style.flexDirection = 'column';
+        infoDiv.style.gap = '2px';
+        infoDiv.style.minWidth = '0';
+        infoDiv.style.flex = '1';
+        infoDiv.innerHTML = `
+            <div style="font-weight:600; font-size:12px; color:var(--fg);">${escapeHTML(String(server.mount_path || server.name || ''))}</div>
+            <div style="font-family:var(--font-mono, monospace); font-size:10px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">GET ${escapeHTML(String(server.sse_path))}</div>
+            <div>${envHTML}</div>`;
+
+        const badge = document.createElement('span');
+        badge.className = 'dim';
+        badge.style.fontSize = '10px';
+        badge.style.whiteSpace = 'nowrap';
+        badge.setAttribute('data-mcp-mount', String(server.mount_path || server.name || ''));
+
+        const fetchBtn = document.createElement('button');
+        fetchBtn.type = 'button';
+        fetchBtn.className = 'btn-confirm primary';
+        fetchBtn.style.cssText = 'padding:3px 10px; font-size:11px; flex:0 0 auto;';
+        fetchBtn.textContent = 'Fetch';
+        fetchBtn.title = `Fetch tools from ${server.sse_path} and name the bundle "${server.mount_path || server.name}"`;
+        fetchBtn.addEventListener('click', async () => {
+            const urlInput = document.getElementById('mcp-server-url') || document.getElementById('newtool-mcp-url');
+            const bundleNameInput = document.getElementById('mcp-bundle-name') || document.getElementById('newtool-mcp-bundle-name');
+            const sseUrl = window.location.origin + server.sse_path;
+            if (urlInput) urlInput.value = sseUrl;
+            const name = sanitizeToolName(server.mount_path || server.name || '');
+            if (bundleNameInput && name) bundleNameInput.value = name;
+            try {
+                localStorage.setItem('mcp_last_url', sseUrl);
+                localStorage.setItem('mcp_last_server', String(server.mount_path || server.name || ''));
+            } catch (e) { /* ignore */ }
+            mcpActiveServer = server;
+            mcpBundleOverwriteArmed = { name: '', at: 0 };
+            await fetchMcpToolsFrom(sseUrl);
+        });
+
+        row.appendChild(infoDiv);
+        row.appendChild(badge);
+        row.appendChild(fetchBtn);
+        listEl.appendChild(row);
+    }
+    refreshMcpServerBadges();
+}
+
+// --- AST_EXPORTS_START ---
+window.sanitizeToolName = sanitizeToolName;
+window.deriveBundleName = deriveBundleName;
+window.mountPathFromSseUrl = mountPathFromSseUrl;
+window.envDefsFromServer = envDefsFromServer;
+window.absoluteUrlFromPage = absoluteUrlFromPage;
+window.fetchMcpToolsFrom = fetchMcpToolsFrom;
+window.renderMcpServersList = renderMcpServersList;
+window.refreshMcpServerBadges = refreshMcpServerBadges;
+// --- AST_EXPORTS_END ---
+
+function generateMcpBundleJs(tools, url, bundleName, envDefs) {
     const enumNames = tools.map(t => t.name);
     const descLines = ["Provides multiplexed access to the following MCP capabilities:"];
     
@@ -639,11 +1097,52 @@ function generateMcpBundleJs(tools, url, bundleName) {
         if (t.inputSchema) descLines.push(`Arguments Schema: ${JSON.stringify(t.inputSchema)}`);
     }
     const fullDesc = descLines.join('\n');
+    // envDefs: [{ key, type }] naming the variables declared in the server's
+    // --stdio-mcp-cfg 'env' map. They become per-workspace TOOL_META.settings
+    // (text/boolean), edited in Settings -> Security & Tools and sent to the server
+    // as ?env.KEY=value on the SSE connection. Blank = keep the YAML default.
+    const cleanEnvDefs = (Array.isArray(envDefs) ? envDefs : [])
+        .filter(d => d && typeof d.key === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(d.key))
+        .map(d => ({ key: d.key, type: d.type === 'boolean' ? 'boolean' : 'text' }));
+    // A 'boolean' TOOL_META.setting normalises its default to !!raw.default (see
+    // normalizeToolSetting), so an untouched switch would resolve to false and silently
+    // override a YAML 'True'. Boolean env vars therefore get a tri-state select whose
+    // first option means "don't send anything"; string vars are a text field where blank
+    // means the same thing. (Server env *values* are never sent to the browser, so the
+    // real default can't be mirrored here.)
+    const BOOL_DEFAULT_OPT = '(server default)';
+    const settingDefs = cleanEnvDefs.map(d => (d.type === 'boolean')
+        ? {
+            key: d.key,
+            label: d.key,
+            type: 'select',
+            options: [BOOL_DEFAULT_OPT, 'true', 'false'],
+            default: BOOL_DEFAULT_OPT,
+            description: `MCP env override for ${d.key} — keep "${BOOL_DEFAULT_OPT}" to use the server's value`
+        }
+        : {
+            key: d.key,
+            label: d.key,
+            type: 'text',
+            default: '',
+            description: `MCP env override for ${d.key} (server default applies if left blank)`
+        });
+    // The emitted code runs in a Web Worker (no `window`, and `self.location` is a blob:
+    // URL), so every URL it needs is resolved to absolute HERE, on the main thread.
+    const sseUrlAbs = absoluteUrlFromPage(url);
+    let mcpOriginAbs = '';
+    try { mcpOriginAbs = new URL(sseUrlAbs).origin; } catch (e) { mcpOriginAbs = ''; }
+    const envNames = cleanEnvDefs.map(d => d.key).join(', ');
+    const settingsField = settingDefs.length ? `,\n    settings: ${JSON.stringify(settingDefs)}` : '';
+    const envHeader = envNames ? `// env: ${envNames} (per-workspace overrides — edit in Settings -> Security & Tools)\n` : '';
+    const descWithEnv = envNames
+        ? (fullDesc + `\n\nEnv overrides (per-workspace tool settings, sent as ?env.KEY=value on the MCP SSE connection): ${envNames}.`)
+        : fullDesc;
     
-    return `// Auto-generated Ion tool bundle for MCP capabilities at ${url}
+    return `${envHeader}// Auto-generated Ion tool bundle for MCP capabilities at ${sseUrlAbs}
 const TOOL_META = {
     name: ${JSON.stringify(bundleName)},
-    description: ${JSON.stringify(fullDesc)},
+    description: ${JSON.stringify(descWithEnv)},
     parameters: {
         type: "object",
         properties: {
@@ -662,15 +1161,20 @@ const TOOL_META = {
     },
     modes: ["plan", "ask", "code"],
     permission: "ask",
-    toolBox: 1
+    toolBox: 1${settingsField}
 };
+
+const ENV_DEFS = ${JSON.stringify(cleanEnvDefs)};
 
 async function handler(args, api) {
     const updateStatus = (msg) => {
         if (typeof api?.setHeaderMsg === 'function') api.setHeaderMsg(msg);
     };
     
-    const mcpUrl = ${JSON.stringify(url)};
+    // Both baked absolute at creation time: this bundle runs in a Web Worker (no browser
+    // page globals, and self.location is a blob: URL), and api.httpPost rejects relative URLs.
+    const mcpUrl = ${JSON.stringify(sseUrlAbs)};
+    const mcpOrigin = ${JSON.stringify(mcpOriginAbs)};
     const toolName = args.tool_name;
     
     if (!toolName) {
@@ -681,10 +1185,36 @@ async function handler(args, api) {
 
     updateStatus("Connecting to " + toolName + " via MCP...");
 
+    // Browser env overrides ride on the SSE GET query string (the server spawns the
+    // stdio subprocess inside that GET, and EventSource cannot set headers). Only keys
+    // declared in the server config survive; the proxy rejects the rest by name.
+    return (async () => {
+    const qp = new URLSearchParams();
+    for (const d of ENV_DEFS) {
+        let v;
+        try {
+            v = (typeof api?.getSetting === 'function') ? await api.getSetting(d.key) : undefined;
+        } catch (e) { v = undefined; }
+        if (v === undefined || v === null) continue;
+        const s = String(v).trim();
+        if (!s) continue;
+        if (d.type === 'boolean') {
+            // Anything other than an explicit true/false (e.g. the "(server default)"
+            // option) means: send nothing and let the server config apply.
+            const low = s.toLowerCase();
+            if (low !== 'true' && low !== 'false') continue;
+            qp.set('env.' + d.key, low);
+        } else {
+            qp.set('env.' + d.key, s);
+        }
+    }
+    const qs = qp.toString();
+    const sseUrl = mcpUrl + (qs ? (mcpUrl.indexOf('?') === -1 ? '?' : '&') + qs : '');
+
     return new Promise((resolve) => {
         let es;
         try {
-            es = new EventSource(mcpUrl);
+            es = new EventSource(sseUrl);
         } catch (err) {
             return resolve("ERROR: Failed to instantiate EventSource: " + err.message);
         }
@@ -711,9 +1241,9 @@ async function handler(args, api) {
             const postEndpoint = event.data;
             targetUrl = postEndpoint;
             if (targetUrl.startsWith('/')) {
-                targetUrl = new URL(mcpUrl).origin + targetUrl;
+                targetUrl = mcpOrigin + targetUrl;
             } else if (!targetUrl.startsWith('http')) {
-                targetUrl = new URL(mcpUrl).origin + '/' + targetUrl;
+                targetUrl = mcpOrigin + '/' + targetUrl;
             }
 
             const initPayload = {
@@ -816,6 +1346,7 @@ async function handler(args, api) {
             } catch(e) {}
         };
     });
+    })();
 }
 `;
 }
@@ -875,196 +1406,23 @@ document.addEventListener('DOMContentLoaded', () => {
     const bundleNameInput = document.getElementById('mcp-bundle-name') || document.getElementById('newtool-mcp-bundle-name');
 
     if (connectBtn) {
-        connectBtn.addEventListener('click', () => {
-            const url = (urlInput ? urlInput.value.trim() : '');
-            if (!url) {
-                if (statusEl) {
-                    statusEl.textContent = 'Please enter a URL.';
-                    statusEl.style.color = 'var(--red)';
-                }
-                return;
+        connectBtn.addEventListener('click', async () => {
+            // Same routine the advertised-server rows use. A hand-typed URL is still
+            // authoritative, but attribute it to a config server when it matches one
+            // so the generated bundle can expose that server's env vars as settings.
+            const typed = urlInput ? urlInput.value.trim() : '';
+            mcpActiveServer = findServerForUrl(mcpAdvertisedServers, typed);
+            await fetchMcpToolsFrom(typed);
+        });
+    }
+
+    const serversRefreshBtn = document.getElementById('mcp-servers-refresh');
+    if (serversRefreshBtn) {
+        serversRefreshBtn.addEventListener('click', async () => {
+            if (typeof window.getServerInfo === 'function') {
+                try { await window.getServerInfo({ force: true }); } catch (e) { /* handled inside */ }
             }
-
-            if (statusEl) {
-                statusEl.textContent = 'Connecting to MCP SSE endpoint...';
-                statusEl.style.color = 'var(--dim)';
-            }
-            if (toolsContainer) toolsContainer.style.display = 'none';
-            mcpFetchedTools = [];
-
-            let es;
-            try {
-                es = new EventSource(url);
-            } catch (err) {
-                if (statusEl) {
-                    statusEl.textContent = 'Failed to connect: ' + err.message;
-                    statusEl.style.color = 'var(--red)';
-                }
-                return;
-            }
-
-            let timeout = setTimeout(() => {
-                es.close();
-                if (statusEl) {
-                    statusEl.textContent = 'Timeout waiting for endpoint event. Is the server running?';
-                    statusEl.style.color = 'var(--red)';
-                }
-            }, 10000);
-
-            let messageId = 1;
-            let targetUrl = "";
-
-            es.onerror = () => {
-                clearTimeout(timeout);
-                es.close();
-                if (statusEl) {
-                    statusEl.textContent = 'EventSource error. Could not connect (check CORS or server status).';
-                    statusEl.style.color = 'var(--red)';
-                }
-            };
-
-            es.addEventListener("endpoint", async (event) => {
-                clearTimeout(timeout);
-                targetUrl = event.data;
-                if (targetUrl.startsWith('/')) {
-                    targetUrl = new URL(url).origin + targetUrl;
-                } else if (!targetUrl.startsWith('http')) {
-                    targetUrl = new URL(url).origin + '/' + targetUrl;
-                }
-                
-                if (statusEl) statusEl.textContent = 'Discovered POST endpoint. Initializing...';
-
-                try {
-                    const initPayload = {
-                        jsonrpc: "2.0",
-                        id: messageId,
-                        method: "initialize",
-                        params: {
-                            protocolVersion: "2024-11-05",
-                            capabilities: {},
-                            clientInfo: { name: "ion-bundled-tool", version: "1.0.0" }
-                        }
-                    };
-                    const res = await fetch(targetUrl, {
-                        method: 'POST',
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify(initPayload)
-                    });
-                    if (!res.ok) throw new Error('Init HTTP POST failed: ' + res.status);
-                } catch (e) {
-                    es.close();
-                    if (statusEl) {
-                        statusEl.textContent = 'Init POST exception: ' + e.message;
-                        statusEl.style.color = 'var(--red)';
-                    }
-                }
-            });
-
-            es.onmessage = async (event) => {
-                try {
-                    const data = JSON.parse(event.data);
-                    
-                    if (data.id === messageId) {
-                        if (data.error) {
-                            es.close();
-                            if (statusEl) {
-                                statusEl.textContent = "MCP Init Error: " + (data.error.message || "Unknown error");
-                                statusEl.style.color = 'var(--red)';
-                            }
-                            return;
-                        }
-                        
-                        if (statusEl) statusEl.textContent = 'Initialized. Fetching tools list...';
-                        
-                        await fetch(targetUrl, {
-                            method: 'POST',
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })
-                        });
-                        
-                        const callPayload = {
-                            jsonrpc: "2.0",
-                            id: messageId + 1,
-                            method: "tools/list",
-                            params: {}
-                        };
-                        
-                        await fetch(targetUrl, {
-                            method: 'POST',
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify(callPayload)
-                        });
-                    }
-                    else if (data.id === messageId + 1) {
-                        es.close();
-                        if (data.error) {
-                            if (statusEl) {
-                                statusEl.textContent = "MCP Server Error: " + (data.error.message || "Unknown error");
-                                statusEl.style.color = 'var(--red)';
-                            }
-                            return;
-                        }
-                        
-                        mcpFetchedTools = data.result?.tools || [];
-                        if (mcpFetchedTools.length === 0) {
-                            if (statusEl) {
-                                statusEl.textContent = "Connected, but no tools found on this server.";
-                                statusEl.style.color = 'var(--yellow)';
-                            }
-                            return;
-                        }
-                        
-                        if (statusEl) {
-                            statusEl.textContent = `Found ${mcpFetchedTools.length} tools.`;
-                            statusEl.style.color = 'var(--green)';
-                        }
-                        
-                        if (toolsList) {
-                            toolsList.innerHTML = '';
-                            mcpFetchedTools.forEach((t, i) => {
-                                const row = document.createElement('label');
-                                row.className = 'mcp-tool-item';
-                                row.style.display = 'flex';
-                                row.style.alignItems = 'flex-start';
-                                row.style.gap = '8px';
-                                row.style.padding = '6px';
-                                row.style.borderBottom = '1px solid var(--border)';
-                                row.style.cursor = 'pointer';
-                                
-                                const cb = document.createElement('input');
-                                cb.type = 'checkbox';
-                                cb.value = i;
-                                cb.checked = true;
-                                cb.style.marginTop = '3px';
-                                
-                                const desc = document.createElement('div');
-                                desc.style.display = 'flex';
-                                desc.style.flexDirection = 'column';
-                                
-                                const name = document.createElement('div');
-                                name.textContent = t.name;
-                                name.style.fontWeight = '600';
-                                name.style.fontSize = '12px';
-                                name.style.color = 'var(--fg)';
-                                
-                                const text = document.createElement('div');
-                                text.textContent = t.description || 'No description';
-                                text.style.fontSize = '11px';
-                                text.style.color = 'var(--dim)';
-                                
-                                desc.appendChild(name);
-                                desc.appendChild(text);
-                                row.appendChild(cb);
-                                row.appendChild(desc);
-                                
-                                toolsList.appendChild(row);
-                            });
-                        }
-                        
-                        if (toolsContainer) toolsContainer.style.display = 'block';
-                    }
-                } catch(e) {}
-            };
+            if (typeof renderMcpServersList === 'function') await renderMcpServersList();
         });
     }
 
@@ -1083,10 +1441,51 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             
             const selectedTools = checkboxes.map(cb => mcpFetchedTools[parseInt(cb.value)]);
-            const bundleName = (bundleNameInput ? bundleNameInput.value.trim() : '') || 'mcp_tools';
             const url = (urlInput ? urlInput.value.trim() : '');
+            // Bundle name defaults to the server's mount path so the tool name and the
+            // mount point match; a name the user typed always wins.
+            const bundleName = sanitizeToolName(
+                (bundleNameInput && bundleNameInput.value.trim())
+                || deriveBundleName(url, (mcpActiveServer && mcpActiveServer.mount_path) || localStorage.getItem('mcp_last_server'))
+            );
+            if (bundleNameInput) bundleNameInput.value = bundleName;
+            if (!mcpActiveServer) mcpActiveServer = findServerForUrl(mcpAdvertisedServers, url);
+            const envDefs = envDefsFromServer(mcpActiveServer);
             
-            const jsSource = generateMcpBundleJs(selectedTools, url, bundleName);
+            // createToolFile refuses duplicates, so re-bundling the same mount needs an
+            // explicit second click (replace) instead of failing silently.
+            const alreadyExists = !!(window.toolRegistry && window.toolRegistry[bundleName]);
+            if (alreadyExists) {
+                const armedRecently = mcpBundleOverwriteArmed.name === bundleName
+                    && (Date.now() - mcpBundleOverwriteArmed.at) < 5000;
+                if (!armedRecently) {
+                    mcpBundleOverwriteArmed = { name: bundleName, at: Date.now() };
+                    const msg = `Bundle "${bundleName}" already exists — click again to overwrite.`;
+                    if (statusEl) {
+                        statusEl.textContent = msg;
+                        statusEl.style.color = 'var(--yellow)';
+                    } else if (typeof showToast === 'function') {
+                        showToast(msg, 'info');
+                    }
+                    return;
+                }
+                try {
+                    if (typeof window.deleteToolFile !== 'function') throw new Error('tool removal unavailable');
+                    await window.deleteToolFile(bundleName);
+                } catch (e) {
+                    const msg = `Could not replace "${bundleName}": ` + (e && e.message ? e.message : String(e));
+                    if (statusEl) {
+                        statusEl.textContent = msg;
+                        statusEl.style.color = 'var(--red)';
+                    }
+                    return;
+                }
+                mcpBundleOverwriteArmed = { name: '', at: 0 };
+            } else {
+                mcpBundleOverwriteArmed = { name: '', at: 0 };
+            }
+            
+            const jsSource = generateMcpBundleJs(selectedTools, url, bundleName, envDefs);
             
             const res = createToolFile(bundleName, jsSource);
             if (!res.ok) {
@@ -1106,6 +1505,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 if (typeof renderToolsList === 'function') renderToolsList();
                 if (typeof renderExplorerTree === 'function') renderExplorerTree();
+                if (typeof refreshMcpServerBadges === 'function') refreshMcpServerBadges();
             }
         });
     }

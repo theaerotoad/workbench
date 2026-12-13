@@ -164,6 +164,19 @@ Supported Setting Types
 | `"select"`  | `options` (`string[]`), `default` | `string`                                 |
 | `"model"`   | `default`                         | `string` (Model UUID from `models.json`) |
 
+Generated MCP bundles: when a bundle is created from a server advertised by `server.py`
+(`Settings → Tools & MCP → Connect MCP`, sourced from `--stdio-mcp-cfg`), every variable in
+that server's YAML `env:` map is emitted as a setting so the env can be edited per workspace in
+`Settings → Security & Tools` — `type: "text"` (`default: ""`) for string values, and a
+tri-state `type: "select"` with options `["(server default)", "true", "false"]` for booleans (a
+plain `"boolean"` setting would normalise its default to `false` and silently override a YAML
+`True`). The handler reads them with `api.getSetting(key)` and forwards only the overridden ones
+to the server as `?env.KEY=value` on the MCP SSE connection, where `mcp_proxy.py` merges them
+into the subprocess environment (allow-listed to the declared keys; blank / `(server default)`
+values are never sent, so the server's YAML default applies). Bundles created from a hand-typed
+URL declare no `settings` at all. Values persist in `localStorage` and `.agent/tools.json` — do
+not use this for secrets.
+
 6. The api Context Object
 
 The api argument passed to handler(args, api) exposes the following methods:

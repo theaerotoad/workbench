@@ -607,6 +607,19 @@
 
                         <!-- Sub-Pane: Connect MCP -->
                         <div id="newtool-col-mcp" class="newtool-pane" data-pane="mcp">
+                            <div id="mcp-servers-container" class="settings-panel-group" style="display:none; margin-bottom: 14px;">
+                                <div class="settings-panel-header" style="justify-content:space-between;">
+                                    <div style="display:flex; align-items:center; gap:6px;">
+                                        <span class="icon">dns</span><span>Available MCP Servers</span>
+                                    </div>
+                                    <button type="button" id="mcp-servers-refresh" class="vws-btn" style="padding:2px 8px; font-size:11px;" title="Re-scan the server config">Refresh</button>
+                                </div>
+                                <div class="settings-panel-body" style="padding:8px;">
+                                    <div id="mcp-servers-list" class="mcp-tools-list" style="max-height:180px; overflow-y:auto;"></div>
+                                    <div class="dim" style="font-size:10px; margin-top:6px; line-height:1.4;">Server list comes from <code>--stdio-mcp-cfg</code>. Fetching loads each server's live tool list; the bundle is named after the server's mount path. Env vars declared in the config become per-workspace settings (stored in <code>.agent/tools.json</code> &mdash; keep secrets out of them).</div>
+                                </div>
+                            </div>
+
                             <div class="settings-section-label">Server Connection</div>
                             <div class="settings-panel-group">
                                 <div class="settings-panel-header">
@@ -1579,6 +1592,7 @@
 <script type="module" src="./js/modules/viewers_ui.js"></script>
 <script type="module" src="./js/modules/skills_core.js"></script>
 <script type="module" src="./js/modules/skills_ui.js"></script>
+<script type="module" src="./js/modules/server_info.js"></script>
 <script type="module" src="./js/modules/settings_modal.js"></script>
 <script type="module" src="./js/ui_editor.js"></script>
 <script type="module" src="./js/ui_explorer.js"></script>

@@ -48,6 +48,45 @@ When `--data-dir` is enabled, each workspace allows one active writer at a time.
 Each active writer tab keeps one SSE stream open for lease revocation (and WebDAV workspaces keep an additional SSE stream for file-change events). Read-only tabs poll instead of holding a lease stream. Over plain HTTP/1.1, browsers limit concurrent connections to 6 per origin—if you regularly keep many tabs open at once, serve Workbench behind an HTTPS/HTTP/2 reverse proxy to lift that limit.
 
 
+## MCP tools (stdio servers bundled into the browser)
+
+`server.py` can expose stdio-based MCP servers over SSE (`--stdio-mcp-cfg mcp-example.yml`, see that file for the schema) and advertise them to the browser, so no SSE URL has to be typed by hand.
+
+`GET /api/server/info` (unauthenticated, like every other `/api/*` route here — it exposes mount names and env **key** names only, never values or absolute paths) answers:
+
+```json
+{
+  "apiVersion": 1,
+  "served": true,
+  "static_mode": "unpacked",
+  "webdav": { "enabled": true, "mount_path": "/webdav" },
+  "mcp_servers": [
+    {
+      "name": "qmd",
+      "mount_path": "qmd",
+      "sse_path": "/qmd/sse",
+      "messages_path": "/qmd/messages",
+      "env_keys": ["QMD_CONFIG", "QMD_DEEP", "QMD_XML"],
+      "env_types": { "QMD_CONFIG": "str", "QMD_DEEP": "bool", "QMD_XML": "bool" },
+      "env_defaults_redacted": true
+    }
+  ]
+}
+```
+
+UI flow: **Settings → Tools & MCP → Connect MCP** lists those servers under *Available MCP Servers*. Clicking **Fetch** fills the SSE URL (`http://host:5050/qmd/sse`), pre-fills the bundle name with the server's **mount path** (so the tool name matches its mount point), and lists the live tools for selection. **Create Bundle** writes `.agent/tools/<mount>.js`. `static_mode` is also what lets the *Connect WebDAV Workspace* dialog prefill `http://host:5050/webdav` for a new workspace. On a built single-file `index.html` the endpoint 404s and both affordances disappear silently.
+
+### Overriding MCP `env:` values from the browser
+
+Every key in a server's YAML `env:` map becomes a per-workspace tool setting (**Settings → Security & Tools → <bundle>**): a text field for string values, and a three-way dropdown for booleans — `(server default)` / `true` / `false`. At call time the bundle sends the *overridden* values as query parameters on the SSE connection — `GET /qmd/sse?env.QMD_CONFIG=/tmp/alt.yml&env.QMD_XML=false` — and `mcp_proxy.py` merges them into the subprocess environment.
+
+* **Allow-listed:** only keys already declared in that server's YAML `env:` map are accepted. Unknown `?env.X` keys are ignored and logged by name (`Ignored env override keys (not declared in config)`); applied keys are logged by name only, never by value.
+* **Defaults win:** an empty text field and the `(server default)` dropdown entry are not sent at all, so the YAML value still applies. The YAML *values* are never sent to the browser (only key names), which is why booleans offer "server default" instead of pre-selecting one. An explicitly sent empty value *is* an override to empty.
+* `--mcp-command` servers declare no env map, so all overrides for them are rejected.
+* Browser-side values are stored in `localStorage` and mirrored into `.agent/tools.json` (synced into the workspace, and to SQLite when `--data-dir` is used). Fine for paths and flags — **not** for API keys.
+
+This probe is a one-shot cached `GET`, not another SSE stream, so it does not consume any of the 6 HTTP/1.1 connections per origin mentioned above.
+
 ## License
 
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.

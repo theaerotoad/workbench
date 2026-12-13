@@ -102,6 +102,15 @@ function notifyTabActivated(tabId, opts = {}) {
                 window.renderGithubToolsList();
             }
         }
+        // Hydrate the Connect MCP sub-pane: last used SSE URL + servers advertised by
+        // server.py (the container stays hidden when there is no server / no MCP config).
+        const mcpUrlInput = document.getElementById('mcp-server-url');
+        if (mcpUrlInput && !mcpUrlInput.value) {
+            mcpUrlInput.value = localStorage.getItem('mcp_last_url') || '';
+        }
+        if (typeof window.renderMcpServersList === 'function') {
+            window.renderMcpServersList();
+        }
     } else if (tabId === 'viewers') {
         const subTab = (opts && opts.subTab) || (typeof window.getActiveViewerSettingsPane === 'function' ? window.getActiveViewerSettingsPane() : 'installed');
         if (typeof window.setViewerSettingsPane === 'function') {

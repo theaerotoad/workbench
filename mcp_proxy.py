@@ -17,6 +17,36 @@ class StdioToSSEProxy:
         self.command = command
         self.env = env or {}
         self.sessions = {}  # Maps session_id -> asyncio.subprocess.Process
+        # Allow-list for per-session (request-time) env overrides: only keys already
+        # declared in the YAML 'env' map may be overridden from the browser.
+        self.ENV_PREFIX = "env."
+        self.allowed_env_keys = {str(k) for k in self.env}
+
+    def _parse_env_overrides(self, query_params):
+        """Split '?env.KEY=value' params into accepted/rejected override keys.
+
+        Returns (overrides, rejected) where 'overrides' only contains keys present in
+        self.allowed_env_keys. Values are always strings (subprocess requirement) and
+        are never logged. Keys that don't carry the 'env.' prefix are ignored entirely
+        (e.g. 'sessionId' and other server params).
+        """
+        overrides, rejected = {}, []
+        try:
+            raw_keys = list(query_params.keys())
+        except Exception:
+            return overrides, rejected
+        for raw_key in raw_keys:
+            raw_key = str(raw_key)
+            if not raw_key.startswith(self.ENV_PREFIX):
+                continue
+            key = raw_key[len(self.ENV_PREFIX):]
+            if not key or key not in self.allowed_env_keys:
+                rejected.append(key)
+                continue
+            val = query_params.get(raw_key)
+            # An explicit empty value is a legitimate override ("set to empty").
+            overrides[key] = "" if val is None else str(val)
+        return overrides, rejected
 
     async def handle_sse(self, request: Request):
         session_id = str(uuid.uuid4())
@@ -26,6 +56,15 @@ class StdioToSSEProxy:
         if self.env:
             # Ensure all env values are strings (subprocess requires string values)
             merged_env.update({k: str(v) for k, v in self.env.items()})
+
+        # Per-session overrides from the SSE query string (the subprocess is spawned
+        # here, so this GET is the only request that can carry them).
+        overrides, rejected = self._parse_env_overrides(request.query_params)
+        if overrides:
+            merged_env.update(overrides)
+            logger.info(f"[{session_id}] Applying env overrides: {sorted(overrides)}")
+        if rejected:
+            logger.warning(f"[{session_id}] Ignored env override keys (not declared in config): {sorted(rejected)}")
 
         try:
             logger.info(f"[{session_id}] Spawning MCP stdio process: {' '.join(self.command)}")

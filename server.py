@@ -153,6 +153,8 @@ def create_app(
     routes.append(Route("/proxy", llm_proxy, methods=["GET", "POST", "PUT", "DELETE", "PATCH"]))
 
     # 1. MCP Stdio-to-SSE Proxy
+    # Advertised to the browser via GET /api/server/info (names/paths + env key names only).
+    mcp_servers = []
     if stdio_mcp_cfg and os.path.exists(stdio_mcp_cfg):
         logger.info(f"Loading dynamic MCP servers from {stdio_mcp_cfg}")
         try:
@@ -177,6 +179,17 @@ def create_app(
                     Route(f"/{mount_path}/sse", proxy.handle_sse, methods=["GET"]),
                     Route(f"/{mount_path}/messages", proxy.handle_messages, methods=["POST"])
                 ])
+                mcp_servers.append({
+                    "name": name,
+                    "mount_path": mount_path,
+                    "sse_path": f"/{mount_path}/sse",
+                    "messages_path": f"/{mount_path}/messages",
+                    "env_keys": sorted(str(k) for k in (env_vars or {})),
+                    "env_types": {str(k): ("bool" if isinstance(v, bool) else "str")
+                                  for k, v in (env_vars or {}).items()},
+                    # Env *values* are intentionally never sent to the client.
+                    "env_defaults_redacted": True,
+                })
         except Exception as e:
             logger.error(f"Failed to load stdio MCP config: {e}")
     elif mcp_command:
@@ -186,12 +199,22 @@ def create_app(
             Route("/mcp/sse", proxy.handle_sse, methods=["GET"]),
             Route("/mcp/messages", proxy.handle_messages, methods=["POST"])
         ])
+        mcp_servers.append({
+            "name": "mcp",
+            "mount_path": "mcp",
+            "sse_path": "/mcp/sse",
+            "messages_path": "/mcp/messages",
+            "env_keys": [],
+            "env_types": {},
+        })
     else:
         logger.info("No --stdio-mcp-cfg or --mcp-command provided; skipping MCP proxy endpoints.")
 
     # 2. WebDAV File Serving
     webdav_path = os.path.abspath(webdav_dir)
-    if os.path.exists(webdav_path):
+    # Reused by /api/server/info so the advertised mount can never drift from this check.
+    webdav_exists = os.path.exists(webdav_path)
+    if webdav_exists:
         logger.info(f"Configuring WebDAV for directory: {webdav_path} at /webdav")
         webdav_wsgi = create_webdav_app(webdav_path)
         # Wrap the synchronous WSGI app in Starlette's WSGIMiddleware (runs it in a threadpool)
@@ -579,6 +602,29 @@ def create_app(
     routes.append(Route("/api/jsutils", list_jsutils, methods=["GET"]))
     routes.append(Route("/api/tools", list_jsutils, methods=["GET"]))
     routes.append(Route("/api/viewers", list_viewers, methods=["GET"]))
+
+    # 2.4 Server capability probe — lets the static SPA discover what this host serves
+    # (dev/unpacked vs. single-file build, WebDAV mount, advertised stdio MCP servers).
+    # Exposes only relative mount paths and env *key* names: never env values, never
+    # absolute filesystem paths. Absent on a static build, so the client feature-detects.
+    async def server_info(request: Request):
+        try:
+            static_mode = "unpacked" if os.path.isdir(os.path.abspath(static_dir)) else "single-file"
+        except Exception:
+            static_mode = "single-file"
+        return JSONResponse({
+            "apiVersion": 1,
+            "served": True,
+            "static_mode": static_mode,
+            "webdav": {
+                "enabled": bool(webdav_exists),
+                "mount_path": "/webdav" if webdav_exists else None,
+            },
+            "mcp_servers": mcp_servers,
+        })
+
+    routes.append(Route("/api/server/info", server_info, methods=["GET"]))
+
     routes.append(Mount("/jsutils", app=StaticFiles(directory=jsutils_path), name="jsutils"))
 
     # 2.5.0 Office -> PDF conversion via server-side LibreOffice (see office_convert.py).

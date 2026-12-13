@@ -1,11 +1,27 @@
+# Stdio MCP servers exposed by server.py (--stdio-mcp-cfg).
+# Each entry is mounted at /<mount_path>/sse + /<mount_path>/messages and advertised to
+# the browser by GET /api/server/info (names, paths and env *key* names only — values are
+# never sent to the client).
 dynamic_servers:
   qmd:
     command: "/home/user/software/pyplayground/qmdpy/.venv/bin/python3"
     args: ["/home/user/software/pyplayground/qmdpy_share/qmd", "mcp"]
-    mount_path: "qmd" 
+    mount_path: "qmd"
+    # NOTE: arg_mode / arg_key are currently unused by server.py (dead config, kept for reference).
     # maps all trailing CLI arguments joined as a single string into "command"
     arg_mode: "joined_string"
     arg_key: "command"
+    # The values below are spawn-time DEFAULTS. Each declared key can additionally be
+    # overridden per-workspace from the UI: Settings -> Security & Tools -> <bundle>.
+    # A bundle created in Settings -> Tools & MCP -> Connect MCP exposes one setting per
+    # env key: a text field for strings (empty = not sent) and a three-way dropdown for
+    # booleans -- "(server default)" / "true" / "false" — where "(server default)" is not
+    # sent. So the default here still applies until you override it.
+    # Only keys declared in this map may be overridden —
+    # any other ?env.KEY is rejected by name. Overrides ride on GET /<mount>/sse as
+    # ?env.KEY=value and are logged by key only, never by value.
+    # Beware: browser-side values live in localStorage and .agent/tools.json, so keep
+    # real secrets out of them.
     env:
       QMD_CONFIG: "/home/user/software/pyplayground/qmdpy/example.yml"
       QMD_XML: True
