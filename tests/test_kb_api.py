@@ -260,6 +260,150 @@ class TestKbBuildInlining(unittest.TestCase):
         self.assertEqual([d["slug"] for d in docs], ["small"])
 
 
+class TestBodyAnchorSplicing(unittest.TestCase):
+    """Regression guard for the single-file build.
+
+    The bundled JS contains a literal '</body>' (modules/viewer_host.js builds a
+    viewer iframe srcdoc), so after step 2 inlines the bundle the FIRST '</body>'
+    in the working string sits inside a JS template literal. Inserting the KB
+    block there buried it inside <script type="module">, which made the browser
+    end the bundle at the block's own </script> and paint ~1.7k lines of
+    minified JS onto the page. These tests reproduce that without esbuild by
+    feeding a fake bundle that contains '</body>'.
+    """
+
+    TEMPLATE = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "unpacked", "index.template.html"
+    )
+    KB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "kb")
+
+    # A stand-in for esbuild's output: note the '</body>' inside a string literal.
+    FAKE_BUNDLE = (
+        "const srcdoc = `<!doctype html><html><body>viewer</body></html>`;\n"
+        "function tail(){return 1}"
+    )
+
+    @staticmethod
+    def _script_regions(doc):
+        """Model the HTML5 script-data rule: a <script>'s content ends at the
+        very next '</script'. Returns [(open_index, close_index), ...]."""
+        scan, regions = 0, []
+        while True:
+            s = doc.find("<script", scan)
+            if s < 0:
+                break
+            e = doc.find("</script", s)
+            e = e if e >= 0 else len(doc)
+            regions.append((s, e))
+            scan = e + 1
+        return regions
+
+    def setUp(self):
+        import importlib
+        self.build = importlib.import_module("build_esbuild")
+        self.temp_dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _write(self, name, text):
+        with open(os.path.join(self.temp_dir.name, name), "w") as f:
+            f.write(text)
+
+    def _pipeline(self, template):
+        """Steps 2 + 4 of build_with_esbuild, minus the esbuild subprocess."""
+        html = self.build.reserve_body_anchor(template)
+        html = self.build.splice_before_body(
+            html, "<script type=\"module\">\n" + self.FAKE_BUNDLE + "\n</script>\n"
+        )
+        html = self.build.inline_kb_docs(html, self.KB_DIR)
+        return self.build.drop_body_anchor(html)
+
+    def test_anchor_reserves_the_documents_body_only(self):
+        html = self.build.reserve_body_anchor(
+            "<html><body><p>x</p></body></html>"
+        )
+        self.assertEqual(html.count(self.build.BODY_MARKER), 1)
+        self.assertTrue(html.startswith("<html><body><p>x</p>" + self.build.BODY_MARKER))
+        self.assertEqual(self.build.drop_body_anchor(html), "<html><body><p>x</p></body></html>")
+
+    def test_anchor_survives_a_bundle_that_contains_body_close(self):
+        out = self._pipeline("<html><head></head><body>\n<div id=app></div>\n</body>\n</html>")
+        kb = out.find('<script id="kb-embedded"')
+        self.assertGreater(kb, -1)
+        trapped = any(s < kb < e for s, e in self._script_regions(out))
+        self.assertFalse(trapped, "KB block landed inside another <script>")
+
+    def test_bundle_text_is_not_poisoned_by_the_kb_block(self):
+        out = self._pipeline("<html><body></body></html>")
+        regions = dict(self._script_regions(out))
+        mod = out.find('<script type="module">')
+        self.assertIn(mod, regions)
+        bundle_text = out[mod + len('<script type="module">\n'):regions[mod]]
+        self.assertEqual(bundle_text, self.FAKE_BUNDLE + "\n")
+        self.assertNotIn("kb-embedded", bundle_text)
+
+    def test_generated_blocks_keep_script_order(self):
+        out = self._pipeline("<html><body></body></html>")
+        self.assertLess(out.find('<script type="module">'), out.find('<script id="kb-embedded"'))
+
+    def test_marker_is_absent_from_the_output(self):
+        out = self._pipeline("<html><body></body></html>")
+        self.assertNotIn("ION-BODY-END", out)
+
+    def test_kb_payload_parses_after_splicing(self):
+        import json
+        out = self._pipeline("<html><body></body></html>")
+        tag = '<script id="kb-embedded" type="application/json">'
+        start = out.index(tag) + len(tag)
+        raw = out[start:out.index("</script>", start)]
+        docs = json.loads(raw.replace("<\\/", "</"))["docs"]
+        self.assertEqual(len(docs), 6)
+
+    def test_html_comment_cannot_escape_the_script_state(self):
+        """'<!--' in script data puts the element in HTML's escaped state, where
+        </script> no longer terminates it and the rest of the page is swallowed."""
+        self._write("c.md", "---\ntitle: C\n---\nbefore <!-- hidden --> after")
+        out = self.build.inline_kb_docs("<html><body></body></html>", self.temp_dir.name)
+        start = out.index('type="application/json">') + len('type="application/json">')
+        raw = out[start:out.index("</script>", start)]
+        self.assertNotIn("<!--", raw)
+
+    def test_real_template_with_real_kb_and_a_hostile_bundle(self):
+        """End-to-end over the checked-in template + kb/, sans esbuild."""
+        if not os.path.exists(self.TEMPLATE):
+            self.skipTest("index.template.html not available")
+        with open(self.TEMPLATE, "r", encoding="utf-8") as f:
+            out = self._pipeline(f.read())
+        kb = out.find('<script id="kb-embedded"')
+        self.assertGreater(kb, -1)
+        self.assertFalse(
+            any(s < kb < e for s, e in self._script_regions(out)),
+            "KB block landed inside another <script>",
+        )
+        self.assertTrue(out.rstrip().endswith("</body>\n</html>"))
+
+
+class TestViewerSrcdocEscaping(unittest.TestCase):
+    """The viewer bootstrap srcdoc must not hand build_esbuild a real '</body>'."""
+
+    SRC = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..",
+        "unpacked", "js", "modules", "viewer_host.js"
+    )
+
+    def test_no_unescaped_body_or_html_close_in_module(self):
+        if not os.path.exists(self.SRC):
+            self.skipTest("viewer_host.js not available")
+        with open(self.SRC, "r", encoding="utf-8") as f:
+            text = f.read()
+        # Checked against the whole file, comments included: esbuild strips
+        # comments when minifying, but a raw close tag in a comment is a
+        # landmine waiting for the next build step that does not strip.
+        self.assertNotIn("</body>", text)
+        self.assertIn("<\\/body>", text)
+
+
 class TestKbContent(unittest.TestCase):
     """The shipped kb/ folder must satisfy the authoring convention."""
 

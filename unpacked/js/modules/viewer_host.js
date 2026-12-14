@@ -1208,8 +1208,20 @@ html, body {
     parent.postMessage({ __ionViewer: true, token: TOKEN, type: 'ready' }, '*');
 })();
 <\/script>
-</body>
-</html>`;
+<\/body>
+<\/html>`;
+    // NOTE: the escaped script tag above is load-bearing -- it stops this srcdoc
+    // from terminating the outer script element once this file is inlined into
+    // the single-file index.html, and esbuild preserves that escaping.
+    //
+    // The escaped body/html tags are belt-and-braces only. Verified against a
+    // real build: esbuild --minify normalises '<\/body>' back to a raw body
+    // close tag, so this file DOES still hand the bundle a literal one. What
+    // actually makes the single-file build correct is reserve_body_anchor() in
+    // build_esbuild.py, which splices generated blocks at the document's real
+    // body close tag instead of the first match. Keep these escapes anyway:
+    // they cost nothing, they hold for any un-minified build, and they document
+    // why the anchor must be reserved.
     }
 
     async function handleRpc(vs, method, args) {

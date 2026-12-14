@@ -9,6 +9,43 @@ import sys
 
 MAX_KB_FILE_BYTES = 512 * 1024
 
+# Placeholder for the document's real </body>, reserved before any generated
+# payload is inlined. See reserve_body_anchor() for why this exists.
+BODY_MARKER = '<!--ION-BODY-END-->'
+
+
+def reserve_body_anchor(html):
+    """Mark the document's real </body> once, up front, before any payload is
+    inlined; every generated block is then spliced in front of that marker.
+
+    Later steps must NOT search for '</body>' again. The bundled JS contains a
+    literal '</body>' (modules/viewer_host.js builds a viewer iframe srcdoc),
+    so once step 2 has inlined the bundle the FIRST '</body>' in the string is
+    inside a JS template literal, not the end of the document. Inserting there
+    buries the block inside the <script type="module"> element, which makes the
+    browser end the bundle at that block's </script> and dump the remaining
+    ~1.7k lines of minified JS onto the page.
+    """
+    marked, n = re.subn(r'(?i)</body\s*>', BODY_MARKER + '</body>', html, 1)
+    if not n:
+        print("  [WARN] template has no </body>; appending generated blocks at end")
+        return html + BODY_MARKER
+    return marked
+
+
+def splice_before_body(html, block):
+    """Insert a generated block just inside </body>, after any blocks already
+    spliced (so script order is preserved)."""
+    if BODY_MARKER in html:
+        return html.replace(BODY_MARKER, block + BODY_MARKER, 1)
+    # Fallback for html that never went through reserve_body_anchor().
+    return html.replace('</body>', block + '</body>', 1)
+
+
+def drop_body_anchor(html):
+    """Remove the marker; called once, immediately before writing the output."""
+    return html.replace(BODY_MARKER, '')
+
 
 def parse_kb_frontmatter(text):
     """Minimal mirror of unpacked/js/modules/skills_core.js parseFrontmatter():
@@ -89,17 +126,25 @@ def inline_kb_docs(html, kb_dir):
         return html
     payload = json.dumps({'generatedFrom': 'kb/', 'docs': docs}, ensure_ascii=True)
     # Same discipline as the tool inlining below: the payload must never be able
-    # to close its own tag or introduce a stray '<'.
+    # to close its own tag. '</' -> '<\/' keeps a literal '</script' out of it.
     payload = payload.replace('</', '<\\/')
+    # ...and a doc containing '<!--' would put the script element into HTML's
+    # "escaped" state, where </script> no longer terminates it and the rest of
+    # the page gets swallowed. \u0021 is '!', so the parsed text is unchanged.
+    payload = payload.replace('<!--', '<\\u0021--')
     block = ('<script id="kb-embedded" type="application/json">'
-             + payload + '</script>\n</body>')
+             + payload + '</script>\n')
     print(f"  [KB] Inlining {len(docs)} docs")
-    return html.replace('</body>', block, 1)
+    return splice_before_body(html, block)
 
 def build_with_esbuild(template_path, out_path, kb_dir=None):
     unpacked_dir = os.path.dirname(os.path.abspath(template_path))
     with open(template_path, 'r', encoding='utf-8') as f:
         html = f.read()
+
+    # Reserve the real </body> before anything is inlined, so steps 2 and 4 can
+    # splice without re-finding an anchor that generated content may contain.
+    html = reserve_body_anchor(html)
 
     print("🚀 Packing with esbuild...")
 
@@ -161,9 +206,12 @@ def build_with_esbuild(template_path, out_path, kb_dir=None):
                 check=True
             )
             bundled_js = result.stdout.strip()
-            # Insert the bundled JS right before </body> to ensure synchronous order and clean DOM parsing
-            bundle_tag = f'<script type="module">\n{bundled_js}\n</script>\n</body>'
-            html = html.replace('</body>', bundle_tag)
+            # Insert the bundled JS right before </body> to ensure synchronous order and clean DOM parsing.
+            # Splice at the reserved marker: bundled_js may itself contain
+            # '</body>' (see reserve_body_anchor), so '</body>' is not a safe
+            # search target here.
+            bundle_tag = f'<script type="module">\n{bundled_js}\n</script>\n'
+            html = splice_before_body(html, bundle_tag)
         except subprocess.CalledProcessError as e:
             print(f"❌ ESBuild Error (JS):\n{e.stderr}")
             sys.exit(1)
@@ -205,6 +253,8 @@ def build_with_esbuild(template_path, out_path, kb_dir=None):
         html = inline_kb_docs(html, kb_dir)
     except Exception as e:  # never fail the build over docs
         print(f"  [KB] Skipped ({e})")
+
+    html = drop_body_anchor(html)
 
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(html)
