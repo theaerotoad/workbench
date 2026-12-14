@@ -161,7 +161,7 @@ function _pathOf(entry, kind) {
         const p = String(entry.webdavPath || '/').replace(/\/+$/, '');
         return (url || 'webdav') + (p && p !== '/' ? p : '');
     }
-    if (kind === 'virtual') return 'Virtual \u00b7 Browser storage';
+    if (kind === 'virtual') return 'Virtual workspace';
     return String(entry.name || '');
 }
 

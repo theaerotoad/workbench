@@ -9,13 +9,12 @@
     --landing-surface: var(--bg-panel);
     --landing-elevated: var(--bg-card);
     --landing-amber: var(--warning);
-    --landing-emerald: var(--success);
 }
 
 /* ---- shell --------------------------------------------------------------- */
 .landing-shell {
     display: grid !important;
-    grid-template-columns: 288px minmax(0, 1fr) 356px;
+    grid-template-columns: 288px minmax(0, 1fr) 420px;
     align-items: stretch;
     justify-content: initial;
     flex-direction: initial;
@@ -29,7 +28,7 @@ body.landing-no-welcome #welcomePanel { display: none; }
 #no-folder-overlay:not(.hidden) { visibility: visible; }
 
 /* ---- shared bits --------------------------------------------------------- */
-.landing-max { width: 100%; max-width: 780px; margin: 0 auto; }
+.landing-max { width: 100%; max-width: 692px; margin: 0 auto; }
 .landing-eyebrow {
     font-size: 10px; font-weight: 700; text-transform: uppercase;
     letter-spacing: 0.6px; color: var(--dim);
@@ -71,7 +70,7 @@ mark.landing-match {
 .landing-side-titlerow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
 .landing-action {
-    display: flex; align-items: center; gap: 10px; width: 100%;
+    display: flex; align-items: flex-start; gap: 10px; width: 100%;
     padding: 8px 10px; border-radius: 6px; text-align: left;
     background: var(--landing-elevated);
     border: 1px solid var(--border);
@@ -80,7 +79,11 @@ mark.landing-match {
     transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .landing-action:hover { border-color: var(--border-highlight); background: var(--bg-hover); }
-.landing-action-icon { font-size: 16px !important; color: var(--secondary) !important; flex-shrink: 0; }
+.landing-action-icon { font-size: 16px !important; color: var(--secondary) !important; flex-shrink: 0; margin-top: 1px; }
+/* Two-line action rows: label + a permanent, per-action explainer. */
+.landing-action-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.landing-action-label { font-size: 12px; font-weight: 500; color: var(--fg); }
+.landing-action-sub { font-size: 10.5px; line-height: 1.35; color: var(--dim); }
 #no-folder-webdav-btn .landing-action-icon,
 #no-folder-btn .landing-action-icon { color: var(--primary) !important; }
 
@@ -161,10 +164,6 @@ html.no-fsa #no-folder-btn { opacity: 0.45; pointer-events: none; }
     font-size: 10px; color: var(--dim); font-family: var(--font-mono);
     margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.landing-recent-dot {
-    width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
-    background: var(--landing-emerald);
-}
 /* Hover-reveal remove, matching the treatment in base.css:433-439. */
 .landing-side-remove {
     background: transparent; border: none; color: var(--dim); cursor: pointer;
@@ -217,20 +216,17 @@ html.no-fsa #no-folder-btn { opacity: 0.45; pointer-events: none; }
 .landing-card-icon .icon { font-size: 17px; color: var(--secondary); }
 .landing-card-icon.kind-webdav { background: rgba(var(--primary-rgb), 0.13); border-color: rgba(var(--primary-rgb), 0.22); }
 .landing-card-icon.kind-webdav .icon { color: var(--primary); }
-.landing-card-namerow { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.landing-card-name { font-size: 13.5px; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.landing-kind-chip {
-    font-size: 9.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px;
-    padding: 1px 6px; border-radius: 4px; color: var(--dim);
-    background: var(--bg-input); border: 1px solid var(--border);
+.landing-card-namerow { display: flex; align-items: center; gap: 7px; min-width: 0; }
+/* The workspace name IS the open affordance (replaces the primary button). */
+.landing-card-name {
+    display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    background: none; border: none; padding: 0; text-align: left; cursor: pointer;
+    font-family: inherit; font-size: 14px; font-weight: 600; color: var(--primary);
+    transition: color 0.15s ease;
 }
-.landing-recent-chip {
-    display: inline-flex; align-items: center; gap: 4px;
-    font-size: 9.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px;
-    padding: 1px 6px; border-radius: 999px; color: var(--landing-emerald);
-    background: rgba(62, 207, 142, 0.12); border: 1px solid rgba(62, 207, 142, 0.22);
-}
-.landing-recent-chip i { width: 5px; height: 5px; border-radius: 50%; background: var(--landing-emerald); display: inline-block; }
+.landing-card-name:hover { color: var(--primary-2); text-decoration: underline; }
+.landing-card-name:focus-visible { outline: 1px solid var(--primary); outline-offset: 2px; border-radius: 3px; }
+.landing-card-name[data-busy="1"] { opacity: 0.55; pointer-events: none; }
 .landing-card-path {
     font-family: var(--font-mono); font-size: 11px; color: var(--dim);
     margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -306,6 +302,8 @@ html.no-fsa #no-folder-btn { opacity: 0.45; pointer-events: none; }
     border-radius: 4px; transition: color 0.15s ease, background 0.15s ease;
 }
 .landing-btn-ghost:hover { color: var(--primary); background: var(--bg-hover); }
+/* With the primary button gone, pin the ghost right even when there is no left group. */
+.landing-card-actions > .landing-btn-ghost { margin-left: auto; }
 .landing-expander-icon { transition: transform 0.16s ease; }
 .landing-expander-icon.open { transform: rotate(180deg); }
 
@@ -372,7 +370,7 @@ html.no-fsa #no-folder-btn { opacity: 0.45; pointer-events: none; }
     font-size: 10.5px; color: var(--dim); line-height: 1.5;
 }
 
-/* kb markdown: shrink the chat renderer's chrome so it fits a 340px column. */
+/* kb markdown: shrink the chat renderer's chrome so it fits the welcome column. */
 .kb-markdown { font-size: 11.5px; color: var(--fg); line-height: 1.6; }
 .kb-markdown > :first-child { margin-top: 0; }
 .kb-markdown h1, .kb-markdown h2, .kb-markdown h3,

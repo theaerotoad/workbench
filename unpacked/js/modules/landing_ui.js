@@ -151,7 +151,6 @@ function renderLandingSidebar(list) {
                 <div class="landing-side-item-name">${highlightText(vm.name, _landing.sidebarQuery)}</div>
                 <div class="landing-side-item-meta">${_esc(meta)}</div>
             </div>
-            ${vm.isRecent ? '<span class="landing-recent-dot" title="Active in the last 24h"></span>' : ''}
             <button type="button" class="landing-side-remove" data-action="remove" title="${vm.kind === 'virtual' ? 'Delete virtual workspace' : 'Remove from list'}">
                 <span class="icon">close</span>
             </button>
@@ -226,9 +225,7 @@ function renderLandingCards(list) {
                     <div class="landing-card-icon kind-${_esc(vm.kind)}"><span class="icon">${_icon(vm.kind)}</span></div>
                     <div style="min-width:0;">
                         <div class="landing-card-namerow">
-                            <span class="landing-card-name">${highlightText(vm.name, q)}</span>
-                            <span class="landing-kind-chip">${_kindLabel(vm.kind)}</span>
-                            ${vm.isRecent ? '<span class="landing-recent-chip"><i></i>Recent</span>' : ''}
+                            <button type="button" class="landing-card-name" data-action="open"${busyAttr} title="Open workspace ${_esc(vm.name)}">${highlightText(vm.name, q)}</button>
                         </div>
                         <div class="landing-card-path" title="${_esc(vm.path)}">${highlightText(vm.path, q)}</div>
                     </div>
@@ -246,25 +243,18 @@ function renderLandingCards(list) {
                             <div class="landing-conv-meta">${_esc(_sessionMetaLine(primary))}</div>
                         </div>
                     </button>`
-                    : `<div class="landing-conv-empty">No conversations yet</div>`}
+                    : `<div class="landing-conv-empty">No conversations yet — open the workspace from its title.</div>`}
                 ${extra}
             </div>
 
             <div class="landing-card-actions">
-                <div class="landing-card-actions-left">
-                    <button type="button" class="landing-btn primary" data-action="open"${busyAttr}>
-                        <span class="icon">${primary ? 'play_arrow' : 'open_in_new'}</span>
-                        <span>${primary ? 'Resume Workspace' : 'Open Workspace'}</span>
-                    </button>
-                    ${count > 1 ? `
+                ${count > 1 ? `
+                    <div class="landing-card-actions-left">
                         <button type="button" class="landing-btn" data-action="toggle-sessions"${busyAttr}>
                             <span class="icon landing-expander-icon${isOpen ? ' open' : ''}">expand_more</span>
                             <span>${isOpen ? 'Hide' : 'View'} ${count} session${count === 1 ? '' : 's'}</span>
-                        </button>` : ''}
-                    <button type="button" class="landing-btn" data-action="explorer"${busyAttr}>
-                        <span class="icon">folder</span><span>Explorer</span>
-                    </button>
-                </div>
+                        </button>
+                    </div>` : ''}
                 <button type="button" class="landing-btn-ghost" data-action="new-session"${busyAttr}>+ New session</button>
             </div>
         </article>`;
@@ -620,17 +610,6 @@ function landingBindEvents() {
                         && window.newSessionInWorkspace(vm.entry));
                 } catch (err) {
                     if (typeof window.showToast === 'function') window.showToast('Could not start a new session', 'error');
-                }
-                return;
-            }
-            case 'explorer': {
-                if (!vm) return;
-                e.preventDefault();
-                try {
-                    await _withBusy(id, () => (typeof window.openEntryExplorer === 'function')
-                        && window.openEntryExplorer(vm.entry));
-                } catch (err) {
-                    if (typeof window.showToast === 'function') window.showToast('Could not open the explorer', 'error');
                 }
                 return;
             }

@@ -403,10 +403,9 @@ window.promptDialog = promptDialog;
         document.documentElement.classList.add('no-fsa');
         const realBtn = document.getElementById('no-folder-btn');
         if (realBtn) { realBtn.style.display = 'none'; realBtn.hidden = true; }
-        const note = document.createElement('div');
-        note.style.cssText = 'font-size:11px; color:var(--dim); max-width:260px; text-align:center; margin:-6px 0 14px;';
-        note.textContent = 'This browser can\'t open folders from disk, so workspaces are virtual (kept in the browser). Use a Chromium-based browser for real folders.';
-        openBtn.insertAdjacentElement('afterend', note);
+        // The permanent per-action sub-labels in the landing quick-actions block
+        // (index.template.html) explain the Chromium-only requirement, so no note
+        // is injected here any more.
     }
     let pending = new Map();   // path -> { path, file?, dir? }
     let backdrop = null;
