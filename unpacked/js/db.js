@@ -123,6 +123,10 @@ async function saveSessionIndexToDB(wsKey, index) {
         return new Promise(res => {
             tx.oncomplete = () => {
                 if (typeof window.remoteMarkDirty === 'function') window.remoteMarkDirty('sessions', key);
+                // Observer hook: let the start screen refresh its session metadata.
+                // refreshLandingSoft() bails out immediately while a workspace is
+                // open, so this costs nothing during chat.
+                if (typeof window.refreshLandingSoft === 'function') { try { window.refreshLandingSoft(); } catch (e) {} }
                 res();
             };
         });

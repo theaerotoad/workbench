@@ -378,8 +378,11 @@ body {
     cursor: default;
 }
 .no-folder-overlay.hidden { opacity: 0; pointer-events: none; }
-.no-folder-overlay .icon { font-size: 28px; color: var(--dim); }
-.no-folder-overlay span { color: var(--dim); font-size: 12px; }
+/* Scoped to the legacy centred overlay: the three-panel start screen
+   (#no-folder-overlay.landing-shell, see styles/landing.css) brings its own
+   typography, and these broad selectors would otherwise flatten it. */
+.no-folder-overlay:not(.landing-shell) .icon { font-size: 28px; color: var(--dim); }
+.no-folder-overlay:not(.landing-shell) span { color: var(--dim); font-size: 12px; }
 .no-folder-overlay .folder-action {
     margin-top: 4px; background: var(--bg-input);
     border: 1px solid var(--border); color: var(--primary);

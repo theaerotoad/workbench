@@ -161,6 +161,9 @@ function closeWorkspace() {
     const noFolderOverlay = document.getElementById('no-folder-overlay');
     if (noFolderOverlay) noFolderOverlay.classList.remove('hidden');
     renderRecentFoldersList();
+    // Rebuild the start screen with fresh catalog + session data. Null-guarded
+    // so a missing landing module can't break closing a workspace.
+    if (typeof window.refreshLandingSoft === 'function') { try { window.refreshLandingSoft(); } catch (e) {} }
 
     renderExplorerTree();
     renderChangesPanel();
@@ -953,6 +956,9 @@ function saveRecentFolders(folders) {
     if (typeof window.remoteSyncCatalogDiff === 'function') {
         window.remoteSyncCatalogDiff(keep);
     }
+    // Observer hook only: the start screen repaints itself when *someone else*
+    // changes the catalog. The landing page never calls saveRecentFolders.
+    if (typeof window.refreshLandingSoft === 'function') { try { window.refreshLandingSoft(); } catch (e) {} }
 }
 
 // --- AST_EXPORTS_START ---

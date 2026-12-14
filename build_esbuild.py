@@ -1,11 +1,102 @@
 #!/usr/bin/env python3
 import os
 import re
+import json
+import glob
 import subprocess
 import argparse
 import sys
 
-def build_with_esbuild(template_path, out_path):
+MAX_KB_FILE_BYTES = 512 * 1024
+
+
+def parse_kb_frontmatter(text):
+    """Minimal mirror of unpacked/js/modules/skills_core.js parseFrontmatter():
+    `key: value` lines (with indented continuations) between --- fences.
+    Only the keys the start screen needs are kept."""
+    result = {}
+    match = re.match(r'^---\r?\n([\s\S]*?)\r?\n---\r?\n?', text)
+    if not match:
+        return result
+    current_key = None
+    current_val = []
+    for line in match.group(1).split('\n'):
+        kv = re.match(r'^([a-zA-Z0-9_-]+)\s*:\s*(.*)$', line)
+        if kv:
+            if current_key:
+                result[current_key] = ' '.join(current_val).strip()
+            current_key = kv.group(1).lower()
+            val = kv.group(2).strip()
+            current_val = [val] if val else []
+        elif current_key and line[:1] in (' ', '\t'):
+            current_val.append(line.strip())
+    if current_key:
+        result[current_key] = ' '.join(current_val).strip()
+    for k in list(result):
+        v = result[k]
+        if v.startswith('>') or v.startswith('|'):
+            v = v[1:].strip()
+        result[k] = v.strip('\"\'').strip()
+    return result
+
+
+def strip_frontmatter(text):
+    return re.sub(r'^---\r?\n[\s\S]*?\r?\n---\r?\n?', '', text, count=1)
+
+
+def collect_kb_docs(kb_dir):
+    """Read kb/*.md into the payload embedded in the single-file build.
+    Returns [] when the folder is absent or unreadable — the build must not fail."""
+    docs = []
+    if not kb_dir or not os.path.isdir(kb_dir):
+        return docs
+    for path in sorted(glob.glob(os.path.join(kb_dir, '*.md'))):
+        try:
+            if os.path.getsize(path) > MAX_KB_FILE_BYTES:
+                print(f"  [KB] Skipping oversized doc {os.path.basename(path)}")
+                continue
+            with open(path, 'r', encoding='utf-8') as f:
+                raw = f.read()
+        except OSError as e:
+            print(f"  [KB] Could not read {path}: {e}")
+            continue
+        meta = parse_kb_frontmatter(raw)
+        stem = os.path.splitext(os.path.basename(path))[0]
+        slug = re.sub(r'[^a-z0-9_-]', '-', stem.lower())
+        try:
+            order = int((meta.get('order') or '100').strip())
+        except ValueError:
+            order = 100
+        docs.append({
+            'slug': slug,
+            'title': meta.get('title') or stem,
+            'tab': meta.get('tab') or slug,
+            'order': order,
+            'summary': meta.get('summary') or '',
+            'path': os.path.basename(path),
+            'body': strip_frontmatter(raw).strip(),
+        })
+    docs.sort(key=lambda d: (d['order'], d['title']))
+    return docs
+
+
+def inline_kb_docs(html, kb_dir):
+    """Inject the kb/ markdown as one JSON <script> block before </body>, so the
+    static single-file build ships the real docs and kb/ stays the source of
+    truth. Silent no-op when kb/ is missing."""
+    docs = collect_kb_docs(kb_dir)
+    if not docs:
+        return html
+    payload = json.dumps({'generatedFrom': 'kb/', 'docs': docs}, ensure_ascii=True)
+    # Same discipline as the tool inlining below: the payload must never be able
+    # to close its own tag or introduce a stray '<'.
+    payload = payload.replace('</', '<\\/')
+    block = ('<script id="kb-embedded" type="application/json">'
+             + payload + '</script>\n</body>')
+    print(f"  [KB] Inlining {len(docs)} docs")
+    return html.replace('</body>', block, 1)
+
+def build_with_esbuild(template_path, out_path, kb_dir=None):
     unpacked_dir = os.path.dirname(os.path.abspath(template_path))
     with open(template_path, 'r', encoding='utf-8') as f:
         html = f.read()
@@ -103,6 +194,18 @@ def build_with_esbuild(template_path, out_path):
         flags=re.MULTILINE
     )
 
+    # 4. Inline Knowledge-Base Markdown (kb/*.md) so the single-file build ships
+    #    real docs in the Welcome panel. Resolved relative to the template dir
+    #    unless an absolute/relative path was passed with --kb-dir.
+    try:
+        if kb_dir is None:
+            kb_dir = os.path.join(unpacked_dir, '..', 'kb')
+        elif not os.path.isabs(kb_dir):
+            kb_dir = os.path.join(os.path.dirname(os.path.abspath(template_path)), kb_dir)
+        html = inline_kb_docs(html, kb_dir)
+    except Exception as e:  # never fail the build over docs
+        print(f"  [KB] Skipped ({e})")
+
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(html)
     print(f"✅ Successfully packed to {out_path}")
@@ -111,5 +214,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Pack monolithic HTML application using esbuild.")
     parser.add_argument('--template', default='unpacked/index.template.html', help='Path to index.template.html')
     parser.add_argument('--out', default='index.html', help='Output HTML file path')
+    parser.add_argument('--kb-dir', default=None,
+                        help="Directory of kb/*.md docs to inline into the build "
+                             "(default: ../kb relative to the template). A missing "
+                             "directory is skipped silently.")
     args = parser.parse_args()
-    build_with_esbuild(args.template, args.out)
+    build_with_esbuild(args.template, args.out, kb_dir=args.kb_dir)

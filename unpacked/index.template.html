@@ -20,6 +20,7 @@
     <link id="style-tool-models" rel="stylesheet" href="./styles/tool-models-modal.css">
     <link id="style-settings-modal" rel="stylesheet" href="./styles/settings-modal.css">
     <link id="style-subagents" rel="stylesheet" href="./styles/subagents.css">
+    <link id="style-landing" rel="stylesheet" href="./styles/landing.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
@@ -1429,30 +1430,123 @@
                 </div>
             </div>
 
-            <div id="no-folder-overlay" class="no-folder-overlay">
-                <div id="recent-folders-container">
-                    <span class="icon" style="font-size: 48px; color: var(--dim); margin-bottom: 12px;">folder</span>
-                    <button id="no-folder-btn" class="folder-action" style="margin-bottom: 16px; width: 220px; justify-content: center;">
-                        <span class="icon" style="font-size:14px;">folder_open</span>
-                        <span id="no-folder-btn-label">Open Folder</span>
-                    </button>
-                    <button id="no-folder-virtual-btn" class="folder-action" style="margin-bottom: 16px; width: 220px; justify-content: center;" title="Create an in-memory workspace, no folder on disk needed">
-                        <span class="icon" style="font-size:14px;">cloud_queue</span>
-                        <span>New Virtual Workspace</span>
-                    </button>
-                    <button id="no-folder-webdav-btn" class="folder-action" style="margin-bottom: 16px; width: 220px; justify-content: center;" title="Connect to a remote WebDAV server">
-                        <span class="icon" style="font-size:14px;">dns</span>
-                        <span>Connect WebDAV</span>
-                    </button>
-                    <div id="recent-folders-section" style="display:none; width: 280px;">
-                        <div style="font-size:11px; color:var(--dim); font-weight:700; text-transform:uppercase; margin-bottom:8px; letter-spacing:0.5px;">Recent Workspaces</div>
-                        <div id="recent-folders-list"></div>
+            <!-- ===== Start screen: left rail / recent cards / welcome panel =====
+                 The outer id and the `hidden` class contract are load-bearing:
+                 workspace_core.js show/hide, ui_chat.js boot routing, and
+                 sidebar.css all key off them, so they must not change. -->
+            <div id="no-folder-overlay" class="no-folder-overlay landing-shell">
+
+                <!-- 1. LEFT RAIL — quick actions + filterable workspace list -->
+                <aside id="landing-sidebar" aria-label="Workspaces">
+                    <div class="landing-side-block">
+                        <div class="landing-eyebrow">Quick Actions</div>
+                        <button type="button" id="no-folder-btn" class="landing-action">
+                            <span class="icon landing-action-icon">folder_open</span>
+                            <span id="no-folder-btn-label">Open Folder</span>
+                        </button>
+                        <button type="button" id="no-folder-virtual-btn" class="landing-action" title="Create an in-memory workspace, no folder on disk needed">
+                            <span class="icon landing-action-icon">cloud_queue</span>
+                            <span>New Virtual Workspace</span>
+                        </button>
+                        <button type="button" id="no-folder-webdav-btn" class="landing-action" title="Connect to a remote WebDAV server">
+                            <span class="icon landing-action-icon">dns</span>
+                            <span>Connect WebDAV</span>
+                        </button>
                     </div>
-                </div>
-                <div class="no-folder-overlay-footer">
-                    <div class="no-folder-overlay-footer-credit">aerotoad, built from Ion from Fredconexx</div>
-                    <div style="display: flex; gap: 18px;">
-                        <a href="https://github.com/theaerotoad/workbench" target="_blank" rel="noopener noreferrer"><span class="icon" style="font-size:14px;">code</span>GitHub Repository</a>
+
+                    <div class="landing-side-block landing-side-workspaces-head">
+                        <div class="landing-side-titlerow">
+                            <span class="landing-eyebrow">Workspaces</span>
+                            <div class="landing-sort" role="group" aria-label="Sort workspaces">
+                                <button type="button" class="landing-sort-btn active" data-sort="opened">Opened</button>
+                                <button type="button" class="landing-sort-btn" data-sort="created">Created</button>
+                            </div>
+                        </div>
+                        <div class="landing-chips" id="landingFilterChips">
+                            <button type="button" class="landing-chip active" data-filter="all">All</button>
+                            <button type="button" class="landing-chip" data-filter="webdav">WebDAV</button>
+                            <button type="button" class="landing-chip" data-filter="virtual">Virtual</button>
+                            <button type="button" class="landing-chip" data-filter="recent">Recent</button>
+                        </div>
+                        <div class="landing-searchwrap">
+                            <span class="icon landing-search-icon">search</span>
+                            <input type="text" id="landingSidebarSearch" placeholder="Filter workspaces…" autocomplete="off" spellcheck="false">
+                        </div>
+                    </div>
+
+                    <div id="landingSidebarList" class="landing-side-list"></div>
+
+                    <div class="landing-side-footer">
+                        <span class="landing-credit">aerotoad, built from Ion from Fredconexx</span>
+                        <a href="https://github.com/theaerotoad/workbench" target="_blank" rel="noopener noreferrer" class="landing-github">
+                            <span class="icon">code</span><span>GitHub</span>
+                        </a>
+                    </div>
+                </aside>
+
+                <!-- 2. CENTRE — rich recent cards + global search -->
+                <main id="landing-main">
+                    <div class="landing-main-head">
+                        <div class="landing-max">
+                            <div class="landing-headrow">
+                                <div class="landing-headrow-left">
+                                    <button type="button" id="landingMobileMenuBtn" class="landing-icon-btn" aria-label="Toggle workspaces menu">
+                                        <span class="icon">menu</span>
+                                    </button>
+                                    <h1 class="landing-h1">Recent</h1>
+                                    <span id="landingCountLabel" class="landing-count"></span>
+                                </div>
+                                <button type="button" id="landingWelcomeToggle" class="landing-icon-btn" title="Show welcome &amp; help" aria-label="Show welcome panel">
+                                    <span class="icon">info</span>
+                                </button>
+                            </div>
+                            <div class="landing-searchwrap landing-searchwrap-lg">
+                                <span class="icon landing-search-icon">search</span>
+                                <input type="text" id="landingRecentSearch" placeholder="Search workspaces and conversation titles…" autocomplete="off" spellcheck="false">
+                                <span class="landing-kbd-hint">
+                                    <button type="button" id="landingRecentSearchClear" class="landing-clear-btn" aria-label="Clear search" style="display:none;">
+                                        <span class="icon">close</span>
+                                    </button>
+                                    <kbd class="landing-kbd">Ctrl K</kbd>
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="landing-main-scroll">
+                        <div id="landingCardsContainer" class="landing-max"></div>
+                    </div>
+                </main>
+
+                <!-- 3. RIGHT — dismissible welcome/help panel, content from kb/ -->
+                <aside id="welcomePanel" aria-label="Welcome to Workbench">
+                    <div class="landing-welcome-head">
+                        <div class="landing-welcome-titlewrap">
+                            <h2 class="landing-h2">Welcome to Workbench</h2>
+                            <p class="landing-welcome-sub">Locally served coding &amp; co-work harness</p>
+                        </div>
+                        <button type="button" id="closeWelcomeBtn" class="landing-icon-btn" title="Hide welcome panel" aria-label="Hide welcome panel">
+                            <span class="icon">close</span>
+                        </button>
+                        <div class="landing-welcometabs" id="welcomeTabs" role="tablist"></div>
+                    </div>
+                    <div class="landing-welcome-body" id="welcomeTabBody"></div>
+                    <div class="landing-welcome-footer">
+                        <a href="https://github.com/theaerotoad/workbench" target="_blank" rel="noopener noreferrer">Documentation</a>
+                        <span class="landing-dotsep">·</span>
+                        <a href="https://github.com/theaerotoad/workbench" target="_blank" rel="noopener noreferrer">Browser Support</a>
+                        <span class="landing-dotsep">·</span>
+                        <a href="https://github.com/theaerotoad/workbench" target="_blank" rel="noopener noreferrer">GitHub</a>
+                    </div>
+                </aside>
+
+                <div id="landingSidebarBackdrop" aria-hidden="true"></div>
+
+                <!-- Legacy list kept mounted + hidden: renderRecentFoldersList()
+                     still targets these ids and stays reachable for the IDE's
+                     workspace popover. -->
+                <div id="recent-folders-container" style="display:none;">
+                    <div id="recent-folders-section" style="display:none; width: 280px;">
+                        <div id="recent-folders-list"></div>
                     </div>
                 </div>
             </div>
@@ -1593,6 +1687,10 @@
 <script type="module" src="./js/modules/skills_core.js"></script>
 <script type="module" src="./js/modules/skills_ui.js"></script>
 <script type="module" src="./js/modules/server_info.js"></script>
+<script type="module" src="./js/modules/landing_data.js"></script>
+<script type="module" src="./js/modules/landing_actions.js"></script>
+<script type="module" src="./js/modules/kb_docs.js"></script>
+<script type="module" src="./js/modules/landing_ui.js"></script>
 <script type="module" src="./js/modules/settings_modal.js"></script>
 <script type="module" src="./js/ui_editor.js"></script>
 <script type="module" src="./js/ui_explorer.js"></script>

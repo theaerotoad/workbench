@@ -48,6 +48,57 @@ When `--data-dir` is enabled, each workspace allows one active writer at a time.
 Each active writer tab keeps one SSE stream open for lease revocation (and WebDAV workspaces keep an additional SSE stream for file-change events). Read-only tabs poll instead of holding a lease stream. Over plain HTTP/1.1, browsers limit concurrent connections to 6 per origin—if you regularly keep many tabs open at once, serve Workbench behind an HTTPS/HTTP/2 reverse proxy to lift that limit.
 
 
+## Knowledge Base (`kb/`) and the Start Screen
+
+The start screen's **Welcome to Workbench** panel renders the markdown files in
+`kb/` — one file per tab, cross-linked with relative markdown links that are
+resolved client-side (clicking `./webdav.md` swaps the panel content in place, it
+never navigates).
+
+Serve them from the folder, live and always current:
+
+```bash
+python3 server.py --static-dir unpacked --webdav-dir <workspace-dir> --kb-dir kb
+```
+
+* `--kb-dir PATH` — enables `GET /api/kb` (doc index) and `GET /api/kb/file?path=<rel.md>`
+  (doc text, `text/plain`). Without the flag both return `{"enabled": false}` / 404 and
+  the panel silently falls back to the inlined copy below. Reads are confined to the
+  kb root (path traversal → 403), capped at 512 KB per file.
+* `GET /api/server/info` also reports `"kb": { "enabled": true|false }`.
+
+**Single-file builds inline the docs.** `build_esbuild.py` globs `kb/*.md`
+(`--kb-dir`, default `../kb` relative to the template) and injects one
+`<script id="kb-embedded" type="application/json">` block before `</body>`, so a
+hand-opened `index.html` with no server still shows the real documentation.
+Precedence at runtime is: live `/api/kb` → inlined `#kb-embedded` → a tiny
+built-in stub. **Rebuild `index.html` after editing `kb/`** or the embedded copy
+goes stale (the live server always wins when it's running).
+
+### Authoring a `kb/` doc
+
+Plain markdown, one file per panel. Front matter drives the tab strip:
+
+```markdown
+---
+title: WebDAV
+tab: webdav
+order: 30
+summary: Mount a real project folder over HTTP, in any browser
+---
+```
+
+* `tab` groups docs under one tab; the lowest `order` inside a group names the tab.
+* `order` sorts both tabs and docs within a tab (ascending; missing = 100).
+* `title` and `summary` are display strings. `slug` is the filename stem.
+* **Cross-reference with relative links** — `[WebDAV](./webdav.md)`, optionally
+  `./webdav.md#cors`. They are intercepted and rendered in place, with a Back
+  control. `http(s)://` links open in a new tab. A link to a doc owned by another
+  tab switches tabs rather than dead-ending.
+* No YAML dependency: front matter is parsed with the same minimal
+  `key: value` rules as skills (`skills_core.js` client, `_parse_skill_frontmatter`
+  server-side, `parse_kb_frontmatter` in the build).
+
 ## MCP tools (stdio servers bundled into the browser)
 
 `server.py` can expose stdio-based MCP servers over SSE (`--stdio-mcp-cfg mcp-example.yml`, see that file for the schema) and advertise them to the browser, so no SSE URL has to be typed by hand.

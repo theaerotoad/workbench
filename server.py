@@ -73,6 +73,7 @@ def create_app(
     sync_secrets=False,
     max_record_mb=64,
     skills_dir=None,
+    kb_dir=None,
     soffice_path=None,
     max_office_mb=400,
     office_timeout_s=180,
@@ -620,6 +621,9 @@ def create_app(
                 "enabled": bool(webdav_exists),
                 "mount_path": "/webdav" if webdav_exists else None,
             },
+            "kb": {
+                "enabled": bool(kb_dir) and os.path.isdir(os.path.abspath(kb_dir)),
+            },
             "mcp_servers": mcp_servers,
         })
 
@@ -750,6 +754,12 @@ def create_app(
     def _sanitize_skill_name(name: str) -> str:
         return re.sub(r"[^a-z0-9_-]", "-", (name or "").lower()).strip("-") or "unnamed-skill"
 
+    def _coerce_int(value, default: int) -> int:
+        try:
+            return int(str(value).strip())
+        except (TypeError, ValueError):
+            return default
+
     def _collect_skill_files(skill_path: str):
         files = []
         def _walk(curr_dir: str, rel_prefix: str):
@@ -873,6 +883,101 @@ def create_app(
     if skills_dir:
         logger.info(f"Skills directory API enabled at /api/skills (root: {os.path.abspath(skills_dir)})")
 
+    # 2.5.2 Knowledge-Base API (read-only; enabled via --kb-dir)
+    #
+    # Serves the repo-level kb/ folder of cross-referenceable markdown docs that
+    # the start screen's "Welcome to Workbench" panel renders. The guard block
+    # below mirrors skills_file exactly: reject traversal, confine reads to the
+    # kb root, cap the file size, and read off the event loop.
+    MAX_KB_FILE_BYTES = 512_000
+
+    def _list_kb_dir_sync():
+        docs = []
+        base = os.path.realpath(kb_dir)
+        for entry in sorted(os.listdir(base)):
+            target = os.path.join(base, entry)
+            if not os.path.isfile(target) or not entry.lower().endswith(".md"):
+                continue
+            if any(p == ".." for p in entry.split("/")):
+                continue
+            meta = {}
+            try:
+                if os.path.getsize(target) > MAX_KB_FILE_BYTES:
+                    logger.warning(f"KB doc too large, skipping metadata: {entry}")
+                    continue
+                with open(target, "r", encoding="utf-8", errors="replace") as f:
+                    meta = _parse_skill_frontmatter(f.read())
+            except Exception as e:
+                logger.warning(f"Could not read KB doc {entry}: {e}")
+            slug = re.sub(r"[^a-z0-9_-]", "-", entry[:-3].lower())
+            try:
+                updated = int(os.path.getmtime(target))
+            except OSError:
+                updated = 0
+            docs.append({
+                "slug": slug,
+                "title": (meta.get("title") or entry[:-3]).strip(),
+                "tab": (meta.get("tab") or slug).strip() or slug,
+                "order": _coerce_int(meta.get("order"), 100),
+                "summary": (meta.get("summary") or "").strip(),
+                "path": entry,
+                "updated": updated,
+            })
+        docs.sort(key=lambda d: (d["order"], d["title"]))
+        return docs
+
+    async def list_kb(request: Request):
+        if not kb_dir:
+            return JSONResponse({"enabled": False, "docs": []})
+        try:
+            base = os.path.realpath(kb_dir)
+            if not os.path.isdir(base):
+                return JSONResponse({"enabled": True, "docs": [], "error": f"KB directory does not exist: {kb_dir}"})
+            docs = await run_in_threadpool(_list_kb_dir_sync)
+            return JSONResponse({"enabled": True, "docs": docs})
+        except Exception as e:
+            logger.error(f"Failed to list KB directory: {e}")
+            return JSONResponse({"error": str(e)}, status_code=500)
+
+    async def kb_file(request: Request):
+        if not kb_dir:
+            return JSONResponse({"error": "Knowledge base API is not enabled"}, status_code=404)
+        try:
+            base = os.path.realpath(kb_dir)
+            rel_path = request.query_params.get("path", "").replace("\\", "/").strip("/")
+
+            parts = [p for p in rel_path.split("/") if p and p != "."]
+            if any(p == ".." for p in parts):
+                return JSONResponse({"error": "Forbidden: Path traversal not allowed"}, status_code=403)
+            if not parts:
+                return JSONResponse({"error": "Missing file path"}, status_code=400)
+
+            target = os.path.realpath(os.path.join(base, *parts))
+            if os.path.commonpath([base, target]) != base:
+                return JSONResponse({"error": "Forbidden: Path outside KB root"}, status_code=403)
+            if not os.path.isfile(target):
+                return JSONResponse({"error": f"File not found: {rel_path}"}, status_code=404)
+            try:
+                if os.path.getsize(target) > MAX_KB_FILE_BYTES:
+                    return JSONResponse({"error": f"File too large: {rel_path}"}, status_code=413)
+            except OSError:
+                return JSONResponse({"error": f"File not found: {rel_path}"}, status_code=404)
+
+            def _read():
+                with open(target, "rb") as f:
+                    return f.read()
+
+            content = await run_in_threadpool(_read)
+            return Response(content, media_type="text/plain; charset=utf-8")
+        except Exception as e:
+            logger.error(f"Failed to serve KB file: {e}")
+            return JSONResponse({"error": str(e)}, status_code=500)
+
+    routes.append(Route("/api/kb", list_kb, methods=["GET"]))
+    routes.append(Route("/api/kb/file", kb_file, methods=["GET"]))
+    if kb_dir:
+        logger.info(f"Knowledge base API enabled at /api/kb (root: {os.path.abspath(kb_dir)})")
+
     # 2.6 Persistent State KV API (registered before catch-all StaticFiles mount)
     state_store = None
     lease_manager = None
@@ -934,6 +1039,7 @@ def main():
     parser.add_argument("--office-concurrency", type=int, default=1, help="Maximum concurrent Office conversions (default: 1)")
     parser.add_argument("--office-allowed-origin", action="append", default=[], help="Extra Origin allowed to call the Office conversion API (repeatable; default: same-origin only)")
     parser.add_argument("--skills-dir", type=str, default=None, help="Directory of available skills to import into workspaces (each subdirectory with a SKILL.md becomes a skill)")
+    parser.add_argument("--kb-dir", type=str, default=None, help="Directory of cross-referenceable markdown docs (kb/) served to the start screen's Welcome panel at /api/kb")
     
     args = parser.parse_args()
     app = create_app(
@@ -946,6 +1052,7 @@ def main():
         sync_secrets=args.sync_secrets,
         max_record_mb=args.max_record_mb,
         skills_dir=args.skills_dir,
+        kb_dir=args.kb_dir,
         soffice_path=args.soffice_path,
         max_office_mb=args.office_max_mb,
         office_timeout_s=args.office_timeout_s,

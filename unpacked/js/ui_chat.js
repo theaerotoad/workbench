@@ -716,7 +716,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         await clearSelectedData(opts);
         setTimeout(() => location.reload(), 900);
     });
-    renderRecentFoldersList();
+    renderRecentFoldersList();   // legacy hidden list, still feeds the workspace popover
     renderExplorerTree();
     await loadAllSessions();
     await initMonaco();
@@ -727,6 +727,8 @@ window.addEventListener('DOMContentLoaded', async () => {
         if (noFolderOverlay) noFolderOverlay.classList.remove('hidden');
         if (btnExitWorkspace) btnExitWorkspace.style.display = 'none';
         if (btnSessionToggle) btnSessionToggle.style.display = 'none';
+        // Null-guarded: a missing landing module must never break boot.
+        if (typeof window.renderLanding === 'function') { try { window.renderLanding(); } catch (e) {} }
     } else {
         if (noFolderOverlay) noFolderOverlay.classList.add('hidden');
         if (btnExitWorkspace) btnExitWorkspace.style.display = 'flex';
