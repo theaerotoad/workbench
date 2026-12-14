@@ -1,5 +1,9 @@
 :root {
     --font-ui: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    /* Tell the UA which palette the native widgets (form controls, their
+       popups, scrollbars, autofill) should follow. Without it Firefox renders
+       <select> option lists from the OS theme, ignoring ours. */
+    color-scheme: dark;
     --bg-canvas: #050505;
     --bg-main: #181818;
     --bg-win-title: #1e1e1e;
@@ -27,6 +31,7 @@
 }
 
 html.theme-light {
+    color-scheme: light;
     --bg-canvas: #f0f0f4;
     --bg-main: #ffffff;
     --bg-win-title: transparent;
@@ -43,6 +48,12 @@ html.theme-light {
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* Native <select> popups are drawn by the UA from `color-scheme` + its own
+   defaults, so a page-styled control (e.g. background:#fff) can end up with
+   white option text on a white list in Firefox. Style the options explicitly;
+   both rules follow the active theme's tokens. */
+option { background: var(--bg-main); color: var(--fg); }
 /* Disable font ligatures so sequences like "//" or "!=" render as separate characters. */
 html { font-variant-ligatures: none; -webkit-font-feature-settings: "liga" 0, "calt" 0; font-feature-settings: "liga" 0, "calt" 0; }
 body {
