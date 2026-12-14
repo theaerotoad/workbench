@@ -1439,7 +1439,7 @@
                 <!-- 1. LEFT RAIL — quick actions + filterable workspace list -->
                 <aside id="landing-sidebar" aria-label="Workspaces">
                     <div class="landing-side-block">
-                        <div class="landing-eyebrow">Quick Actions</div>
+                        <div class="landing-eyebrow">New Workspace</div>
                         <button type="button" id="no-folder-btn" class="landing-action">
                             <span class="icon landing-action-icon">folder_open</span>
                             <span class="landing-action-body">
@@ -1531,7 +1531,7 @@
                     <div class="landing-welcome-head">
                         <div class="landing-welcome-titlewrap">
                             <h2 class="landing-h2">Welcome to Workbench</h2>
-                            <p class="landing-welcome-sub">Locally served coding &amp; co-work harness</p>
+                            <p class="landing-welcome-sub">How do I use this?</p>
                         </div>
                         <button type="button" id="closeWelcomeBtn" class="landing-icon-btn" title="Hide welcome panel" aria-label="Hide welcome panel">
                             <span class="icon">close</span>
@@ -1549,6 +1549,16 @@
                 </aside>
 
                 <div id="landingSidebarBackdrop" aria-hidden="true"></div>
+
+                <!-- Opening veil: covers the catalog the instant a workspace is chosen.
+                     setWorkspace() populates the header early but only hides this
+                     overlay after several awaits, so without this the user sees the
+                     landing page and a half-populated IDE at once. -->
+                <div id="landingOpeningVeil" role="status" aria-live="polite">
+                    <div class="landing-opening-spinner" aria-hidden="true"></div>
+                    <div class="landing-opening-name" id="landingOpeningName">Opening workspace…</div>
+                    <div class="landing-opening-sub">Loading files and conversations…</div>
+                </div>
 
                 <!-- Legacy list kept mounted + hidden: renderRecentFoldersList()
                      still targets these ids and stays reachable for the IDE's

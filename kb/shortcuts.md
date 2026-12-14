@@ -14,14 +14,9 @@ summary: Keyboard shortcuts for the start screen and the workspace
 | `Ctrl` `K` / `Cmd` `K` | Focus the recent search box |
 | `Esc` | Clear the focused search box, or close the mobile workspace drawer |
 
-Search covers workspace names, paths, kind labels and **conversation titles**
-(and an exact session id). Message bodies are not searched — they live only in
-per-session records, so a cross-workspace body search would mean loading every
-conversation of every workspace just to paint the screen. A title match
-auto-expands that card.
+Search covers workspace names, paths, kind labels and **conversation titles** (and an exact session id). Message bodies are not searched — they live only in per-session records, so a cross-workspace body search would mean loading every conversation of every workspace just to paint the screen. A title match auto-expands that card.
 
-Sort and filter chips are UI state only: they change what you see, never what is
-stored.
+Sort and filter chips are UI state only: they change what you see, never what is stored.
 
 ## Inside a workspace
 

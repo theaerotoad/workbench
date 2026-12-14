@@ -9,37 +9,25 @@ summary: Plan, Ask, and Code modes — plus sessions, subagents, and how state i
 
 ## The three modes
 
-**PLAN** — read-only exploration. Maps files and drafts a step-by-step plan into
-`.agent_plan.md` without touching your workspace. Best when you're not sure where
-a change belongs. `@file` to point it at something specific.
+**PLAN** — read-only exploration. Maps files and drafts a step-by-step plan into `.agent_plan.md` without touching your workspace. Best when you're not sure where a change belongs. `@file` to point it at something specific.
 
-**ASK** — read-only Q&A. Explains behaviour, traces a call path, searches for us-
-ages. No file edits.
+**ASK** — read-only Q&A. Explains behaviour, traces a call path, searches for us- ages. No file edits.
 
-**CODE** — full implementation. Edits files, runs tools, tracks every change so
-you can revert.
+**CODE** — full implementation. Edits files, runs tools, tracks every change so you can revert.
 
 ## Sessions
 
-Every workspace holds multiple conversations. Sessions are namespaced per
-workspace, listed in the session popover in the header, and shown on the start
-screen as "Last conversation" per card — with message count, accumulated run time
-and recency, all read from a lightweight index so the start screen stays cheap.
+Every workspace holds multiple conversations. Sessions are namespaced per workspace, listed in the session popover in the header, and shown on the start screen as "Last conversation" per card — with message count, accumulated run time and recency, all read from a lightweight index so the start screen stays cheap.
 
-From a card you can **Resume Workspace**, resume a specific older conversation, or
-start a **+ New session** without opening the workspace first.
+From a card you can **Resume Workspace**, resume a specific older conversation, or start a **+ New session** without opening the workspace first.
 
 ## Subagents
 
-For work that's independent of what you're doing: a subagent gets its own context
-window and read-only tools, and reports back. Useful for auditing a subsystem
-while you keep editing. See the subagents pill in the status bar for live status.
+For work that's independent of what you're doing: a subagent gets its own context window and read-only tools, and reports back. Useful for auditing a subsystem while you keep editing. See the subagents pill in the status bar for live status.
 
 ## Changes and checkpoints
 
-Everything the agent modifies is tracked in the Changes panel, with a diff per
-file and revert available. Checkpoints snapshot the workspace so an experiment can
-be unwound wholesale.
+Everything the agent modifies is tracked in the Changes panel, with a diff per file and revert available. Checkpoints snapshot the workspace so an experiment can be unwound wholesale.
 
 ## Where state lives
 

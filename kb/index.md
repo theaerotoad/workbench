@@ -7,14 +7,9 @@ summary: Start here — the docs in this panel, in reading order
 
 # Overview
 
-workbench is a browser-based coding and research harness. Files, conversations
-and checkpoints all live locally, and the only thing that leaves your machine is
-the model call you make.
+workbench is a browser-based coding and research harness. Files, conversations and checkpoints all live locally, and the only thing that leaves your machine is the model call you make.
 
-This panel is backed by the `kb/` folder in the repo — plain markdown that links
-to itself. Click any link below to swap the content in place; use **Back** to
-return. The `tab:` and `order:` keys in each file's front matter are what build
-the tab strip above, so the ordering is declarative and deterministic.
+This panel is backed by the `kb/` folder in the repo — plain markdown that links to itself. Click any link below to swap the content in place; use **Back** to return. The `tab:` and `order:` keys in each file's front matter are what build the tab strip above, so the ordering is declarative and deterministic.
 
 In reading order:
 
@@ -35,6 +30,4 @@ In reading order:
 | Tools / viewers | `.agent/tools/`, `.agent/viewers/` |
 | These docs | `kb/*.md` in the repo |
 
-The start screen only ever *reads* the catalog and the conversation index. It
-never rewrites them. Removing an entry is the one mutation offered, and a virtual
-workspace asks first because that deletes its files.
+The start screen only ever *reads* the catalog and the conversation index. It never rewrites them. Removing an entry is the one mutation offered, and a virtual workspace asks first because that deletes its files.

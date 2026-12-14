@@ -321,6 +321,9 @@ html.no-fsa #no-folder-btn { opacity: 0.45; pointer-events: none; }
     background-size: 200% 100%; animation: landingShimmer 1.2s linear infinite;
 }
 @keyframes landingShimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+/* Self-contained: base.css:102 defines `spin`, but landing.css must not depend
+   on stylesheet order for the veil. */
+@keyframes landingSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
 /* ---- 3. right: welcome panel -------------------------------------------- */
 #welcomePanel {
@@ -406,6 +409,29 @@ html.no-fsa #no-folder-btn { opacity: 0.45; pointer-events: none; }
 .kb-markdown .md-table { font-size: 10.5px; width: 100%; }
 .kb-markdown .md-table th, .kb-markdown .md-table td { padding: 4px 6px; }
 
+/* ---- opening veil: one workspace chosen, IDE not ready yet -------------- */
+#landingOpeningVeil {
+    position: absolute; inset: 0; z-index: 70; display: none;
+    flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+    background: var(--bg-main); text-align: center; padding: 24px;
+}
+body.landing-opening #landingOpeningVeil { display: flex; }
+body.landing-opening .landing-card,
+body.landing-opening .landing-side-item,
+body.landing-opening .landing-btn,
+body.landing-opening .landing-card-name,
+body.landing-opening .landing-action { pointer-events: none; }
+.landing-opening-spinner {
+    width: 30px; height: 30px; border-radius: 50%;
+    border: 2px solid var(--border); border-top-color: var(--primary);
+    animation: landingSpin 0.8s linear infinite;
+}
+.landing-opening-name {
+    font-size: 13.5px; font-weight: 600; color: var(--primary);
+    max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.landing-opening-sub { font-size: 11.5px; color: var(--dim); }
+
 /* ---- mobile / narrow (< 1024px) ----------------------------------------- */
 #landingSidebarBackdrop { display: none; position: absolute; inset: 0; z-index: 55; background: rgba(0, 0, 0, 0.55); }
 body.landing-sidebar-open #landingSidebarBackdrop { display: block; }
@@ -446,6 +472,9 @@ html.theme-light .landing-kbd { background: var(--bg-panel); }
 html.theme-light .landing-session-row { background: var(--bg-main); }
 html.theme-light #landing-sidebar,
 html.theme-light #welcomePanel { background: var(--bg-sidebar); }
+/* --bg-card is only ever defined for the dark palette, so the landing-local
+   alias must be re-pointed here or the quick-action buttons stay dark navy. */
+html.theme-light { --landing-elevated: #ffffff; }
 html.theme-light .landing-skeleton {
     background: linear-gradient(90deg, var(--bg-panel) 25%, var(--border) 50%, var(--bg-panel) 75%);
     background-size: 200% 100%;

@@ -278,6 +278,13 @@ function _renderSkeleton(el) {
 async function renderLanding(opts = {}) {
     if (_workspaceActive()) return;
     landingBindEvents();
+    // Painting the catalog with nothing in flight means any veil still up is
+    // stale — drop it. A background soft refresh must NOT do this mid-open,
+    // or a slow WebDAV/local open would lose its loading state.
+    if (!_landing.busy.size) {
+        _clearOpeningVeilTimer();
+        setLandingOpening(false);
+    }
 
     const cardsEl = document.getElementById('landingCardsContainer');
     const loadFn = (typeof window.loadLandingModel === 'function') ? window.loadLandingModel : null;
@@ -540,14 +547,68 @@ window.selectWelcomeTab = selectWelcomeTab;
 window.initWelcomePanel = initWelcomePanel;
 // --- AST_EXPORTS_END ---
 
+// --- opening veil ----------------------------------------------------------
+/**
+ * Cover the whole start screen while a workspace opens.
+ *
+ * setWorkspace() flags `has-workspace` and writes the workspace name into the
+ * header up front, but only adds `.hidden` to #no-folder-overlay at the very
+ * end — after syncWorkspace()/syncAgentFilesWithWorkspace(). On a slow machine
+ * that gap shows the catalog *and* a half-populated IDE simultaneously. The
+ * veil closes it: it appears the moment an open is committed and lifts when the
+ * open resolves (or fails, leaving the catalog usable).
+ * @param {boolean} on
+ * @param {string} [name] workspace name to display
+ */
+function setLandingOpening(on, name) {
+    const body = document.body;
+    if (!body) return;
+    const veil = document.getElementById('landingOpeningVeil');
+    if (on) {
+        const label = document.getElementById('landingOpeningName');
+        if (label) label.textContent = name ? ('Opening ' + name + '…') : 'Opening workspace…';
+        if (veil) veil.setAttribute('aria-hidden', 'false');
+        body.classList.add('landing-opening');
+        return;
+    }
+    body.classList.remove('landing-opening');
+    if (veil) veil.setAttribute('aria-hidden', 'true');
+}
+
+// --- AST_EXPORTS_START ---
+window.setLandingOpening = setLandingOpening;
+// --- AST_EXPORTS_END ---
+
 // --- busy guard ------------------------------------------------------------
+// Arm the veil after a beat: a workspace that opens quickly should never flash
+// it, but a slow one (large folder, WebDAV round-trips) must not show the
+// catalog behind a half-populated IDE.
+let _openingTimer = null;
+function _armOpeningVeil(name) {
+    _clearOpeningVeilTimer();
+    _openingTimer = setTimeout(() => {
+        _openingTimer = null;
+        setLandingOpening(true, name);
+    }, 220);
+}
+function _clearOpeningVeilTimer() {
+    if (_openingTimer) { clearTimeout(_openingTimer); _openingTimer = null; }
+}
+
 function _withBusy(id, fn) {
     if (!id || _landing.busy.has(id)) return Promise.resolve(false);
     _landing.busy.add(id);
+    const vm = _viewModelById(id);
+    _armOpeningVeil(vm && vm.name);
     renderLandingSidebar();
     renderLandingCards();
     const done = (v) => {
         _landing.busy.delete(id);
+        // Must run before the _workspaceActive() early-return: that flag flips
+        // as soon as setWorkspace() adds `has-workspace`, long before the
+        // overlay is hidden.
+        _clearOpeningVeilTimer();
+        setLandingOpening(false);
         if (_workspaceActive()) return v;   // workspace opened; nothing to repaint
         renderLandingSidebar();
         renderLandingCards();
