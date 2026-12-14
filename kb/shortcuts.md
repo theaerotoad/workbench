@@ -28,10 +28,16 @@ Sort and filter chips are UI state only: they change what you see, never what is
 | `Ctrl` `PageUp` / `PageDown` | Previous / next tab |
 | `/` | Slash commands from the prompt |
 | `@` | Reference a file in the prompt |
-| `Enter` | Send |
-| `Shift` `Enter` | New line |
+| `Ctrl+Enter` | Send |
+| ``Enter` | New line |
 
 Chords like `g c` only fire when the prompt is not focused and no modal is open.
+
+## When editing a text file (in `Monaco`)
+
+| Keys | Action |
+| --- | --- |
+| `Ctrl-s` | Saves the current file |
 
 ## Next
 
