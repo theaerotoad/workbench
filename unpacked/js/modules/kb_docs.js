@@ -190,6 +190,24 @@ function _findDoc(slugOrPath) {
 }
 
 /**
+ * Drop a leading YAML front-matter block from a doc body.
+ *
+ * Only needed for docs fetched from the server: `/api/kb/file` returns the raw
+ * .md, while build_esbuild.py strips the block (strip_frontmatter) before
+ * embedding. Without this, server mode renders "title: / tab: / order:" as text.
+ * Deliberately mirrors the build's regex and only fires on a leading `---`.
+ */
+function stripKbFrontmatter(text) {
+    const s = String(text == null ? '' : text);
+    if (!/^\uFEFF?---[ \t]*\r?\n/.test(s)) return s;
+    return s.replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n?/, '');
+}
+
+// --- AST_EXPORTS_START ---
+window.stripKbFrontmatter = stripKbFrontmatter;
+// --- AST_EXPORTS_END ---
+
+/**
  * Resolve a document's markdown text by slug or relative path.
  * Prefers an already-inlined body (embedded build), then the server file route.
  * @returns {Promise<{text: string, path: string, doc: Object|null}|null>}
@@ -236,7 +254,9 @@ async function getKbDoc(slugOrPath, opts = {}) {
     }
     if (!text) return null;
 
-    const record = { text, path: (doc && doc.path) || key, doc };
+    // Single choke point for all three sources, so server-served raw .md and
+    // any body that still carries its `---` block render identically.
+    const record = { text: stripKbFrontmatter(text), path: (doc && doc.path) || key, doc };
     lookupKeys.forEach(k => _docCache.set(k, record));
     return record;
 }

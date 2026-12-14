@@ -14,7 +14,9 @@
 /* ---- shell --------------------------------------------------------------- */
 .landing-shell {
     display: grid !important;
-    grid-template-columns: 288px minmax(0, 1fr) 420px;
+    /* Welcome panel scales with the viewport so prose stops wrapping so hard on
+       wide screens, without starving the centre column on a laptop. */
+    grid-template-columns: 288px minmax(0, 1fr) clamp(360px, 34vw, 620px);
     align-items: stretch;
     justify-content: initial;
     flex-direction: initial;
@@ -332,7 +334,6 @@ html.no-fsa #no-folder-btn { opacity: 0.45; pointer-events: none; }
 }
 .landing-welcome-head { padding: 18px 18px 0; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .landing-welcome-titlewrap { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.landing-welcome-sub { font-size: 11.5px; color: var(--dim); margin: 4px 0 0; line-height: 1.45; }
 .landing-welcometabs {
     display: flex; align-items: center; gap: 2px; overflow-x: auto;
     margin-top: 13px; margin-bottom: -1px; scrollbar-width: none;
