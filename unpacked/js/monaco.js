@@ -34,6 +34,34 @@ function defineMonacoThemes() {
     MONACO.editor.setTheme('agent2-dark');
 }
 
+/* ---- Word wrap ----
+   The single source of truth for the `editor-word-wrap` setting. Everything that
+   needs the Monaco spelling of it goes through here rather than re-deriving it,
+   so a change made in the settings panel, at workspace open, or during remote
+   hydration can be pushed to the live editors without a reload. */
+function wordWrapValue() {
+    return window.AppConfig.get('editor-word-wrap') === 'true' ? 'on' : 'off';
+}
+
+/* Push the word-wrap setting onto every live Monaco surface.
+   Idempotent, so callers may run it as often as they like. Two options are
+   needed, not one: `wordWrap` on the two sub-editors wraps ordinary lines, but
+   the diff editor has its own `diffWordWrap` (monaco >= 0.52, default 'off')
+   which governs lines *inside* a changed region — setting only the former is
+   why diffs used to ignore the setting. Note that `diffWordWrap: 'on'` makes
+   Monaco render the inline diff side-by-side; inline diff cannot wrap. */
+function applyWordWrapToMonaco() {
+    const wv = wordWrapValue();
+    if (window.monacoEditor) {
+        window.monacoEditor.updateOptions({ wordWrap: wv });
+    }
+    if (window.monacoDiffEditor) {
+        window.monacoDiffEditor.updateOptions({ diffWordWrap: wv });
+        window.monacoDiffEditor.getModifiedEditor().updateOptions({ wordWrap: wv });
+        window.monacoDiffEditor.getOriginalEditor().updateOptions({ wordWrap: wv });
+    }
+}
+
 function initMonaco() {
     return new Promise((resolve) => {
         let settled = false;
@@ -64,7 +92,7 @@ function initMonaco() {
             defineMonacoThemes();
 
             const editorHost = document.getElementById('monaco-editor-container');
-            const wordWrapConfig = window.AppConfig.get('editor-word-wrap') === 'true' ? 'on' : 'off';
+            const wordWrapConfig = wordWrapValue();
             monacoEditor = MONACO.editor.create(editorHost, {
                 theme: 'agent2-dark',
                 automaticLayout: true,
@@ -174,7 +202,8 @@ function initMonaco() {
                 smoothScrolling: false,
                 enableSplitViewResizing: true,
                 renderIndicators: true,
-                ignoreTrimWhitespace: false
+                ignoreTrimWhitespace: false,
+                diffWordWrap: wordWrapConfig
             });
             monacoDiffEditor.getModifiedEditor().updateOptions({ wordWrap: wordWrapConfig, readOnly: initialReadOnly });
             monacoDiffEditor.getOriginalEditor().updateOptions({ wordWrap: wordWrapConfig });
@@ -194,6 +223,11 @@ function initMonaco() {
                     if (window.monacoEditor) window.monacoEditor.layout();
                 });
             }
+
+            // Settings may have been hydrated (server state, .agent/config.json) after
+            // AppConfig.load() but while Monaco was still loading asynchronously, so
+            // apply once more now that both editors exist.
+            applyWordWrapToMonaco();
 
             clearTimeout(timeoutId);
             settle();
@@ -297,6 +331,8 @@ function updateGutterDiffMarkers() {
 
 // --- AST_EXPORTS_START ---
 window.defineMonacoThemes = defineMonacoThemes;
+window.wordWrapValue = wordWrapValue;
+window.applyWordWrapToMonaco = applyWordWrapToMonaco;
 window.initMonaco = initMonaco;
 window._ensureGutterDiffEditor = _ensureGutterDiffEditor;
 window.scheduleGutterDiffUpdate = scheduleGutterDiffUpdate;

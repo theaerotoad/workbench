@@ -2901,8 +2901,52 @@ function updateHtmlPreview(filepath, content) {
         const model = typeof monacoModels !== 'undefined' ? monacoModels.get(targetPath) : null;
         htmlContent = model ? model.getValue() : (registry.files[targetPath] || '');
     }
-    htmlPreviewFrame.srcdoc = withStorageShim(htmlContent);
+    htmlPreviewFrame.srcdoc = withShortcutBridge(withStorageShim(htmlContent));
 }
+
+// --- withShortcutBridge.js ---
+/* App-level shortcuts (Ctrl/Cmd+[, ], PageUp/PageDown) are swallowed while focus
+   sits inside the HTML preview iframe: a keydown dispatched in a frame is handled
+   by that frame's document and never reaches this one, not even in capture phase,
+   so on macOS Cmd+[ falls through to the browser's Back. Same bridge shape as the
+   viewer host's (viewer_host.js): forward inside the frame, act in the host. */
+function withShortcutBridge(html) {
+    const shim = `<script>
+      (function(){
+        function map(e){
+          if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
+          var k = e.key || '';
+          if (k === '[' || e.code === 'BracketLeft') return 'sidebar';
+          if (k === ']' || e.code === 'BracketRight') return 'splitview';
+          if (k === 'PageUp') return 'tabprev';
+          if (k === 'PageDown') return 'tabnext';
+          return null;
+        }
+        document.addEventListener('keydown', function(e){
+          var key = map(e);
+          if (!key) return;
+          e.preventDefault();
+          e.stopPropagation();
+          parent.postMessage({ __ionHtmlPreview: true, type: 'shortcut', key: key }, '*');
+        }, true);
+      })();
+    <\/script>`;
+    if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, m => m + shim);
+    return shim + html;
+}
+
+// The frame is sandboxed without allow-same-origin, so its contentDocument is
+// unreachable — the message event is the only channel. Identity is checked by
+// source window: this iframe element is the one and only thing that can post as
+// __ionHtmlPreview. Keys are whitelisted by handleGlobalShortcut itself.
+window.addEventListener('message', (e) => {
+    const msg = e.data;
+    if (!msg || msg.__ionHtmlPreview !== true || msg.type !== 'shortcut') return;
+    if (!htmlPreviewFrame || e.source !== htmlPreviewFrame.contentWindow) return;
+    // Ignore when the preview is not the visible surface.
+    if (htmlPreviewFrame.style.display === 'none') return;
+    handleGlobalShortcut(msg.key);
+});
 
 // --- AST_EXPORTS_START ---
 window.updateHtmlPreview = updateHtmlPreview;
@@ -2986,6 +3030,7 @@ function withStorageShim(html) {
 
 // --- AST_EXPORTS_START ---
 window.withStorageShim = withStorageShim;
+window.withShortcutBridge = withShortcutBridge;
 // --- AST_EXPORTS_END ---
 
 // --- workspaceLeaseUI.js ---
@@ -3139,10 +3184,32 @@ window.updateWorkspaceLeaseBanner = updateWorkspaceLeaseBanner;
 // --- AST_EXPORTS_END ---
 
 // --- keyboardShortcuts.js ---
-document.addEventListener('keydown', (e) => {
+/* Map a keydown to one of the app-level chrome shortcuts, or null.
+   `e.code` is checked alongside `e.key` because a frame (or a non-US layout) can
+   hand us a dead `e.key` while still reporting which physical key went down. */
+function globalShortcutForKeyEvent(e) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
+    const k = e.key || '';
+    if (k === '[' || e.code === 'BracketLeft') return 'sidebar';
+    if (k === ']' || e.code === 'BracketRight') return 'splitview';
+    if (k === 'PageUp') return 'tabprev';
+    if (k === 'PageDown') return 'tabnext';
+    return null;
+}
+
+/* The app-level chrome shortcuts, callable from anywhere.
+
+   Kept separate from the keydown listener because a sandboxed viewer iframe
+   (html preview, csv, workflow, model3d, ...) swallows its own key events: a
+   keydown dispatched inside a frame never reaches the parent document, not even
+   in capture phase. Those surfaces reach us through the viewer bridge instead
+   (viewer_host.js posts {type:'shortcut', key} and calls this), so Ctrl+[ keeps
+   working while a preview has focus — and, importantly, Cmd+[ no longer falls
+   through to the browser's Back. Returns true when handled. */
+function handleGlobalShortcut(key) {
     // Ctrl+[ or Cmd+[ -> Toggle Sidebar
-    if ((e.ctrlKey || e.metaKey) && (e.key === '[' || e.code === 'BracketLeft')) {
-        if (!window.rootHandle) return;
+    if (key === 'sidebar') {
+        if (!window.rootHandle) return false;
         const sidebar = document.getElementById('sidebar');
         if (sidebar && window.setSidebarCollapsed) {
             window.setSidebarCollapsed(!sidebar.classList.contains('collapsed'));
@@ -3150,52 +3217,61 @@ document.addEventListener('keydown', (e) => {
             const collapseBtn = document.getElementById('btn-sidebar-collapse');
             if (collapseBtn) collapseBtn.click();
         }
-        e.preventDefault();
-        e.stopPropagation();
+        return true;
     }
-    
+
     // Ctrl+] or Cmd+] -> Toggle Widescreen Split View
-    if ((e.ctrlKey || e.metaKey) && (e.key === ']' || e.code === 'BracketRight')) {
+    if (key === 'splitview') {
         const current = AppConfig.get('split-view-enabled') === 'true';
         AppConfig.set('split-view-enabled', current ? 'false' : 'true');
         const sw = document.getElementById('settings-split-view');
         if (sw) setDuoSwitch(sw, !current);
         if (window.applySplitView) window.applySplitView();
-        e.preventDefault();
-        e.stopPropagation();
+        return true;
     }
-    
+
     // Ctrl+PageUp / Ctrl+PageDown -> Cycle Tabs
-    if ((e.ctrlKey || e.metaKey) && (e.key === 'PageUp' || e.key === 'PageDown')) {
+    if (key === 'tabprev' || key === 'tabnext') {
         const isSplit = document.body.classList.contains('split-view-active');
         let tabs = state.openTabs || [];
-        
+
         // In split view, the chat tab is pinned left, so we only cycle file tabs on the right
         if (isSplit) {
             tabs = tabs.filter(t => t !== 'chat');
         }
-        
+
         if (tabs.length > 1) {
             let currentIdx = tabs.indexOf(state.activeTab);
-            
+
             // If somehow the active tab isn't in our valid list, pick a sensible starting point
             if (currentIdx === -1) currentIdx = 0;
-            
-            let nextIdx;
-            if (e.key === 'PageDown') {
-                nextIdx = (currentIdx + 1) % tabs.length;
-            } else {
-                nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
-            }
-            
+
+            const nextIdx = key === 'tabnext'
+                ? (currentIdx + 1) % tabs.length
+                : (currentIdx - 1 + tabs.length) % tabs.length;
+
             switchTab(tabs[nextIdx]);
         }
-        
-        // This successfully overrides the browser's default tab switching behavior
-        e.preventDefault();
-        e.stopPropagation();
+        return true;
     }
+
+    return false;
+}
+
+document.addEventListener('keydown', (e) => {
+    const key = globalShortcutForKeyEvent(e);
+    if (!key) return;
+    if (!handleGlobalShortcut(key)) return;
+    e.preventDefault();
+    // This also overrides the browser's own use of these keys (Cmd+[ = Back,
+    // Ctrl+PageUp/Down = tab history).
+    e.stopPropagation();
 }, true); // Use capture phase to intercept the keys before the Monaco editor can
+
+// --- AST_EXPORTS_START ---
+window.globalShortcutForKeyEvent = globalShortcutForKeyEvent;
+window.handleGlobalShortcut = handleGlobalShortcut;
+// --- AST_EXPORTS_END ---
 
 // --- goToShortcuts.js ---
 (function initGoToShortcuts() {

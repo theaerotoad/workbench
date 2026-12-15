@@ -961,11 +961,28 @@ html, body {
         }
     }
 
+    // App-level shortcuts must be forwarded to the host: a keydown inside this
+    // frame is dispatched on this document and never reaches the parent, so
+    // Ctrl/Cmd+[ would otherwise do nothing (or, on macOS, navigate Back).
+    // Mirrors globalShortcutForKeyEvent() in ui_layout.js. Bracket/page combos
+    // reject Alt only; Ctrl/Cmd+S additionally rejects Shift, as before.
     document.addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+        const k = e.key || '';
+        if (!e.shiftKey && k.toLowerCase() === 's') {
             e.preventDefault();
             parent.postMessage({ __ionViewer: true, token: TOKEN, type: 'shortcut', key: 'save' }, '*');
+            return;
         }
+        var skey = null;
+        if (k === '[' || e.code === 'BracketLeft') skey = 'sidebar';
+        else if (k === ']' || e.code === 'BracketRight') skey = 'splitview';
+        else if (k === 'PageUp') skey = 'tabprev';
+        else if (k === 'PageDown') skey = 'tabnext';
+        if (!skey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        parent.postMessage({ __ionViewer: true, token: TOKEN, type: 'shortcut', key: skey }, '*');
     }, true);
 
     window.addEventListener('message', async (e) => {
@@ -1686,14 +1703,28 @@ html, body {
                 return;
             }
 
-            if (msg.type === 'shortcut' && msg.key === 'save') {
-                if (window.state?.activeTab === vs.fp) {
+            if (msg.type === 'shortcut') {
+                // Only the viewer the user is actually looking at may drive chrome.
+                // Up to 8 frames stay alive but hidden (viewer_specs.md), and a stale
+                // focus in one of them must not toggle the sidebar.
+                if (window.state?.activeTab !== vs.fp) return;
+                if (msg.key === 'save') {
                     const viewer = window.getViewerById?.(vs.viewerId);
                     if (viewer && viewer.mode === 'binary') {
                         postEvent(vs, 'saveRequested', {});
                     } else if (typeof window.saveEditorFile === 'function') {
                         window.saveEditorFile();
                     }
+                    return;
+                }
+                // 'sidebar' | 'splitview' | 'tabprev' | 'tabnext' — the app-level
+                // chrome shortcuts, forwarded by the bootstrap keydown handler.
+                // Chat artifact frames (preview_html / preview_mermaid / preview_chart)
+                // have no bridge like this one, so shortcuts pressed inside them are
+                // still swallowed; bridging those would mean a second, unauthenticated
+                // listener for little gain.
+                if (typeof window.handleGlobalShortcut === 'function') {
+                    window.handleGlobalShortcut(msg.key);
                 }
                 return;
             }

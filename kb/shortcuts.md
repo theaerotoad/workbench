@@ -24,7 +24,8 @@ Sort and filter chips are UI state only: they change what you see, never what is
 | --- | --- |
 | `g` then `c` | Open the session switcher |
 | `g` then `w` | Open the workspace switcher |
-| `Ctrl` `[` / `Ctrl` `]` | Collapse / expand the IDE sidebar |
+| `Ctrl` `[` | Collapse / expand the IDE sidebar |
+| `Ctrl` `]` | Toggle widescreen split view |
 | `Ctrl` `PageUp` / `PageDown` | Previous / next tab |
 | `/` | Slash commands from the prompt |
 | `@` | Reference a file in the prompt |
@@ -32,6 +33,12 @@ Sort and filter chips are UI state only: they change what you see, never what is
 | ``Enter` | New line |
 
 Chords like `g c` only fire when the prompt is not focused and no modal is open.
+
+The sidebar, split-view and tab-cycling shortcuts keep working even when a preview
+has focus — an HTML preview, a CSV table, a workflow, a 3D model or the PDF/office
+viewer. Clicking inside one of those puts the keyboard in a separate surface, so
+they forward these keys back to the app instead of letting the browser handle them
+(on macOS, `Cmd` `[` would otherwise navigate Back).
 
 ## When editing a text file (in `Monaco`)
 

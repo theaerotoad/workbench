@@ -2900,6 +2900,10 @@ async function _handleLeaseRevoked({ handoffId = null, newLabel = null, abortBus
 function _applyHydratedSettingsToRuntime() {
     if (window.AppConfig && typeof window.AppConfig.reload === 'function') {
         window.AppConfig.reload();
+        // AppConfig has no change notification, so anything Monaco reads out of it
+        // (word wrap) has to be pushed explicitly. Guarded: hydration must not
+        // depend on the editor having booted.
+        if (typeof window.applyWordWrapToMonaco === 'function') window.applyWordWrapToMonaco();
     }
     if (typeof window.reloadModelsFromStorage === 'function') {
         window.reloadModelsFromStorage();

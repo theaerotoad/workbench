@@ -193,13 +193,7 @@ function applyConfigToUI() {
         });
         window.initDuoSwitch('settings-editor-word-wrap', (isOn) => {
             AppConfig.set('editor-word-wrap', isOn ? 'true' : 'false');
-            if (window.monacoEditor) {
-                window.monacoEditor.updateOptions({ wordWrap: isOn ? 'on' : 'off' });
-            }
-            if (window.monacoDiffEditor) {
-                window.monacoDiffEditor.getModifiedEditor().updateOptions({ wordWrap: isOn ? 'on' : 'off' });
-                window.monacoDiffEditor.getOriginalEditor().updateOptions({ wordWrap: isOn ? 'on' : 'off' });
-            }
+            if (typeof window.applyWordWrapToMonaco === 'function') window.applyWordWrapToMonaco();
         });
         window.initDuoSwitch('settings-show-code-preview', (isOn) => {
             AppConfig.set('show-code-preview', isOn ? 'true' : 'false');
@@ -266,13 +260,9 @@ function applyConfigToUI() {
     document.body.classList.toggle('msg-timestamps-always',
         AppConfig.get('msg-timestamps-always', 'false') === 'true');
 
-    if (window.monacoEditor) {
-        window.monacoEditor.updateOptions({ wordWrap: AppConfig.get('editor-word-wrap') === 'true' ? 'on' : 'off' });
-    }
-    if (window.monacoDiffEditor) {
-        window.monacoDiffEditor.getModifiedEditor().updateOptions({ wordWrap: AppConfig.get('editor-word-wrap') === 'true' ? 'on' : 'off' });
-        window.monacoDiffEditor.getOriginalEditor().updateOptions({ wordWrap: AppConfig.get('editor-word-wrap') === 'true' ? 'on' : 'off' });
-    }
+    // Re-apply word wrap to the live editors (main + diff, including the diff-only
+    // `diffWordWrap` option) so a config hydrated after Monaco booted takes effect.
+    if (typeof window.applyWordWrapToMonaco === 'function') window.applyWordWrapToMonaco();
 
     if (typeof updateAgentFilesSwitch === 'function') updateAgentFilesSwitch();
     if (window.applySplitView) window.applySplitView();

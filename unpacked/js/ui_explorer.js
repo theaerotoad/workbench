@@ -153,7 +153,9 @@ contextMenu.querySelectorAll('.context-menu-item').forEach(item => {
                 return;
             }
             await writeDisk(fullPath, "");
-            await openFileTab(fullPath);
+            // A file you just created is a file you are about to write, so open it in
+            // the editor even for types with a render-by-default viewer (markdown).
+            await openFileTab(fullPath, { viewMode: 'edit' });
             await syncWorkspace(false);
         } else if (action === 'new-folder') {
             const name = (await promptDialog('New folder name:', 'new_folder', { confirmLabel: 'Create', validate: (v) => validateEntryName(v) }))?.trim();
@@ -262,7 +264,8 @@ btnNewFile.addEventListener('click', async () => {
         return;
     }
     await writeDisk(name, "");
-    await openFileTab(name);
+    // See the context-menu new-file branch: a new file opens for writing, not rendered.
+    await openFileTab(name, { viewMode: 'edit' });
     await syncWorkspace(false);
 });
 
