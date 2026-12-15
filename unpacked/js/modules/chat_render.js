@@ -1435,18 +1435,34 @@ function renderGenStats(sessionId) {
     if (gen.genServerTks != null) {
         tks = gen.genServerTks.toFixed(1);
     } else {
+        // NOTE: these two are different bases — actualGenTokenCount is billed by the provider,
+        // genTokenCount is a chars/4 estimate accumulated in task_runner.js. The tk/s pill is
+        // therefore not comparable across providers. Fixing it (mark the estimate, or drop the
+        // pill when unmeasured) is a main-agent follow-up, out of scope for the subagent fix.
         const tokenCount = gen.actualGenTokenCount != null ? gen.actualGenTokenCount : gen.genTokenCount;
         tks = tokenCount > 0 && elapsed > 0 ? (tokenCount / elapsed).toFixed(1) : null;
     }
     gen.genTks = tks;
 
     const saTokCount = Number(gen.subagentTokens) || 0;
+    const saEstOnly = Number(gen.subagentTokensEstimated) || 0;
+    const saReadChars = Number(gen.subagentReadChars) || 0;
     gen.subagentTokens = 0;
+    gen.subagentTokensEstimated = 0;
+    gen.subagentReadChars = 0;
     const saTokLabel = saTokCount >= 1000000
         ? `${(saTokCount / 1000000).toFixed(1)}M`
         : (saTokCount >= 1000 ? `${(saTokCount / 1000).toFixed(1)}k` : String(Math.round(saTokCount)));
+    const saCharsLabel = saReadChars >= 1000000
+        ? `${(saReadChars / 1000000).toFixed(1)}Mc`
+        : (saReadChars >= 1000 ? `${(saReadChars / 1000).toFixed(1)}kc` : `${Math.round(saReadChars)}c`);
+    // `est.` marks a pill whose total came from the chars/4 fallback rather than the
+    // provider, so an estimate is never quoted as a measured cost.
+    const saEstSuffix = (saEstOnly > 0 && saEstOnly === saTokCount) ? ' est.' : '';
+    const saTitle = `Tokens used by subagents during this turn${saEstSuffix}`
+        + (saReadChars ? ` · ${saCharsLabel} read from tools` : '');
     const subagentPill = saTokCount > 0
-        ? `<span class="gen-stat-pill subagent-tokens" title="Total tokens used by subagents during this turn"><span class="icon" style="font-size:11px;">account_tree</span>+Subagents: ${saTokLabel} tok</span>`
+        ? `<span class="gen-stat-pill subagent-tokens" title="${escapeHTML(saTitle)}"><span class="icon" style="font-size:11px;">account_tree</span>+Subagents: ${saTokLabel}${saEstSuffix} tok</span>`
         : '';
 
     // The finish_reason pill was dropped: the per-message stamp already carries a

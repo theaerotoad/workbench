@@ -68,6 +68,64 @@ function _formatElapsed(ms) {
     return `${m}m ${s}s`;
 }
 
+// Characters are NOT tokens. Anything measured in characters gets an explicit `c`
+// suffix so a char count can never be mistaken for a token count in the UI.
+function _fmtChars(n) {
+    const num = Number(n) || 0;
+    if (num >= 1000000) return `${(num / 1000000).toFixed(1)}Mc`;
+    if (num >= 1000) return `${(num / 1000).toFixed(1)}kc`;
+    return `${num}c`;
+}
+
+// Single source of truth for subagent stats. The headline is the BILLED token total
+// (cost); peak context and character totals live in the tooltip. Estimates are always
+// marked with `~`/`(est.)`, never presented as measured numbers.
+function _usageSummary(sa) {
+    const billed = (Number(sa.usage?.total_tokens) || 0) + (Number(sa._liveTurnUsage?.total_tokens) || 0);
+    const est = Number(sa.estimatedTokens) || 0;
+    const reportedTurns = sa.usageSrc?.reportedTurns || 0;
+    const estimatedTurns = sa.usageSrc?.estimatedTurns || 0;
+    const calls = reportedTurns + estimatedTurns;
+
+    const parts = [];
+    if (calls === 0) {
+        parts.unshift('no model call yet — nothing billed');
+    } else if (reportedTurns > 0) {
+        parts.unshift(`${billed} billed tokens across ${calls} model call(s)`);
+        if (est) parts.push(`~${_formatCompactTok(est)} tok estimated for ${estimatedTurns} unreported call(s)`);
+    } else {
+        parts.unshift('provider reported no usage — chars/4 estimate');
+    }
+    if (sa.peakPromptTokens) {
+        parts.push(`peak context ${_formatCompactTok(sa.peakPromptTokens)} tok`);
+    } else if (sa.peakRequestChars) {
+        // No provider figures at all: derive context from the largest request body.
+        parts.push(`peak context ~${_formatCompactTok(Math.round(sa.peakRequestChars / 4))} tok (est.)`);
+    }
+    if (sa.readChars) parts.push(`${_fmtChars(sa.readChars)} read from tools`);
+    if (sa.modelChars) parts.push(`${_fmtChars(sa.modelChars)} produced`);
+
+    const rejected = Number(sa.rejectedCallCount) || 0;
+    const rejectedChars = Number(sa.rejectedChars) || 0;
+    const errored = Number(sa.errorResultCount) || 0;
+    const tools = `${sa.toolCallCount || 0} tools` +
+        (rejected ? ` · ${rejected} rejected` : '') +
+        (errored ? ` · ${errored} errored` : '');
+    // Rejected calls never ran, so their error text is reported apart from real reads
+    // rather than inflating 'read from tools'.
+    if (rejected) parts.push(`${_fmtChars(rejectedChars)} from ${rejected} rejected call(s)`);
+
+    // No model call has happened yet (queued): nothing was billed and nothing was estimated,
+    // so claim neither — an em-dash beats a misleading "0"/"~0 est.".
+    const label = calls === 0
+        ? '— tok'
+        : (reportedTurns > 0
+            ? `${_formatCompactTok(billed)} tok`
+            : `~${_formatCompactTok(est || Math.round(((sa.readChars || 0) + (sa.modelChars || 0)) / 4))} tok (est.)`);
+
+    return { label, tools, title: parts.join(' · ') };
+}
+
 function isAsyncSubagentsEnabled() {
     return window.AppConfig?.get('subagent-allow-async', 'false') === 'true';
 }
@@ -285,13 +343,22 @@ function hasActiveSubagents(sessionId = null) {
 
 function _recordSubagentUsageOnParentGen(sa) {
     if (!sa || sa._usageAttributed) return;
-    const total = Number(sa.usage?.total_tokens) || 0;
+    // Attribute an estimate too: when the provider reports nothing, bailing out here made
+    // the parent's subagent pill disappear entirely while the main-agent rate pill kept
+    // showing a chars/4-derived number — two incompatible bases side by side.
+    const billed = Number(sa.usage?.total_tokens) || 0;
+    const est = Number(sa.estimatedTokens) || 0;
+    const total = billed || est;
     if (total <= 0) return;
     sa._usageAttributed = true;
     if (typeof window.getGenState === 'function') {
         const gen = window.getGenState(sa.parentSessionId);
         if (gen) {
             gen.subagentTokens = (gen.subagentTokens || 0) + total;
+            if (!billed) {
+                gen.subagentTokensEstimated = (gen.subagentTokensEstimated || 0) + total;
+            }
+            gen.subagentReadChars = (gen.subagentReadChars || 0) + (Number(sa.readChars) || 0);
         }
     }
 }
@@ -299,10 +366,18 @@ function _recordSubagentUsageOnParentGen(sa) {
 function formatSubagentReport(sa) {
     const elapsedMs = (sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now());
     const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : 'unknown';
-    const tokTotal = _formatCompactTok(sa.usage?.total_tokens || 0);
-    const meta = `Model: ${modelLabel} | Status: ${sa.status} | Turns: ${sa.turn}/${sa.maxTurns} | Tools: ${sa.toolCallCount} | Tokens: ${tokTotal} | Duration: ${_formatElapsed(elapsedMs)}`;
+    const u = _usageSummary(sa);
+    const meta = `Model: ${modelLabel} | Status: ${sa.status} | Turns: ${sa.turn}/${sa.maxTurns} | ${u.tools} | Tokens: ${u.label} | Read: ${_fmtChars(sa.readChars || 0)} | Duration: ${_formatElapsed(elapsedMs)}`;
+    // The parent model quotes this line verbatim, so it must say when a figure is a guess.
+    // Skipped when nothing was billed AND when no model call ever ran (label says "— tok").
+    const _src = sa.usageSrc || {};
+    const _reported = _src.reportedTurns || 0;
+    const _estimated = _src.estimatedTurns || 0;
+    const caveat = (_reported === 0 && _estimated > 0)
+        ? '\n(note: token figures are chars/4 estimates — the provider reported no usage for this run)'
+        : '';
     const body = sa.summary || (sa.error ? `Error: ${sa.error}` : '(No summary produced)');
-    return `[SUBAGENT REPORT: ${sa.id} (${sa.profile})]\n${meta}\n\n${body}`;
+    return `[SUBAGENT REPORT: ${sa.id} (${sa.profile})]\n${meta}${caveat}\n\n${body}`;
 }
 
 function _removePendingCompletion(sessionId, id) {
@@ -480,7 +555,7 @@ function _buildFallbackParentCardHtml(sa) {
         : (sa.status === 'cancelled' ? 'var(--dim)' : 'var(--primary)'));
     const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : '';
     const elapsed = _formatElapsed((sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now()));
-    const tokTotal = _formatCompactTok(sa.usage?.total_tokens || 0);
+    const u = _usageSummary(sa);
     const headline = sa.rationale || sa.task || '';
     const shortHeadline = headline.length > 140 ? headline.slice(0, 137) + '…' : headline;
     const summaryText = sa.summary || sa.error || '';
@@ -495,7 +570,7 @@ function _buildFallbackParentCardHtml(sa) {
                     ${modelLabel ? `<span style="font-size:11px; color:var(--dim);">${_escHtml(modelLabel)}</span>` : ''}
                 </div>
                 <div class="tool-ui-header-stats" style="display:flex; align-items:center; gap:8px;">
-                    <span style="font-size:11px; color:var(--dim);">Turn ${sa.turn}/${sa.maxTurns} · ${sa.toolCallCount} tools · ${tokTotal} tok · ${elapsed}</span>
+                    <span style="font-size:11px; color:var(--dim);" title="${_escHtml(u.title)}">Turn ${sa.turn}/${sa.maxTurns} · ${u.tools} · ${u.label} · ${elapsed}</span>
                     <button type="button" class="pill-btn subagent-open-thread-btn" data-open-subagent-id="${_escHtml(sa.id)}" style="padding:2px 8px; font-size:11px;">View thread</button>
                 </div>
             </div>
@@ -575,6 +650,19 @@ function createSubagentRecord({ parentSessionId, profile, task, rationale, scope
         lastActivity: 'Queued…',
         usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
         _liveTurnUsage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        // Provenance: how many model calls the provider actually billed vs. how many we
+        // had to estimate. Without this, an estimate is indistinguishable from a measurement.
+        usageSrc: { reportedTurns: 0, estimatedTurns: 0 },
+        peakPromptTokens: 0,       // largest single-turn prompt = the real context footprint
+        peakRequestChars: 0,       // largest request body, for providers that report nothing
+        readChars: 0,              // characters read back from tools
+        readCharsByTool: null,     // lazy { [toolName]: chars }, only allocated when non-zero
+        modelChars: 0,             // assistant + reasoning characters produced
+        estimatedTokens: 0,        // chars/4 fallback for turns with no provider usage
+        rejectedCallCount: 0,      // invalid args / denylisted / unavailable / permission denied
+        rejectedChars: 0,          // text those rejected calls sent back (NOT a 'read')
+        errorResultCount: 0,       // ran, but returned an ERROR: result or threw
+        _turnUsageSnapshot: null,  // last usage seen this turn, so an abort still bills it
         messages: [],
         toolLog: [],
         lastAssistantText: '',
@@ -610,13 +698,21 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
         ? window.describeToolAction(toolName, args)
         : `Run ${toolName}`;
 
+    // One place that knows a call was attempted but never ran, so 'failed' is counted
+    // rather than silently missing from the stats the parent reads back.
+    const _rejectCall = (errMsg) => {
+        sa.rejectedCallCount = (sa.rejectedCallCount || 0) + 1;
+        sa.rejectedChars = (sa.rejectedChars || 0) + errMsg.length;
+        sa.toolLog.push({ tool: toolName, desc: actionDesc, error: true, rejected: true, outChars: errMsg.length });
+    };
+
     const validation = typeof window.validateToolArgs === 'function'
         ? window.validateToolArgs(toolName, args, rawArgs, parseError)
         : { valid: !parseError, errors: parseError ? [parseError.message] : [] };
 
     if (!validation.valid) {
         const errMsg = `ERROR: Invalid arguments for tool "${toolName}":\n- ${validation.errors.join('\n- ')}`;
-        sa.toolLog.push({ tool: toolName, desc: actionDesc, error: true });
+        _rejectCall(errMsg);
         window.subagentsUI?.onSubagentToolDone?.(sa, turnGroupEl, null, {
             toolName, args, output: errMsg, displayHtml: null, summary: window.summarizeToolError?.(errMsg) || 'invalid args', isError: true, images: null
         });
@@ -625,7 +721,7 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
 
     if (!allowedToolMap.has(toolName)) {
         const errMsg = `ERROR: Tool "${toolName}" is not permitted inside a read-only ${sa.profile} subagent.`;
-        sa.toolLog.push({ tool: toolName, desc: actionDesc, error: true });
+        _rejectCall(errMsg);
         window.subagentsUI?.onSubagentToolDone?.(sa, turnGroupEl, null, {
             toolName, args, output: errMsg, displayHtml: null, summary: 'tool not allowed', isError: true, images: null
         });
@@ -635,7 +731,7 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
     const toolMeta = window.toolRegistry?.[toolName];
     if (!toolMeta || toolMeta.error) {
         const errMsg = `ERROR: Tool "${toolName}" is unavailable${toolMeta?.error ? `: ${toolMeta.error}` : ''}.`;
-        sa.toolLog.push({ tool: toolName, desc: actionDesc, error: true });
+        _rejectCall(errMsg);
         window.subagentsUI?.onSubagentToolDone?.(sa, turnGroupEl, null, {
             toolName, args, output: errMsg, displayHtml: null, summary: 'tool unavailable', isError: true, images: null
         });
@@ -667,7 +763,7 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
 
     if (!perm.allowed) {
         const errMsg = `ERROR: ${perm.error || 'Permission denied.'}`;
-        sa.toolLog.push({ tool: toolName, desc: actionDesc, error: true });
+        _rejectCall(errMsg);
         window.subagentsUI?.onSubagentToolDone?.(sa, turnGroupEl, runningBoxEl, {
             toolName, args, output: errMsg, displayHtml: null, summary: window.summarizeToolError?.(errMsg) || 'permission denied', isError: true, images: null
         });
@@ -702,7 +798,13 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
         const output = result.output === undefined ? '(no output)' : String(result.output);
         const isError = output.startsWith('ERROR:');
         sa.toolCallCount++;
-        sa.toolLog.push({ tool: toolName, desc: actionDesc, error: isError });
+        if (isError) sa.errorResultCount = (sa.errorResultCount || 0) + 1;
+        // Characters actually pulled back into the subagent's context — tracked separately
+        // from tokens so "how much did it read" is never inferred from a token figure.
+        sa.readChars += output.length;
+        if (!sa.readCharsByTool) sa.readCharsByTool = {};
+        sa.readCharsByTool[toolName] = (sa.readCharsByTool[toolName] || 0) + output.length;
+        sa.toolLog.push({ tool: toolName, desc: actionDesc, error: isError, outChars: output.length });
 
         const images = [];
         if (Array.isArray(result.images)) {
@@ -731,7 +833,8 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
     } catch (err) {
         const errMsg = `ERROR: Tool "${toolName}" failed: ${err?.message || String(err)}`;
         sa.toolCallCount++;
-        sa.toolLog.push({ tool: toolName, desc: actionDesc, error: true });
+        sa.errorResultCount = (sa.errorResultCount || 0) + 1;
+        sa.toolLog.push({ tool: toolName, desc: actionDesc, error: true, outChars: errMsg.length });
         window.subagentsUI?.onSubagentToolDone?.(sa, turnGroupEl, runningBoxEl, {
             toolName,
             args,
@@ -743,6 +846,45 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
         });
         return { call, output: errMsg, images: null };
     }
+}
+
+// Absorb one model turn's usage into the subagent record. Billed tokens come from the
+// provider; when a provider reports nothing we fall back to the repo's chars/4 ratio
+// (prompt_compression.js estimateStringTokens / estimateMessagesTokens) and MARK it, so a
+// character count is never rendered as if it were a measured token count.
+function _absorbTurnUsage(sa, streamRes, estPromptTokens) {
+    const produced = streamRes
+        ? String(streamRes.content || '').length + String(streamRes.reasoning || '').length
+        : 0;
+    sa.modelChars += produced;
+
+    const u = streamRes?.usage || {};
+    const p = Number(u.prompt_tokens) || 0;
+    const c = Number(u.completion_tokens) || 0;
+    const t = Number(u.total_tokens) || (p + c);
+
+    if (streamRes?.usageReported && t > 0) {
+        sa.usage.prompt_tokens += p;
+        sa.usage.completion_tokens += c;
+        sa.usage.total_tokens += t;
+        // The per-turn prompt — not the cross-turn sum — is the real context footprint.
+        sa.peakPromptTokens = Math.max(sa.peakPromptTokens, p);
+        if (streamRes.requestChars) {
+            sa.peakRequestChars = Math.max(sa.peakRequestChars, Number(streamRes.requestChars) || 0);
+        }
+        sa.usageSrc.reportedTurns++;
+    } else {
+        const estIn = Number(estPromptTokens) || 0;
+        const estOut = typeof window.estimateStringTokens === 'function'
+            ? window.estimateStringTokens(produced)
+            : Math.round(produced / 4);
+        sa.estimatedTokens += estIn + estOut;
+        sa.usageSrc.estimatedTurns++;
+        sa.peakRequestChars = Math.max(sa.peakRequestChars, estIn * 4);
+    }
+
+    sa._turnUsageSnapshot = null;
+    sa._liveTurnUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
 }
 
 async function _runSubagentLoop(sa, onProgress = null) {
@@ -796,6 +938,7 @@ async function _runSubagentLoop(sa, onProgress = null) {
             const isWrapUpTurn = (turn === sa.maxTurns);
             sa.lastActivity = isWrapUpTurn ? `Turn ${turn}/${sa.maxTurns}: synthesizing final report…` : `Turn ${turn}/${sa.maxTurns}: thinking…`;
             sa._liveTurnUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+            sa._turnUsageSnapshot = null;
 
             const turnUi = window.subagentsUI?.onSubagentTurnStart?.(sa, turn) || null;
             _notifySubagentState(sa);
@@ -806,6 +949,16 @@ async function _runSubagentLoop(sa, onProgress = null) {
                 outgoing = window.limitImagesInMessages(sa.messages, SUBAGENT_MAX_IMAGES_IN_CONTEXT, { exact: true });
             } else if (!sa.modelEntry.hasVision && typeof window.stripImagesFromMessages === 'function') {
                 outgoing = window.stripImagesFromMessages(sa.messages);
+            }
+
+            // Fallback prompt estimate, computed from the exact array about to be sent.
+            // Only used if the provider reports no usage for this turn.
+            let estPromptTokens = 0;
+            if (typeof window.estimateMessagesTokens === 'function') {
+                estPromptTokens = window.estimateMessagesTokens(outgoing);
+                estPromptTokens += typeof window.estimateStringTokens === 'function'
+                    ? window.estimateStringTokens(systemPrompt)
+                    : Math.round(String(systemPrompt).length / 4);
             }
 
             const streamRes = await window.streamChatCompletion({
@@ -828,6 +981,9 @@ async function _runSubagentLoop(sa, onProgress = null) {
                 },
                 onUsage: (u) => {
                     sa._liveTurnUsage = u;
+                    // Keep a snapshot too: if the stream dies mid-turn the provider's
+                    // figures would otherwise be lost and the run would under-report.
+                    sa._turnUsageSnapshot = u;
                     window.subagentsUI?.onSubagentStatus?.(sa);
                 },
                 onRetry: ({ attempt, maxRetries, reason }) => {
@@ -837,13 +993,7 @@ async function _runSubagentLoop(sa, onProgress = null) {
                 }
             });
 
-            if (streamRes.usage) {
-                sa.usage.prompt_tokens += Number(streamRes.usage.prompt_tokens) || 0;
-                sa.usage.completion_tokens += Number(streamRes.usage.completion_tokens) || 0;
-                sa.usage.total_tokens += Number(streamRes.usage.total_tokens) ||
-                    ((Number(streamRes.usage.prompt_tokens) || 0) + (Number(streamRes.usage.completion_tokens) || 0));
-            }
-            sa._liveTurnUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+            _absorbTurnUsage(sa, streamRes, estPromptTokens);
 
             window.subagentsUI?.onSubagentTurnStreamEnd?.(sa, turnUi, streamRes);
 
@@ -921,6 +1071,12 @@ async function _runSubagentLoop(sa, onProgress = null) {
         }
         return sa;
     } catch (err) {
+        // Bill whatever the provider reported before the abort/timeout/error. Pass 0 for the
+        // prompt estimate: it is already inside the reported figure, and if nothing was
+        // reported there is nothing to absorb.
+        if (sa._turnUsageSnapshot) {
+            _absorbTurnUsage(sa, { usage: sa._turnUsageSnapshot, usageReported: true }, 0);
+        }
         if (sa._timedOut) {
             const elapsedSec = Math.round((Date.now() - (sa.startedAt || sa.createdAt)) / 1000);
             sa.status = 'timeout';
@@ -1019,8 +1175,9 @@ function clearAllSubagents(reason = 'Workspace closed') {
 
 function _formatStatusLine(sa) {
     const elapsedMs = (sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now());
-    const tokTotal = _formatCompactTok((sa.usage?.total_tokens || 0) + (sa._liveTurnUsage?.total_tokens || 0));
-    return `- ${sa.id} (${sa.profile} #${sa.seq}): status=${sa.status}, turn=${sa.turn}/${sa.maxTurns}, tools=${sa.toolCallCount}, tokens=${tokTotal}, elapsed=${_formatElapsed(elapsedMs)}${sa.lastActivity ? `, activity="${sa.lastActivity}"` : ''}`;
+    const u = _usageSummary(sa);
+    // This string is read by the parent model: `~`/`(est.)` must survive into tool output.
+    return `- ${sa.id} (${sa.profile} #${sa.seq}): status=${sa.status}, turn=${sa.turn}/${sa.maxTurns}, ${u.tools}, tokens=${u.label}, read=${_fmtChars(sa.readChars || 0)}, elapsed=${_formatElapsed(elapsedMs)}${sa.lastActivity ? `, activity="${sa.lastActivity}"` : ''}`;
 }
 
 function _handleStatusAction(args, sid) {
@@ -1349,9 +1506,9 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
     _recordSubagentUsageOnParentGen(sa);
 
     const cardHtml = buildParentCardHtml(sa);
-    const tokTotal = _formatCompactTok(sa.usage?.total_tokens || 0);
+    const u = _usageSummary(sa);
     const elapsed = _formatElapsed((sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now()));
-    const summaryLabel = `${sa.profile} #${sa.seq} · ${sa.status} · ${sa.turn}t · ${tokTotal} tok · ${elapsed}`;
+    const summaryLabel = `${sa.profile} #${sa.seq} · ${sa.status} · ${sa.turn}t · ${u.label} · ${elapsed}`;
 
     if (sa.status === 'error') {
         const out = `ERROR: Subagent ${sa.id} (${sa.profile}) failed: ${sa.error || 'unknown error'}`;

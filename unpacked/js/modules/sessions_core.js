@@ -374,7 +374,13 @@ function makeGenState() {
         hasNewContent: false,
         spinEl: null,
         spinInterval: null,
-        postCompressTokenOverride: null
+        postCompressTokenOverride: null,
+        // Subagent contribution to the current turn. Zeroed by renderGenStats() once
+        // the stats row is drawn — deliberately NOT reset by startSpinner(), which runs
+        // once per LLM iteration and would erase mid-turn subagent spend.
+        subagentTokens: 0,
+        subagentTokensEstimated: 0,
+        subagentReadChars: 0
     };
 }
 

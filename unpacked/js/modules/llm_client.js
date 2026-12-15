@@ -172,6 +172,8 @@ async function streamChatCompletion(opts = {}) {
         let reasoningText = '';
         let finishReason = null;
         let latestUsage = null;
+        // Distinguishes "the provider billed us 0" from "the provider told us nothing".
+        let usageReported = false;
         const toolBuffer = {};
         let hasStreamedAny = false;
 
@@ -286,6 +288,7 @@ async function streamChatCompletion(opts = {}) {
                             const c = Number(json.usage.completion_tokens) || 0;
                             const t = Number(json.usage.total_tokens) || (p + c);
                             latestUsage = { prompt_tokens: p, completion_tokens: c, total_tokens: t };
+                            usageReported = true;
                             if (typeof onUsage === 'function') {
                                 try { onUsage(latestUsage); } catch (_) {}
                             }
@@ -293,6 +296,7 @@ async function streamChatCompletion(opts = {}) {
                             const p = Number(json.timings.prompt_n) || 0;
                             const c = Number(json.timings.predicted_n) || 0;
                             latestUsage = { prompt_tokens: p, completion_tokens: c, total_tokens: p + c };
+                            usageReported = true;
                             if (typeof onUsage === 'function') {
                                 try { onUsage(latestUsage); } catch (_) {}
                             }
@@ -369,7 +373,11 @@ async function streamChatCompletion(opts = {}) {
                 reasoning: reasoningText,
                 toolCalls,
                 usage: latestUsage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-                finishReason: finishReason || (toolCalls.length ? 'tool_calls' : 'stop')
+                finishReason: finishReason || (toolCalls.length ? 'tool_calls' : 'stop'),
+                // false ⇒ the zeros in `usage` mean "unknown", not "free".
+                usageReported,
+                // Request body size in characters, already computed for the char-limit guard.
+                requestChars: bodyStr.length
             };
         } catch (err) {
             if (err && err.name === 'AbortError') throw err;

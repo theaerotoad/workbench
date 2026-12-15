@@ -24,6 +24,61 @@ function _fmtElapsed(ms) {
     return `${m}m ${s}s`;
 }
 
+// Characters are NOT tokens: the `c` suffix keeps a char count from being read as tokens.
+function _fmtChars(n) {
+    const num = Number(n) || 0;
+    if (num >= 1000000) return `${(num / 1000000).toFixed(1)}Mc`;
+    if (num >= 1000) return `${(num / 1000).toFixed(1)}kc`;
+    return `${num}c`;
+}
+
+// Mirrors subagents_core.js _usageSummary — the header and the parent card must never
+// disagree about what a number means. Headline = billed tokens (cost); peak context and
+// character totals go in the tooltip. Estimates are always marked.
+function _usageSummary(sa) {
+    const billed = (Number(sa.usage?.total_tokens) || 0) + (Number(sa._liveTurnUsage?.total_tokens) || 0);
+    const est = Number(sa.estimatedTokens) || 0;
+    const reportedTurns = sa.usageSrc?.reportedTurns || 0;
+    const estimatedTurns = sa.usageSrc?.estimatedTurns || 0;
+    const calls = reportedTurns + estimatedTurns;
+
+    const parts = [];
+    if (calls === 0) {
+        parts.unshift('no model call yet — nothing billed');
+    } else if (reportedTurns > 0) {
+        parts.unshift(`${billed} billed tokens across ${calls} model call(s)`);
+        if (est) parts.push(`~${_fmtTok(est)} tok estimated for ${estimatedTurns} unreported call(s)`);
+    } else {
+        parts.unshift('provider reported no usage — chars/4 estimate');
+    }
+    if (sa.peakPromptTokens) {
+        parts.push(`peak context ${_fmtTok(sa.peakPromptTokens)} tok`);
+    } else if (sa.peakRequestChars) {
+        // No provider figures at all: derive context from the largest request body.
+        parts.push(`peak context ~${_fmtTok(Math.round(sa.peakRequestChars / 4))} tok (est.)`);
+    }
+    if (sa.readChars) parts.push(`${_fmtChars(sa.readChars)} read from tools`);
+    if (sa.modelChars) parts.push(`${_fmtChars(sa.modelChars)} produced`);
+
+    const rejected = Number(sa.rejectedCallCount) || 0;
+    const rejectedChars = Number(sa.rejectedChars) || 0;
+    const errored = Number(sa.errorResultCount) || 0;
+    const tools = `${sa.toolCallCount || 0} tools` +
+        (rejected ? ` · ${rejected} rejected` : '') +
+        (errored ? ` · ${errored} errored` : '');
+    // Rejected calls never ran, so their error text is reported apart from real reads.
+    if (rejected) parts.push(`${_fmtChars(rejectedChars)} from ${rejected} rejected call(s)`);
+
+    // No model call yet (queued): nothing billed, nothing estimated — claim neither.
+    const label = calls === 0
+        ? '— tok'
+        : (reportedTurns > 0
+            ? `${_fmtTok(billed)} tok`
+            : `~${_fmtTok(est || Math.round(((sa.readChars || 0) + (sa.modelChars || 0)) / 4))} tok (est.)`);
+
+    return { label, tools, title: parts.join(' · ') };
+}
+
 function _isNearBottom(el) {
     if (!el) return true;
     return (el.scrollHeight - el.scrollTop - el.clientHeight) < 36;
@@ -74,13 +129,11 @@ function _refreshHeader(sa) {
     const statsEl = sa.uiRoot.querySelector('.subagent-meta-stats');
     if (statsEl) {
         const elapsedMs = (sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now());
-        const liveIn = (sa.usage?.prompt_tokens || 0) + (sa._liveTurnUsage?.prompt_tokens || 0);
-        const liveOut = (sa.usage?.completion_tokens || 0) + (sa._liveTurnUsage?.completion_tokens || 0);
-        const liveTot = (sa.usage?.total_tokens || 0) + (sa._liveTurnUsage?.total_tokens || 0);
-        const tokStr = (liveIn || liveOut)
-            ? `${_fmtTok(liveIn)} in / ${_fmtTok(liveOut)} out`
-            : `${_fmtTok(liveTot)} tok`;
-        statsEl.textContent = `Turn ${sa.turn}/${sa.maxTurns} · ${sa.toolCallCount} tools · ${tokStr} · ${_fmtElapsed(elapsedMs)}`;
+        const u = _usageSummary(sa);
+        // Deliberately no "X in / Y out": the per-turn prompt sum is not a context size,
+        // and showing it as "in" overstated a multi-turn run by several multiples.
+        statsEl.textContent = `Turn ${sa.turn}/${sa.maxTurns} · ${u.tools} · ${u.label} · ${_fmtElapsed(elapsedMs)}`;
+        statsEl.title = u.title;
     }
 
     const stopBtn = sa.uiRoot.querySelector('.subagent-btn-stop');
@@ -119,7 +172,7 @@ function ensureSubagentRoot(sa) {
                 <span class="subagent-model-pill" title="${_esc(modelLabel)}">${_esc(modelLabel)}</span>
             </div>
             <div class="subagent-header-right">
-                <span class="subagent-meta-stats">Turn 0/${sa.maxTurns} · 0 tools · 0 tok · 0s</span>
+                <span class="subagent-meta-stats">Turn 0/${sa.maxTurns} · 0 tools · — tok · 0s</span>
                 <button type="button" class="pill-btn subagent-btn-copy" style="display:none;" title="Copy final subagent summary">
                     <span class="icon" style="font-size:13px;">content_copy</span>
                     <span>Copy Summary</span>
@@ -500,7 +553,7 @@ function buildParentCardHtml(sa) {
     const profileIcon = sa.profile === 'research' ? 'travel_explore' : 'account_tree';
     const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : '';
     const elapsed = _fmtElapsed((sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now()));
-    const tokTotal = _fmtTok((sa.usage?.total_tokens || 0) + (sa._liveTurnUsage?.total_tokens || 0));
+    const u = _usageSummary(sa);
     const headline = sa.rationale || sa.task || '';
     const shortHeadline = headline.length > 160 ? headline.slice(0, 157) + '…' : headline;
     const summaryText = sa.summary || sa.error || '';
@@ -519,7 +572,7 @@ function buildParentCardHtml(sa) {
                     ${modelLabel ? `<span style="font-size:11px; color:var(--dim);">${_esc(modelLabel)}</span>` : ''}
                 </div>
                 <div class="tool-ui-header-stats" style="display:flex; align-items:center; gap:8px;">
-                    <span style="font-size:11px; color:var(--dim); font-variant-numeric:tabular-nums;">Turn ${sa.turn}/${sa.maxTurns} · ${sa.toolCallCount} tools · ${tokTotal} tok · ${elapsed}</span>
+                    <span style="font-size:11px; color:var(--dim); font-variant-numeric:tabular-nums;" title="${_esc(u.title)}">Turn ${sa.turn}/${sa.maxTurns} · ${u.tools} · ${u.label} · ${elapsed}</span>
                     <button type="button" class="pill-btn subagent-open-thread-btn" data-open-subagent-id="${_esc(sa.id)}" title="Open live read-only subagent thread tab">
                         <span class="icon" style="font-size:12px;">open_in_new</span>
                         <span>View thread</span>
