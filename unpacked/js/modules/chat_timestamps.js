@@ -242,6 +242,10 @@ function applyMessageTimestamps() {
     //    saved before that change would keep showing "EOS stop". Only <span>
     //    pills are removed — the Continue control is a <button> and must live.
     chatEl.querySelectorAll('span.gen-stat-pill[class*="reason-"]').forEach(el => el.remove());
+    // Likewise drop the trailing "· 2.7s" elapsed readout from restored rows: it
+    // duplicated the stamp's own duration and was removed from new rows. Scoped
+    // to .gen-stats-row so no other .dim text in the chat is touched.
+    chatEl.querySelectorAll('.gen-stats-row > span.dim').forEach(el => el.remove());
 
     // Re-derive every relative day label against today's clock. Persisted
     // chatHTML carries labels rendered whenever that turn finished, so a session
