@@ -20,6 +20,7 @@ import './modules/ui_dialogs.js';
 import './modules/ui_layout.js';
 import './modules/task_runner.js';
 import './modules/chat_render.js';
+import './modules/chat_timestamps.js';
 import './modules/chat_tool_boxes.js';
 import './modules/chat_terminal.js';
 import './modules/chat_input.js';

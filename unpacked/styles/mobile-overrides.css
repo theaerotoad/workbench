@@ -107,3 +107,10 @@
 @media (max-width: 380px) {
     #model-select-btn { max-width: 96px; }
 }
+/* Tap-to-reveal message stamps: instant on touch, no fade lag. The reveal
+   itself lives in chat.css (.is-stamped-open); this only removes the
+   transition and blocks the text-selection chrome that would otherwise fight
+   the tap gesture. */
+@media (hover: none) {
+    .msg-stamp { transition: none; -webkit-user-select: none; user-select: none; }
+}

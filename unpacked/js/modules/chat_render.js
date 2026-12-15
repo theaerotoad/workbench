@@ -1371,6 +1371,33 @@ function print(html, cls = "", sessionId) {
 window.print = print;
 // --- AST_EXPORTS_END ---
 
+// --- formatDurationShort.js ---
+// Compact duration for the stats row and the per-message stamp.
+function formatDurationShort(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    return s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${s.toFixed(1)}s`;
+}
+
+// --- reasonIconFor.js / reasonLabelFor.js ---
+// Single source for finish_reason presentation, shared by the stats pill and
+// the subtle per-message stamp so the two can never disagree.
+const _REASON_META = {
+    stop: ['check_circle', 'EOS stop'],
+    length: ['timer', 'max length'],
+    tool_calls: ['build', 'tool calls'],
+    content_filter: ['block', 'content filter'],
+    abort: ['cancel', 'aborted'],
+    error: ['error', 'error'],
+    unknown: ['warning', 'unknown (server omitted)'],
+    '': ['warning', 'no finish_reason']
+};
+function _reasonMeta(reason) {
+    if (reason === null || reason === undefined) return _REASON_META[''];
+    return _REASON_META[reason] || ['help', String(reason)];
+}
+function reasonIconFor(reason) { return _reasonMeta(reason)[0]; }
+function reasonLabelFor(reason) { return _reasonMeta(reason)[1]; }
+
 // --- renderGenStats.js ---
 function renderGenStats(sessionId) {
     const sid = sessionId || state.activeSessionId;
@@ -1378,6 +1405,26 @@ function renderGenStats(sessionId) {
     if (!gen.genStartTime) return;
     if (gen.genStatsRendered) return;
     gen.genStatsRendered = true;
+
+    // Stamp the finished turn onto the message card itself (distinct from the
+    // stats row below, which startSpinner() wipes on the next spinner). Reads
+    // the persisted _meta first so a reload can never re-derive a wrong time.
+    const stampTarget = gen.currentAssistantDiv;
+    if (stampTarget && typeof window.applyMsgStamp === 'function') {
+        const list = (typeof sessionCtx === 'function' ? sessionCtx(sid).messages : null) || [];
+        let meta = null;
+        for (let i = list.length - 1; i >= 0; i--) {
+            if (list[i] && list[i].role === 'assistant' && list[i]._meta) { meta = list[i]._meta; break; }
+        }
+        window.applyMsgStamp(stampTarget, {
+            role: 'assistant',
+            tstart: (meta && meta.tstart) || gen.genSessionStartMs || null,
+            tdone: (meta && meta.tdone) || Date.now(),
+            model: (meta && meta.model) || null,
+            provider: (meta && meta.provider) || null,
+            reason: gen.genFinishReason || (meta && meta.reason) || null
+        });
+    }
 
     const elapsed = ((gen.genEndTime || performance.now()) - gen.genStartTime) / 1000;
     let tks;
@@ -1389,22 +1436,8 @@ function renderGenStats(sessionId) {
     }
     gen.genTks = tks;
 
-    let reasonLabel = gen.genFinishReason || 'unknown';
-    let reasonIcon = 'help';
-
-    switch (gen.genFinishReason) {
-        case 'stop': reasonIcon = 'check_circle'; reasonLabel = 'EOS stop'; break;
-        case 'length': reasonIcon = 'timer'; reasonLabel = 'max length'; break;
-        case 'tool_calls': reasonIcon = 'build'; reasonLabel = 'tool calls'; break;
-        case 'content_filter': reasonIcon = 'block'; reasonLabel = 'content filter'; break;
-        case 'abort': reasonIcon = 'cancel'; reasonLabel = 'aborted'; break;
-        case 'error': reasonIcon = 'error'; reasonLabel = 'error'; break;
-        case 'unknown': reasonIcon = 'warning'; reasonLabel = 'unknown (server omitted)'; break;
-        case null:
-        case undefined:
-        case '': reasonIcon = 'warning'; reasonLabel = 'no finish_reason'; break;
-        default: reasonIcon = 'help'; break;
-    }
+    const reasonIcon = reasonIconFor(gen.genFinishReason);
+    const reasonLabel = reasonLabelFor(gen.genFinishReason);
 
     const saTokCount = Number(gen.subagentTokens) || 0;
     gen.subagentTokens = 0;
@@ -1417,7 +1450,7 @@ function renderGenStats(sessionId) {
 
     const tksPill = tks ? `<span class="gen-stat-pill tks"><span class="icon" style="font-size:11px;">speed</span>${tks} tk/s</span>` : '';
     const reasonPill = `<span class="gen-stat-pill reason-null"><span class="icon" style="font-size:11px;">${reasonIcon}</span>${reasonLabel}</span>`;
-    const elapsedStr = elapsed >= 60 ? `${Math.floor(elapsed/60)}m ${Math.round(elapsed%60)}s` : `${elapsed.toFixed(1)}s`;
+    const elapsedStr = formatDurationShort(elapsed);
     const continueBtn = gen.genFinishReason === 'abort' || gen.genFinishReason === 'error' || gen.genFinishReason === 'stop'
         ? `<button class="gen-stat-pill reason-tool_calls gen-continue-btn" style="cursor:pointer;" onclick="window.continueTask()" title="Continue generation"><span class="icon" style="font-size:11px;">play_arrow</span>Continue</button>`
         : '';
@@ -1448,6 +1481,9 @@ function renderGenStats(sessionId) {
 
 // --- AST_EXPORTS_START ---
 window.renderGenStats = renderGenStats;
+window.formatDurationShort = formatDurationShort;
+window.reasonIconFor = reasonIconFor;
+window.reasonLabelFor = reasonLabelFor;
 // --- AST_EXPORTS_END ---
 
 // --- serializeTermHTML.js ---

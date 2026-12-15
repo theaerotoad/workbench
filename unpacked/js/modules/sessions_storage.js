@@ -570,6 +570,8 @@ async function restoreActiveSessionContent() {
         if (typeof rehydrateMarkdownImages === 'function') {
             rehydrateMarkdownImages(term);
         }
+        // Backfill stamps on cards persisted before per-message metadata existed.
+        if (typeof window.applyMessageTimestamps === 'function') window.applyMessageTimestamps();
     } else {
         term.innerHTML = '';
     }

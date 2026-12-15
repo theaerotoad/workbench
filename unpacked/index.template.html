@@ -408,6 +408,25 @@
                             </div>
                         </div>
 
+                        <!-- Message Timestamps Panel -->
+                        <div class="settings-panel-group">
+                            <div class="settings-panel-header">
+                                <span class="icon">schedule</span>
+                                <span>Message Timestamps</span>
+                            </div>
+                            <div class="settings-panel-body">
+                                <div class="settings-field-row">
+                                    <div class="duo-switch-row">
+                                        <span class="duo-switch-label">Show times on every message</span>
+                                        <div class="tri-switch duo-switch" id="settings-msg-timestamps-always">
+                                            <button type="button" class="tri-btn off active off" data-val="off">off</button>
+                                            <button type="button" class="tri-btn on" data-val="on">on</button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- Accent Color Panel -->
                         <div class="settings-panel-group">
                             <div class="settings-panel-header">
@@ -1705,6 +1724,7 @@
 <script type="module" src="./js/modules/kb_docs.js"></script>
 <script type="module" src="./js/modules/landing_ui.js"></script>
 <script type="module" src="./js/modules/settings_modal.js"></script>
+<script type="module" src="./js/modules/chat_timestamps.js"></script>
 <script type="module" src="./js/ui_editor.js"></script>
 <script type="module" src="./js/ui_explorer.js"></script>
 <script type="module" src="./js/ui_chat.js"></script>

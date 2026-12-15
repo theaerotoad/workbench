@@ -96,6 +96,9 @@ async function streamChatCompletion(opts = {}) {
         throw new Error('No model name configured for subagent completion.');
     }
 
+    // sanitizeMessages whitelists role/content/name/tool_call_id/tool_calls, so
+    // UI-only fields (ts, _meta) are intentionally dropped here — never forward
+    // them to a provider.
     const reqMessages = typeof window.sanitizeMessages === 'function'
         ? window.sanitizeMessages(messages)
         : messages.slice();

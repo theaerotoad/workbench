@@ -58,6 +58,7 @@ function applyConfigToUI() {
     setDuoSwitch(document.getElementById('settings-glow-enabled'), AppConfig.get('glow-enabled', 'true') !== 'false');
     setDuoSwitch(document.getElementById('settings-editor-word-wrap'), AppConfig.get('editor-word-wrap') === 'true');
     setDuoSwitch(document.getElementById('settings-show-code-preview'), AppConfig.get('show-code-preview', 'true') !== 'false');
+    setDuoSwitch(document.getElementById('settings-msg-timestamps-always'), AppConfig.get('msg-timestamps-always', 'false') === 'true');
     setDuoSwitch(document.getElementById('settings-split-view'), AppConfig.get('split-view-enabled') === 'true');
     setDuoSwitch(document.getElementById('settings-office-viewer-enabled'), AppConfig.get('office-viewer-enabled', 'false') === 'true');
     renderOfficeSettingsStatus();
@@ -208,6 +209,13 @@ function applyConfigToUI() {
                 document.body.classList.add('hide-code-preview');
             }
         });
+        window.initDuoSwitch('settings-msg-timestamps-always', (isOn) => {
+            AppConfig.set('msg-timestamps-always', isOn ? 'true' : 'false');
+            document.body.classList.toggle('msg-timestamps-always', isOn);
+            // Leaving subtle mode: drop any tap-open reveals so only the
+            // always-on rule governs visibility.
+            if (isOn && typeof window.closeStamps === 'function') window.closeStamps(null);
+        });
         window.initDuoSwitch('settings-split-view', (isOn) => {
             AppConfig.set('split-view-enabled', isOn ? 'true' : 'false');
             if (window.applySplitView) window.applySplitView();
@@ -252,6 +260,11 @@ function applyConfigToUI() {
     } else {
         document.body.classList.remove('hide-code-preview');
     }
+
+    // Applied unconditionally so the preference holds on load, before any
+    // interaction with the switch.
+    document.body.classList.toggle('msg-timestamps-always',
+        AppConfig.get('msg-timestamps-always', 'false') === 'true');
 
     if (window.monacoEditor) {
         window.monacoEditor.updateOptions({ wordWrap: AppConfig.get('editor-word-wrap') === 'true' ? 'on' : 'off' });

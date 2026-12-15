@@ -1032,3 +1032,48 @@ button.gen-stat-pill:hover { background: var(--bg-hover); border-color: var(--bo
     border-radius: 3px; padding: 8px 10px; max-height: 260px;
     overflow-y: auto; font-size: 11.5px; line-height: 1.5; color: var(--fg);
 }
+/* --- Subtle per-message timestamp / model indicator --------------------- */
+/* Collapsed to zero height by default so it costs no layout. Revealed by:
+   the newest few messages, hover/keyboard focus (hover-capable devices),
+   a tap on the message body (.is-stamped-open), or body.msg-timestamps-always.
+   Colour comes from --dim at full opacity; dropping opacity on top of a dim
+   colour pushes 10.5px mono below a readable contrast ratio. */
+.msg-stamp {
+    display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+    max-height: 0; opacity: 0; overflow: hidden;
+    font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5;
+    font-weight: 500; color: var(--dim); letter-spacing: 0.01em;
+    white-space: normal;
+    transition: opacity 0.15s ease, max-height 0.15s ease, margin-top 0.15s ease;
+    margin-top: 0; pointer-events: none; user-select: none;
+}
+.msg-stamp-sep { opacity: 0.5; }
+.msg-stamp-model { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-stamp-reason { display: inline-flex; align-items: center; }
+.msg-stamp-reason .icon { vertical-align: -1px; opacity: 0.8; }
+.msg-stamp-done { white-space: nowrap; }
+
+/* Reveal: the newest messages. A user card is wrapped in print()'s own
+   .log-entry, so .msg-stamped is a grandchild of #chat here — match any
+   descendant stamp inside one of the last few #chat children. The live
+   spinner is usually the very last child, so the window is wider than 2. */
+#chat > :nth-last-child(-n+3) .msg-stamp {
+    max-height: 4.5em; opacity: 1; margin-top: 4px;
+}
+/* Reveal: tap on the message body (device-agnostic). */
+.msg-stamped.is-stamped-open > .msg-stamp {
+    max-height: 4.5em; opacity: 1; margin-top: 4px;
+}
+/* Reveal: hover / keyboard focus. Scoped to hover-capable devices so the
+   reveal cannot stick after a tap on touch. */
+@media (hover: hover) {
+    .msg-stamped:hover > .msg-stamp,
+    .msg-stamped:focus-within > .msg-stamp {
+        max-height: 4.5em; opacity: 1; margin-top: 4px;
+    }
+}
+/* Setting: show on every message, no interaction needed. */
+body.msg-timestamps-always .msg-stamp {
+    max-height: 4.5em; opacity: 1; margin-top: 4px; transition: none;
+}
+@media (prefers-reduced-motion: reduce) { .msg-stamp { transition: none; } }

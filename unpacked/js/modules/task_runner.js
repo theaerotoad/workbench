@@ -21,6 +21,17 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     const isRunLive = () => runSessionId === state.activeSessionId;
     const mySeq = runGen.runSeq = (runGen.runSeq || 0) + 1;
     const isSuperseded = () => runGen.runSeq !== mySeq;
+    // Whole-turn wall-clock anchor. Deliberately NOT runGen.genStartTime /
+    // genSessionStartMs, which startSpinner() re-stamps on every LLM iteration
+    // (chat_terminal.js) and are therefore per-iteration, not per-turn.
+    const turnStartMs = (opts && opts.submitTs) || Date.now();
+    // Record the whole-turn finish on this turn's assistant records. Idempotent
+    // (never overwrites an existing tdone), so it is safe to call before every
+    // renderGenStats() exit path below, including abort/error paths.
+    const finishTurn = () => {
+        if (typeof window.stampTurnFinish === 'function') window.stampTurnFinish(runCtx, mySeq, runGen);
+        if (typeof window.stampTurnCardsInDom === 'function') window.stampTurnCardsInDom(runCtx, mySeq);
+    };
     // Tags an error as a transient network/availability failure (retryable) or fatal.
     const tagErr = (err, retryable, status) => { err.retryable = !!retryable; if (status != null) err.status = status; return err; };
 
@@ -52,7 +63,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
         : taskForModel;
 
     const resolvedMsgId = msgId || genMessageId();
-    const msgRecord = { id: resolvedMsgId, role: "user", content: userContent };
+    const msgRecord = { id: resolvedMsgId, role: "user", content: userContent, ts: turnStartMs };
     if (isSyntheticWake) {
         msgRecord.synthetic = true;
         msgRecord.syntheticKind = 'subagent_wake';
@@ -125,7 +136,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                 if (runGen.retryCancelled) {
                     runGen.genFinishReason = 'abort';
                     if (!runGen.genEndTime) runGen.genEndTime = performance.now();
-                    renderGenStats(runSessionId);
+                    finishTurn(); renderGenStats(runSessionId);
                     break;
                 }
             }
@@ -157,6 +168,9 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
             const outgoingMessages = runModelVision && retentionOn
                 ? limitImagesInMessages(runCtx.messages, keepImages)
                 : (runModelVision ? runCtx.messages : stripImagesFromMessages(runCtx.messages));
+            // sanitizeMessages whitelists role/content/name/tool_call_id/tool_calls,
+            // so UI-only fields (ts, _meta) are intentionally dropped here — never
+            // forward them to a provider.
             const reqMessages = sanitizeMessages([
                 { role: "system", content: currentSystemPrompt },
                 ...outgoingMessages
@@ -473,7 +487,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
 
                         if (assistantText.trim() || streamDiv) {
                             if (!streamDiv && assistantText.trim()) {
-                                streamDiv = print("", `log-entry md-content mode-${runMode}`, runSessionId);
+                                streamDiv = print("", `log-entry md-content msg-stamped mode-${runMode}`, runSessionId);
                                 if (streamDiv) streamDiv.setAttribute('data-mode', runMode);
                                 runGen.currentAssistantDiv = streamDiv;
                             }
@@ -496,7 +510,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
 
                     if (assistantText.trim() || streamDiv) {
                         if (!streamDiv && assistantText.trim()) {
-                            streamDiv = print("", `log-entry md-content mode-${runMode}`, runSessionId);
+                            streamDiv = print("", `log-entry md-content msg-stamped mode-${runMode}`, runSessionId);
                             if (streamDiv) streamDiv.setAttribute('data-mode', runMode);
                             runGen.currentAssistantDiv = streamDiv;
                         }
@@ -527,8 +541,10 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                     );
                 }
                 if (assistantText.trim()) {
-                    const el = print(normalizeBlockHTML(formatMarkdownSnippet(assistantText)), `log-entry md-content mode-${runMode}`, runSessionId);
+                    const el = print(normalizeBlockHTML(formatMarkdownSnippet(assistantText)), `log-entry md-content msg-stamped mode-${runMode}`, runSessionId);
                     if (el) el.setAttribute('data-mode', runMode);
+                    // Non-live sessions get no element back from print(); the stamp
+                    // is filled in from _meta at the next restoreActiveSessionContent.
                 }
             }
 
@@ -574,7 +590,8 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
 
                 runCtx.messages.push({
                     role: "assistant",
-                    content: partialContent || "[Thinking stopped by user]"
+                    content: partialContent || "[Thinking stopped by user]",
+                    _meta: { runSeq: mySeq, model, provider: providerName, tstart: turnStartMs }
                 });
                 runGen.hasNewContent = true;
 
@@ -591,11 +608,25 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                 id: t.id, type: "function", function: { name: t.name, arguments: t.args }
             }));
 
-            runCtx.messages.push({
+            const assistantIdx = runCtx.messages.push({
                 role: "assistant",
                 content: assistantText || null,
-                ...(toolCalls.length ? { tool_calls: toolCalls } : {})
-            });
+                ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+                // _meta is UI-only bookkeeping for the per-message stamp.
+                // tdone is filled in at the turn's finish points (stampTurnFinish),
+                // since this push happens mid-turn. sanitizeMessages drops it
+                // before any request leaves the app.
+                _meta: {
+                    runSeq: mySeq,
+                    model,
+                    provider: providerName,
+                    tstart: turnStartMs,
+                    tok: runGen.actualGenTokenCount ?? null
+                }
+            }) - 1;
+            // Pair this card with its record so the finish stamp can find it again
+            // even when a turn produced several assistant cards (one per iteration).
+            if (streamDiv) streamDiv.dataset.msgIdx = String(assistantIdx);
             runGen.hasNewContent = true;
             saveSession(runSessionId);
 
@@ -832,7 +863,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                 isDone = true;
                 runGen.genEndTime = performance.now();
                 if (!runGen.genFinishReason) runGen.genFinishReason = 'stop';
-                renderGenStats(runSessionId);
+                finishTurn(); renderGenStats(runSessionId);
                 await saveSession(runSessionId);
                 break;
             }
@@ -854,7 +885,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
             runGen.genEndTime = performance.now();
             if (e.name === 'AbortError') {
                 runGen.genFinishReason = 'abort';
-                renderGenStats(runSessionId);
+                finishTurn(); renderGenStats(runSessionId);
                 break;
             }
 
@@ -881,7 +912,8 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
 
                 runCtx.messages.push({
                     role: "assistant",
-                    content: assistantText || "(Attempted a tool call but failed due to truncated JSON)"
+                    content: assistantText || "(Attempted a tool call but failed due to truncated JSON)",
+                    _meta: { runSeq: mySeq, model, provider: providerName, tstart: turnStartMs }
                 });
                 runCtx.messages.push({
                     role: "user",
@@ -889,7 +921,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                 });
                 runGen.hasNewContent = true;
 
-                renderGenStats(runSessionId);
+                finishTurn(); renderGenStats(runSessionId);
                 saveSession(runSessionId);
                 break;
             }
@@ -901,7 +933,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                 await waitForRetry(delayMs, runGen.retryAttempt, errMsg, runSessionId);
                 if (runGen.retryCancelled) {
                     runGen.genFinishReason = 'abort';
-                    renderGenStats(runSessionId);
+                    finishTurn(); renderGenStats(runSessionId);
                     break;
                 }
                 // Reconnect with whatever model is selected now, in case the user
@@ -924,7 +956,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
             runGen.genFinishReason = 'error';
             const gaveUp = isRetryable && runGen.retryAttempt >= MAX_NETWORK_RETRIES ? ` (gave up after ${MAX_NETWORK_RETRIES} retries)` : '';
             print(`[error] ${escapeHTML(e.message)}${gaveUp}`, "red", runSessionId);
-            renderGenStats(runSessionId);
+            finishTurn(); renderGenStats(runSessionId);
             saveSession(runSessionId);
             break;
         }
@@ -955,7 +987,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     if (runGen.genStartTime && !runGen.genEndTime) {
         runGen.genEndTime = performance.now();
         if (!runGen.genFinishReason) runGen.genFinishReason = runGen.activeController ? 'abort' : null;
-        renderGenStats(runSessionId);
+        finishTurn(); renderGenStats(runSessionId);
     }
     await saveSession(runSessionId);
     if (isRunLive()) focusPrompt();

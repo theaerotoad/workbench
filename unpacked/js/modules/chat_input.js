@@ -878,6 +878,11 @@ function sanitizeMessages(msgs) {
     };
 
     let clean = [];
+    // NOTE: the merges below operate on the fresh `safeM` copies, never on the
+    // caller's records, so each original keeps its own `ts`/`_meta`. When two
+    // records collapse into one request message, the merged copy inherits the
+    // FIRST record's identity — which is why per-message stamps read from the
+    // original messages[] array rather than from a sanitized copy.
     for (let i = 0; i < msgs.length; i++) {
         const m = msgs[i];
         if (!m) continue;
@@ -1373,7 +1378,12 @@ async function submitPrompt() {
             }
             return r;
         })));
-        print(`<div class="chat-attachments">${chatAttachmentsHTML}</div><div class="chat-prompt-wrap" data-msg-id="${msgId}" data-raw="${rawPrompt}" data-attachments="${attachmentsSnapshot}"><div class="mode-divider">${modeBadgeHTML}</div><div class="chat-prompt-row"><div class="chat-bubble"><div class="md-content" style="display:inline-block; vertical-align:top;">${normalizeBlockHTML(formatMarkdownSnippet(val || "(Referenced items)"))}</div></div></div><div class="prompt-actions"><button class="btn-prompt-action edit" title="Edit and regenerate" onclick="window.editPrompt('${msgId}')"><span class="icon" style="font-size:13px;">edit</span></button><button class="btn-prompt-action copy" title="Copy prompt" onclick="window.copyPrompt('${msgId}')"><span class="icon" style="font-size:13px;">content_copy</span></button><button class="btn-prompt-action del" title="Delete message" onclick="window.deletePrompt('${msgId}')"><span class="icon" style="font-size:13px;">delete</span></button></div></div>`);
+        // Wall-clock submit time, shared by the DOM card and the messages[]
+        // record (passed to runTask as opts.submitTs) so both agree exactly.
+        const submitTs = Date.now();
+        const userStampHTML = (typeof window.buildMsgStampHTML === 'function')
+            ? window.buildMsgStampHTML({ role: 'user', tstart: submitTs }) : '';
+        print(`<div class="chat-attachments">${chatAttachmentsHTML}</div><div class="chat-prompt-wrap msg-stamped" data-msg-id="${msgId}" data-msg-ts="${submitTs}" data-raw="${rawPrompt}" data-attachments="${attachmentsSnapshot}"><div class="mode-divider">${modeBadgeHTML}</div><div class="chat-prompt-row"><div class="chat-bubble"><div class="md-content" style="display:inline-block; vertical-align:top;">${normalizeBlockHTML(formatMarkdownSnippet(val || "(Referenced items)"))}</div></div></div><div class="prompt-actions"><button class="btn-prompt-action edit" title="Edit and regenerate" onclick="window.editPrompt('${msgId}')"><span class="icon" style="font-size:13px;">edit</span></button><button class="btn-prompt-action copy" title="Copy prompt" onclick="window.copyPrompt('${msgId}')"><span class="icon" style="font-size:13px;">content_copy</span></button><button class="btn-prompt-action del" title="Delete message" onclick="window.deletePrompt('${msgId}')"><span class="icon" style="font-size:13px;">delete</span></button></div>${userStampHTML}</div>`);
 
         const promptForTitle = val || (state.attachedReferences.length ? (state.attachedReferences[0].name || 'Attachment') : '');
 
@@ -1399,6 +1409,8 @@ async function submitPrompt() {
         if (typeof maybeUpdateSessionTitleFromPrompt === 'function' && promptForTitle) {
             maybeUpdateSessionTitleFromPrompt(promptForTitle, runSessionId);
         }
+        // Set after the opts reassignment above so it always survives.
+        runTaskOpts.submitTs = submitTs;
         await runTask(fullPromptForLLM, msgId, attachedImageUrls, runSessionId, runTaskOpts);
         if (runSessionId === state.activeSessionId) focusPrompt();
 }
@@ -1462,7 +1474,10 @@ async function extractMessageArtifact(btn) {
         </span>
     `;
     
-    print(`<div class="chat-prompt-wrap" data-msg-id="${msgId}" data-raw="${escapeHTML(displayPrompt)}"><div class="mode-divider">${modeBadgeHTML}</div><div class="chat-prompt-row"><div class="chat-bubble"><div class="md-content" style="display:inline-block; vertical-align:top;">${normalizeBlockHTML(formatMarkdownSnippet(displayPrompt))}</div></div></div><div class="prompt-actions"><button class="btn-prompt-action copy" title="Copy prompt" onclick="window.copyPrompt('${msgId}')"><span class="icon" style="font-size:13px;">content_copy</span></button><button class="btn-prompt-action del" title="Delete message" onclick="window.deletePrompt('${msgId}')"><span class="icon" style="font-size:13px;">delete</span></button></div></div>`);
+    const artifactTs = Date.now();
+    const artifactStampHTML = (typeof window.buildMsgStampHTML === 'function')
+        ? window.buildMsgStampHTML({ role: 'user', tstart: artifactTs }) : '';
+    print(`<div class="chat-prompt-wrap msg-stamped" data-msg-id="${msgId}" data-msg-ts="${artifactTs}" data-raw="${escapeHTML(displayPrompt)}"><div class="mode-divider">${modeBadgeHTML}</div><div class="chat-prompt-row"><div class="chat-bubble"><div class="md-content" style="display:inline-block; vertical-align:top;">${normalizeBlockHTML(formatMarkdownSnippet(displayPrompt))}</div></div></div><div class="prompt-actions"><button class="btn-prompt-action copy" title="Copy prompt" onclick="window.copyPrompt('${msgId}')"><span class="icon" style="font-size:13px;">content_copy</span></button><button class="btn-prompt-action del" title="Delete message" onclick="window.deletePrompt('${msgId}')"><span class="icon" style="font-size:13px;">delete</span></button></div>${artifactStampHTML}</div>`);
     
     const fullPromptForLLM = `[System Context: The user wants to extract an artifact based on an earlier message. The source message content is provided below.]\n\n<source_message>\n${rawMsg}\n</source_message>\n\nUser Request: ${instructions}\n\nPlease analyze the source message and use the write tool to save the requested artifact.`;
     
@@ -1470,7 +1485,7 @@ async function extractMessageArtifact(btn) {
     removeContinueButtons();
     
     const runSessionId = state.activeSessionId;
-    await runTask(fullPromptForLLM, msgId, [], runSessionId);
+    await runTask(fullPromptForLLM, msgId, [], runSessionId, { submitTs: artifactTs });
     if (runSessionId === state.activeSessionId) focusPrompt();
 }
 
