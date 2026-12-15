@@ -227,15 +227,19 @@ function startSpinner(text, sessionId, resume) {
 
     if (isLive) {
         document.querySelectorAll('.gen-stats-row').forEach(statsRow => {
+            const stamp = statsRow.querySelector('.msg-stamp');
             const copyBtn = statsRow.querySelector('.btn-prompt-action.copy');
-            if (copyBtn) {
-                const parentDiv = statsRow.parentElement;
-                if (parentDiv) {
-                    const actionsRow = document.createElement('div');
-                    actionsRow.className = 'prompt-actions assistant-msg-actions';
-                    actionsRow.appendChild(copyBtn);
-                    parentDiv.appendChild(actionsRow);
-                }
+            const parentDiv = statsRow.parentElement;
+            // Recreate the actions row for the copy button (as before) AND for the
+            // per-message stamp, which now rides in that same row. Without the
+            // stamp branch, wiping the stats row would silently discard the
+            // previous turn's submitted/finished/model metadata.
+            if ((copyBtn || stamp) && parentDiv) {
+                const actionsRow = document.createElement('div');
+                actionsRow.className = 'prompt-actions assistant-msg-actions';
+                if (stamp) actionsRow.appendChild(stamp);
+                if (copyBtn) actionsRow.appendChild(copyBtn);
+                parentDiv.appendChild(actionsRow);
             }
             statsRow.remove();
         });

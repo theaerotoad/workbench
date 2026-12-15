@@ -73,12 +73,35 @@ function buildMsgStampHTML(opts = {}) {
 // Attach (or refresh) the stamp on a message card. Idempotent by design:
 // reconcileLiveGenUI can re-attach live generation UI and the restore back-fill
 // may run more than once, so any existing stamp is replaced rather than added.
+//
+// The stamp is placed INSIDE the card's existing bottom action row (the one
+// holding the edit/copy/delete or extract/copy buttons) rather than as a new
+// sibling block. That row is always laid out — its buttons hide via opacity,
+// never display:none — so revealing the stamp changes opacity only and the card
+// never resizes on hover. Falls back to a sibling when no row exists yet.
+function stampTargetRow(el) {
+    return el.querySelector(':scope > .gen-stats-row')
+        || el.querySelector(':scope > .assistant-msg-actions')
+        || el.querySelector(':scope > .prompt-actions');
+}
+
 function applyMsgStamp(el, opts) {
     if (!el || !opts || !opts.tstart) return;
     const html = buildMsgStampHTML(opts);
     if (!html) return;
-    el.querySelectorAll(':scope > .msg-stamp').forEach(n => n.remove());
-    el.insertAdjacentHTML('beforeend', html);
+    el.querySelectorAll('.msg-stamp').forEach(n => n.remove());
+    const row = stampTargetRow(el);
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    const stamp = holder.firstElementChild;
+    if (!stamp) return;
+    if (row) {
+        // First child, so the stamp sits at the start of the row and the buttons
+        // stay right-aligned (see .msg-stamp { margin-right: auto }).
+        row.insertBefore(stamp, row.firstChild);
+    } else {
+        el.appendChild(stamp);
+    }
     // Persisted into chatHTML verbatim, so a reload keeps the original time.
     if (!el.dataset.msgTs) el.dataset.msgTs = String(opts.tstart);
     el.classList.add('msg-stamped');
@@ -120,7 +143,7 @@ function applyMessageTimestamps() {
 
     // 1. User cards join exactly, by data-msg-id.
     chatEl.querySelectorAll('.chat-prompt-wrap[data-msg-id]').forEach(wrap => {
-        if (wrap.querySelector(':scope > .msg-stamp')) return;
+        if (wrap.querySelector('.msg-stamp')) return;
         const id = wrap.getAttribute('data-msg-id');
         const rec = (typeof window.findMessageById === 'function')
             ? window.findMessageById(state.activeSessionId, id) : null;
@@ -138,7 +161,7 @@ function applyMessageTimestamps() {
         while (cursor < msgs.length && msgs[cursor].role !== 'assistant') cursor++;
         const m = msgs[cursor];
         if (m) cursor++;
-        if (div.querySelector(':scope > .msg-stamp')) return;
+        if (div.querySelector('.msg-stamp')) return;
         const meta = (exactRecordFor(div, msgs) || m || {})._meta || null;
         const tstart = Number(div.dataset.msgTs) || (meta && meta.tstart) || 0;
         if (!tstart) return;
@@ -192,12 +215,14 @@ function stampTurnCardsInDom(runCtx, mySeq) {
 
 // --- closeStamps.js ---
 // Mirrors the `isInteractive` list in the existing delegated #chat click
-// handler (js/ui_chat.js:348-350) plus .gen-stats-row, whose Continue/Copy
-// buttons must stay exclusive, plus every collapsible header that handler
+// handler (js/ui_chat.js:348-350) plus every collapsible header that handler
 // claims earlier. A tap on any of these does its normal job and reveals nothing.
+// The action rows themselves are NOT excluded: the stamp now lives inside them,
+// so tapping the row should toggle it — and their real controls are `<button>`
+// elements, already excluded individually.
 const _STAMP_EXCLUDE = 'button, a, input, textarea, select, summary, details, ' +
-    '.thought-header, .tool-box-header, .tool-group-header, .gen-stats-row, ' +
-    '.prompt-actions, .plan-action-card, .code-box, .mermaid-box, .svg-box, ' +
+    '.thought-header, .tool-box-header, .tool-group-header, ' +
+    '.plan-action-card, .code-box, .mermaid-box, .svg-box, ' +
     '.chat-attachment-image, [data-open-subagent-id], [contenteditable]';
 
 function closeStamps(except) {

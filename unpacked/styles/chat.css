@@ -928,22 +928,27 @@ html.theme-light body.has-custom-bg .tool-args-content {
 }
 button.gen-stat-pill { cursor: pointer; color: var(--fg); margin: 0; }
 button.gen-stat-pill:hover { background: var(--bg-hover); border-color: var(--border-highlight); color: #fff; }
+/* The action row itself stays laid out and fully opaque; only its buttons
+   fade. That lets the per-message stamp (which now lives in this same row)
+   reveal independently, so neither one can resize the card. */
 .prompt-actions {
     display: flex; align-items: center; justify-content: flex-start;
-    gap: 2px; margin-top: 2px; opacity: 0; transition: opacity 0.15s ease;
+    gap: 2px; margin-top: 2px;
 }
 .chat-prompt-wrap .prompt-actions {
     justify-content: flex-end;
     margin-top: 4px;
 }
-.log-entry:hover .prompt-actions,
-.chat-prompt-wrap:hover .prompt-actions { opacity: 1; }
 .assistant-msg-actions { justify-content: flex-end; }
 .btn-prompt-action {
     background: transparent; border: none; color: var(--dim);
     cursor: pointer; padding: 2px 4px; border-radius: 2px;
     display: inline-flex; align-items: center; justify-content: center; font-size: 13px;
+    opacity: 0; transition: opacity 0.15s ease;
 }
+.log-entry:hover .btn-prompt-action,
+.chat-prompt-wrap:hover .btn-prompt-action,
+.msg-stamped:focus-within .btn-prompt-action { opacity: 1; }
 .btn-prompt-action:hover { color: var(--fg); background: rgba(255, 255, 255, 0.06); }
 .btn-prompt-action.edit:hover { color: var(--primary); }
 .btn-prompt-action.copy:hover { color: var(--green); }
@@ -975,7 +980,7 @@ button.gen-stat-pill:hover { background: var(--bg-hover); border-color: var(--bo
     font-family: inherit; font-size: inherit; line-height: 1.55;
     padding: 0; margin: 0; border: none; min-height: 1.55em;
 }
-.chat-prompt-wrap.editing .prompt-actions { opacity: 1; }
+.chat-prompt-wrap.editing .btn-prompt-action { opacity: 1; }
 .inline-edit-textarea {
     grid-area: 1 / 1; display: block; width: 100%; height: 100%;
     min-width: 0; background: transparent; border: none !important;
@@ -1033,20 +1038,28 @@ button.gen-stat-pill:hover { background: var(--bg-hover); border-color: var(--bo
     overflow-y: auto; font-size: 11.5px; line-height: 1.5; color: var(--fg);
 }
 /* --- Subtle per-message timestamp / model indicator --------------------- */
-/* Collapsed to zero height by default so it costs no layout. Revealed by:
-   the newest few messages, hover/keyboard focus (hover-capable devices),
-   a tap on the message body (.is-stamped-open), or body.msg-timestamps-always.
-   Colour comes from --dim at full opacity; dropping opacity on top of a dim
-   colour pushes 10.5px mono below a readable contrast ratio. */
+/* Sits at the START of the message's existing bottom action row, sharing the
+   line with the edit/copy/delete (or extract/copy) buttons. Reveal is pure
+   opacity — never max-height/display — so showing or hiding it cannot change
+   the card's height on hover. The row is therefore always laid out; when a
+   stamp is hidden its buttons are hidden too, leaving a quiet gutter.
+   Colour is --dim at full opacity; dropping opacity on top of a dim colour
+   pushes 10.5px mono below a readable contrast ratio. */
 .msg-stamp {
-    display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
-    max-height: 0; opacity: 0; overflow: hidden;
+    /* Single line, clipped — never wraps. Wrapping would grow the row and
+       resize the card on reveal, which is exactly what this avoids. */
+    display: flex; align-items: center; gap: 5px; flex-wrap: nowrap;
+    flex: 0 1 auto; min-width: 0; overflow: hidden;
+    opacity: 0; transition: opacity 0.15s ease;
     font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5;
     font-weight: 500; color: var(--dim); letter-spacing: 0.01em;
-    white-space: normal;
-    transition: opacity 0.15s ease, max-height 0.15s ease, margin-top 0.15s ease;
-    margin-top: 0; pointer-events: none; user-select: none;
+    white-space: nowrap; pointer-events: none; user-select: none;
 }
+/* In a plain action row the stamp claims the left and the buttons stay on the
+   right. NOT applied inside .gen-stats-row, which already distributes its own
+   pills with justify-content: space-between — an auto margin there would drag
+   every pill to the right edge and change the pre-existing stats layout. */
+.prompt-actions > .msg-stamp { margin-right: auto; }
 .msg-stamp-sep { opacity: 0.5; }
 .msg-stamp-model { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-stamp-reason { display: inline-flex; align-items: center; }
@@ -1057,23 +1070,17 @@ button.gen-stat-pill:hover { background: var(--bg-hover); border-color: var(--bo
    .log-entry, so .msg-stamped is a grandchild of #chat here — match any
    descendant stamp inside one of the last few #chat children. The live
    spinner is usually the very last child, so the window is wider than 2. */
-#chat > :nth-last-child(-n+3) .msg-stamp {
-    max-height: 4.5em; opacity: 1; margin-top: 4px;
-}
+#chat > :nth-last-child(-n+3) .msg-stamp { opacity: 1; }
 /* Reveal: tap on the message body (device-agnostic). */
-.msg-stamped.is-stamped-open > .msg-stamp {
-    max-height: 4.5em; opacity: 1; margin-top: 4px;
-}
+.msg-stamped.is-stamped-open .msg-stamp { opacity: 1; }
 /* Reveal: hover / keyboard focus. Scoped to hover-capable devices so the
    reveal cannot stick after a tap on touch. */
 @media (hover: hover) {
-    .msg-stamped:hover > .msg-stamp,
-    .msg-stamped:focus-within > .msg-stamp {
-        max-height: 4.5em; opacity: 1; margin-top: 4px;
-    }
+    .msg-stamped:hover .msg-stamp,
+    .msg-stamped:focus-within .msg-stamp { opacity: 1; }
 }
 /* Setting: show on every message, no interaction needed. */
-body.msg-timestamps-always .msg-stamp {
-    max-height: 4.5em; opacity: 1; margin-top: 4px; transition: none;
-}
+body.msg-timestamps-always .msg-stamp { opacity: 1; transition: none; }
+/* Keep the inline-edit row to just its save/cancel controls. */
+.chat-prompt-wrap.editing .msg-stamp { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .msg-stamp { transition: none; } }

@@ -1207,6 +1207,10 @@ if (typeof document !== 'undefined' && !window._mdFileLinkObserver) {
 function moveCopyActionIntoStatsRow(targetDiv, statsRow) {
     const actionsRow = targetDiv.querySelector('.assistant-msg-actions');
     if (!actionsRow) return;
+    // The stamp lives inside the actions row; carry it into the stats row so it
+    // rides the same line as the copy/extract buttons when that row is removed.
+    const stamp = actionsRow.querySelector('.msg-stamp');
+    if (stamp) statsRow.insertBefore(stamp, statsRow.firstChild);
     const artifactBtn = actionsRow.querySelector('.btn-prompt-action.artifact');
     if (artifactBtn) {
         artifactBtn.style.marginLeft = 'auto';
