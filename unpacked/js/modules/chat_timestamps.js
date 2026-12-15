@@ -65,8 +65,66 @@ function buildMsgStampHTML(opts = {}) {
         parts.push(`<span class="msg-stamp-ts" title="Submitted ${esc(label)}">${esc(label)}</span>`);
     }
 
-    if (!parts.length) return '';
-    return `<div class="msg-stamp" data-role="${opts.role}" aria-hidden="true">${parts.join('<span class="msg-stamp-sep">\u00b7</span>')}</div>`;
+    if (parts.length) {
+        // The epoch values ride on the wrapper so the RELATIVE day label can be
+        // re-derived later: "Today"/"Yesterday" are computed against the current
+        // clock, but chatHTML persists the rendered label verbatim. Without these,
+        // a session reopened next week would still claim its messages are from
+        // "Today". See refreshStampLabels().
+        const data = ` data-ts-start="${Number(opts.tstart) || 0}"` +
+            (opts.role === 'assistant' && opts.tdone ? ` data-ts-end="${Number(opts.tdone) || 0}"` : '');
+        return `<div class="msg-stamp" data-role="${opts.role}"${data} aria-hidden="true">${parts.join('<span class="msg-stamp-sep">\u00b7</span>')}</div>`;
+    }
+    return '';
+}
+
+// --- refreshStampLabels.js ---
+// Re-derive the relative day labels ("Today 14:05" / "Yesterday 09:12" / "Mon …")
+// from the stored epochs. Needed because the labels are baked into persisted
+// chatHTML at render time while their meaning depends on the current date:
+// a session saved yesterday must not still read "Today" when reopened.
+// Duration text is a difference of two fixed instants, so it never goes stale
+// and is deliberately left untouched. Stamps written before the data-ts-*
+// attributes existed are healed from the card's own data-msg-ts (always the
+// START) and the paired record's _meta.tdone; when neither yields an end, the
+// existing label is left as-is rather than guessing.
+function refreshStampLabels(root, msgs) {
+    if (typeof window.formatSessionStamp !== 'function') return;
+    const fmt = window.formatSessionStamp;
+    const scope = (root && root.querySelectorAll) ? root : document;
+    const list = Array.isArray(msgs) ? msgs : [];
+
+    scope.querySelectorAll('.msg-stamp').forEach(el => {
+        const card = el.closest('.msg-stamped');
+        const start = Number(el.dataset.tsStart) || Number(card && card.dataset.msgTs) || 0;
+        if (!start) return;
+        const startLabel = fmt(start);
+        if (!startLabel) return;
+
+        if (el.dataset.role === 'assistant') {
+            const doneEl = el.querySelector('.msg-stamp-done');
+            if (!doneEl) return;
+            // The rendered assistant label is the turn END. Recover it from the
+            // stamp, else the paired message record, else leave the text alone.
+            const idx = Number(card && card.dataset ? card.dataset.msgIdx : NaN);
+            const rec = Number.isFinite(idx) ? list[idx] : null;
+            const end = Number(el.dataset.tsEnd)
+                || Number(rec && rec._meta && rec._meta.tdone) || 0;
+            if (!end) return;
+            const endLabel = fmt(end);
+            if (!endLabel) return;
+            const secs = (end >= start) ? (end - start) / 1000 : null;
+            doneEl.textContent = endLabel;
+            doneEl.setAttribute('title',
+                `Submitted ${startLabel || '?'} \u2192 finished ${endLabel}` +
+                (secs != null ? ` (${secs.toFixed(1)}s)` : ''));
+        } else {
+            const tsEl = el.querySelector('.msg-stamp-ts');
+            if (!tsEl) return;
+            tsEl.textContent = startLabel;
+            tsEl.setAttribute('title', `Submitted ${startLabel}`);
+        }
+    });
 }
 
 // --- applyMsgStamp.js ---
@@ -174,6 +232,11 @@ function applyMessageTimestamps() {
             reason: meta && meta.reason
         });
     });
+
+    // Re-derive every relative day label against today's clock. Persisted
+    // chatHTML carries labels rendered whenever that turn finished, so a session
+    // saved yesterday would otherwise still read "Today" after reopening.
+    refreshStampLabels(chatEl, msgs);
 }
 
 // --- exactRecordFor.js ---
@@ -294,12 +357,38 @@ if (typeof document !== 'undefined') {
     }
 }
 
+// --- wireStampRollover.js ---
+// A tab left open past midnight would otherwise keep labelling yesterday's
+// messages "Today" until a reload. Re-derive whenever the tab becomes visible
+// again — cheaper and more reliable than a polling timer, and it also covers
+// returning to the window from another app.
+function wireStampRollover() {
+    if (typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        const chatEl = document.getElementById('chat');
+        if (!chatEl) return;
+        const msgs = (typeof state !== 'undefined' && state && state.messages) || [];
+        refreshStampLabels(chatEl, msgs);
+    });
+}
+
+if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', wireStampRollover);
+    } else {
+        wireStampRollover();
+    }
+}
+
 // --- AST_EXPORTS_START ---
 window.shortModelName = shortModelName;
 window.buildMsgStampHTML = buildMsgStampHTML;
 window.applyMsgStamp = applyMsgStamp;
 window.stampTurnFinish = stampTurnFinish;
 window.applyMessageTimestamps = applyMessageTimestamps;
+window.refreshStampLabels = refreshStampLabels;
+window.wireStampRollover = wireStampRollover;
 window.stampTurnCardsInDom = stampTurnCardsInDom;
 window.closeStamps = closeStamps;
 window.initStampTap = initStampTap;
