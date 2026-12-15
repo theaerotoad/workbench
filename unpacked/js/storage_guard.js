@@ -48,6 +48,11 @@ const WB_WS_SCOPED_PREFIXES = [
 /* Remainders that mean "the global fallback key", not a workspace scope. */
 const WB_NOT_A_SCOPE = new Set(['json', 'default']);
 
+/* No browser exposes a localStorage-specific quota, so we estimate: Chrome and
+   Firefox allow ~10 MB per origin; Safari is far smaller. Only used as the
+   denominator for ratio + messaging. */
+const _DEFAULT_LS_QUOTA_BYTES = 10 * 1024 * 1024;
+
 /* --- Quota detection --------------------------------------------------- */
 
 function isQuotaExceeded(err) {
@@ -102,21 +107,96 @@ function _activeWorkspaceKey() {
     return null;
 }
 
-/* --- Recency index ----------------------------------------------------- */
+/* --- Recency index ------------------------------------------------------ *
+ *
+ * IMPORTANT: this index used to live in localStorage, which made the eviction
+ * engine inert exactly when it was needed. Once localStorage is full the index
+ * could never be written, so _loadScopeIndex() returned {} and both eviction
+ * loops — which iterated its keys — had nothing to evict, while 28 real scopes
+ * sat in the store. Recency now lives in IndexedDB (separate, much larger
+ * quota); localStorage keeps only a best-effort copy for the window before
+ * IndexedDB opens.
+ *
+ * The record is stored under STORE_SYNC with `pending: null` set explicitly.
+ * remote_store.js scans that store for `meta && meta.pending !== null`, so a
+ * record without the field would be read as a pending upload and sent to
+ * /api/v1/kv/undefined/undefined. The wbScopeIndex marker is secondary; the
+ * null pending is what actually keeps the uploader away. */
 
-function _loadScopeIndex() {
-    try {
-        const parsed = JSON.parse(localStorage.getItem(WB_WS_SCOPES_KEY) || '{}');
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-    } catch (e) {}
-    return {};
+let _scopeIndexMem = null;
+
+function _idbStoreSync() {
+    return (typeof window.STORE_SYNC === 'string' && window.STORE_SYNC) || null;
 }
 
-/* Record that `wsKey` was just used, and pick up any scope present in
-   localStorage that the index has never seen (first sighting stamps it now, so a
-   scope is never an eviction candidate on the very load we discover it). */
-function _touchWorkspaceScopes() {
-    const idx = _loadScopeIndex();
+async function _idbGet(storeName, key) {
+    if (typeof window.getDB !== 'function' || !storeName) return undefined;
+    const db = await window.getDB();
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+}
+
+async function _idbPut(storeName, key, value) {
+    if (typeof window.getDB !== 'function' || !storeName) return;
+    const db = await window.getDB();
+    await new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).put(value, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('aborted'));
+    });
+}
+
+/* Sync read of the in-memory copy. Callers that need up-to-date data must await
+   _loadScopeIndexAsync() first. */
+function _loadScopeIndex() {
+    return _scopeIndexMem || {};
+}
+
+/* Pull the index from IndexedDB (falling back to the stale localStorage copy),
+   then keep it in memory for the sync helpers. */
+async function _loadScopeIndexAsync() {
+    if (_scopeIndexMem) return _scopeIndexMem;
+    let idx = null;
+    try {
+        const rec = await _idbGet(_idbStoreSync(), WB_WS_SCOPES_KEY);
+        if (rec && typeof rec === 'object' && rec.wbScopeIndex && typeof rec.wbScopeIndex === 'object') {
+            idx = rec.wbScopeIndex;
+        }
+    } catch (e) {}
+    if (!idx) {
+        try {
+            const parsed = JSON.parse(localStorage.getItem(WB_WS_SCOPES_KEY) || 'null');
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) idx = parsed;
+        } catch (e) {}
+    }
+    _scopeIndexMem = idx || {};
+    return _scopeIndexMem;
+}
+
+async function _saveScopeIndex(idx) {
+    _scopeIndexMem = idx;
+    // Best-effort localStorage copy (works when there is headroom; the IndexedDB
+    // write below is the one we actually rely on).
+    _rawSet(WB_WS_SCOPES_KEY, JSON.stringify(idx), true);
+    try {
+        await _idbPut(_idbStoreSync(), WB_WS_SCOPES_KEY, {
+            wbScopeIndex: idx,
+            pending: null
+        });
+    } catch (e) {}
+}
+
+/* Record that `wsKey` was just used, and stamp any scope present in localStorage
+   that the index has never seen (first sighting counts as "just used", so a
+   scope is never evicted on the very load we discover it). */
+async function _touchWorkspaceScopes() {
+    const idx = { ...(await _loadScopeIndexAsync()) };
     const now = Date.now();
     const active = _activeWorkspaceKey();
     let changed = false;
@@ -125,7 +205,7 @@ function _touchWorkspaceScopes() {
         const sc = _scopeOfKey(k);
         if (sc && idx[sc] === undefined) { idx[sc] = now; changed = true; }
     }
-    if (changed) _rawSet(WB_WS_SCOPES_KEY, JSON.stringify(idx));
+    if (changed) await _saveScopeIndex(idx);
     return idx;
 }
 
@@ -159,8 +239,11 @@ function lsRead(key) {
     return null;
 }
 
-/* For keys that must not be treated as synced settings (sync_*, internal state). */
-function _rawSet(key, value) {
+/* For keys that must not be treated as synced settings (sync_*, internal state).
+   quiet=true suppresses the quota report: used for our own optional bookkeeping
+   copies, so they don't show up as "failing keys" in the diagnostic (an earlier
+   version listed sync_ws_scopes repeatedly there, which was pure noise). */
+function _rawSet(key, value, quiet = false) {
     try {
         const orig = Storage && Storage.prototype && Storage.prototype._wbOrigSet
             ? Storage.prototype._wbOrigSet : null;
@@ -168,7 +251,12 @@ function _rawSet(key, value) {
         else window.localStorage.setItem(key, value);
         return true;
     } catch (e) {
-        if (isQuotaExceeded(e)) _noteQuotaExceeded(key, e);
+        if (isQuotaExceeded(e)) {
+            // Still mark the store hot (a real failure happened) but do not
+            // attribute it to this bookkeeping key.
+            if (quiet) _quotaHot = true;
+            else _noteQuotaExceeded(key, e);
+        }
         return false;
     }
 }
@@ -235,12 +323,11 @@ async function runStorageBudget(opts = {}) {
     const TEN_MB = 10 * 1024 * 1024;
     const lsQuota = (quota && quota < TEN_MB) ? quota : TEN_MB;
     const ratio = total / lsQuota;
-
     const scopes = [...byWorkspace.entries()]
         .map(([scope, bytes]) => ({ scope, bytes }))
         .sort((a, b) => b.bytes - a.bytes);
 
-    _budgetCache = { at: Date.now(), total, entries, scopes, quota, usage, ratio, active: _activeWorkspaceKey() };
+    _budgetCache = { at: Date.now(), total, entries, scopes, quota, usage, lsQuota, ratio, active: _activeWorkspaceKey() };
     _budgetCacheAt = Date.now();
     window.__wbStorageBudget = _budgetCache;
     return _budgetCache;
@@ -267,28 +354,95 @@ function _scopeLabel(scope) {
     return m ? m[1] : scope;
 }
 
+/* Human-readable summary.
+   Denominator: localStorage's own estimated limit (b.lsQuota) — NOT
+   navigator.storage.estimate().quota, which is the ORIGIN quota and printed as
+   nonsense like "100% of 434380.0 MB" for a 10 MB localStorage.
+   Framing: the problem is usually the AGGREGATE across many workspace scopes,
+   not one fat key, so lead with the aggregate and only name a workspace when it
+   genuinely dominates. */
 function formatStorageBudget(b) {
     if (!b) return 'Browser storage is full.';
-    const parts = [];
-    parts.push(b.quota
-        ? `browser storage at ${Math.round((b.ratio || 0) * 100)}% of ${_fmtMB(b.quota)}`
-        : `browser storage is full (${_fmtMB(b.total)} used)`);
-    if (b.scopes && b.scopes.length) {
-        const top = b.scopes[0];
-        parts.push(`largest holder: '${_scopeLabel(top.scope)}' (${_fmtMB(top.bytes)} of tool/viewer/config caches)`);
-    } else if (b.entries && b.entries.length) {
-        parts.push(`largest key: ${b.entries[0].key} (${_fmtMB(b.entries[0].bytes)})`);
+    const pct = Math.round((b.ratio || 0) * 100);
+    const denom = _fmtMB(b.lsQuota || _DEFAULT_LS_QUOTA_BYTES);
+    const head = `local storage ${pct}% full (${_fmtMB(b.total)} of ~${denom})`;
+
+    const scopes = b.scopes || [];
+    if (!scopes.length) {
+        if (b.entries && b.entries.length) {
+            return `${head}; largest key: ${b.entries[0].key} (${_fmtMB(b.entries[0].bytes)})`;
+        }
+        return head;
     }
-    return parts.join('; ');
+
+    const wsTotal = scopes.reduce((n, s) => n + s.bytes, 0);
+    const top = scopes[0];
+    const names = scopes.slice(0, 3)
+        .map((s) => `'${_scopeLabel(s.scope)}' ${_fmtMB(s.bytes)}`)
+        .join(', ');
+    const more = scopes.length > 3 ? ` +${scopes.length - 3} more` : '';
+
+    // Only call out a single holder when it really dominates (>40% of the cached
+    // total and at least 2x the next); otherwise the honest message is "spread
+    // across N workspaces", which is the case that actually fills the quota.
+    const dominates = top.bytes >= 0.4 * wsTotal && (!scopes[1] || top.bytes >= 2 * scopes[1].bytes);
+    if (dominates) {
+        return `${head}; ${_fmtMB(wsTotal)} of tool/viewer caches across ${scopes.length} workspace(s), mostly '${_scopeLabel(top.scope)}' (${_fmtMB(top.bytes)})`;
+    }
+    return `${head}; ${_fmtMB(wsTotal)} of tool/viewer caches spread across ${scopes.length} workspace(s): ${names}${more}`;
+}
+/* --- Eviction ----------------------------------------------------------- *
+ *
+ * Candidate discovery is driven by enumerating localStorage keys, NEVER by
+ * iterating the recency index. That distinction is the whole fix: if candidates
+ * came from the index, a profile whose index was lost or unwriteable (the exact
+ * state a full localStorage produces) would yield zero candidates and eviction
+ * would silently do nothing. The index is used only to ORDER candidates —
+ * least-recently-used first — and scopes with unknown recency sort last so we
+ * never delete a workspace we have simply not observed yet. */
+
+/* All scopes with live keys in localStorage, with their total byte size. */
+async function _enumerateScopes() {
+    await _loadScopeIndexAsync();
+    const byScope = new Map();
+    for (const k of _lsKeys()) {
+        const sc = _scopeOfKey(k);
+        if (!sc) continue;
+        let v = '';
+        try { v = localStorage.getItem(k) || ''; } catch (e) {}
+        byScope.set(sc, (byScope.get(sc) || 0) + (k.length + v.length) * 2);
+    }
+    // Include indexed-but-currently-empty scopes so they can be purged from the
+    // index; they contribute 0 bytes and sort last.
+    for (const sc of Object.keys(_loadScopeIndex())) {
+        if (sc && !byScope.has(sc)) byScope.set(sc, 0);
+    }
+    return byScope;
 }
 
-/* --- Eviction ---------------------------------------------------------- */
+/* Eviction order: least-recently-used first.
 
-function _scopeIndexOrder(idx, activeKey) {
-    // Oldest first, active always last (evicted last, i.e. effectively never).
-    return Object.keys(idx)
-        .filter((sc) => sc && sc !== activeKey)
-        .sort((a, b) => (idx[a] || 0) - (idx[b] || 0));
+   Tie-break is LARGEST footprint first, deliberately the opposite of "delete
+   the smallest thing". On a first-ever run _touchWorkspaceScopes() stamps every
+   scope with the same timestamp, so recency ties for all of them — and we stop
+   as soon as usage falls under the threshold or the resident floor is reached.
+   Shedding the fattest scope first gets us under the line in the fewest
+   deletions, so fewer workspaces lose their cache overall. */
+function _scopeEvictionOrder(byScope, idx, activeKey) {
+    return [...byScope.entries()]
+        .filter(([sc]) => sc && sc !== activeKey)
+        .sort((a, b) => {
+            const ta = idx[a[0]];
+            const tb = idx[b[0]];
+            const ka = typeof ta === 'number' && ta > 0;
+            const kb = typeof tb === 'number' && tb > 0;
+            // An unindexed scope is unknown, not old — never evict it ahead of
+            // something we have actually observed.
+            if (ka !== kb) return ka ? -1 : 1;
+            if (ta !== tb) return ta - tb;               // LRU
+            return b[1] - a[1];                          // tie: biggest first
+        })
+        .map(([sc]) => sc);
 }
 
 /* Delete every per-workspace cache key belonging to `wsKey`.
@@ -312,10 +466,10 @@ async function clearWorkspaceLocalCaches(wsKey) {
             removed++;
         } catch (e) {}
     }
-    const idx = _loadScopeIndex();
+    const idx = { ..._loadScopeIndex() };
     if (idx[wsKey] !== undefined) {
         delete idx[wsKey];
-        _rawSet(WB_WS_SCOPES_KEY, JSON.stringify(idx));
+        await _saveScopeIndex(idx);
     }
     if (removed) {
         _budgetCache = null;   // next budget call re-measures
@@ -360,12 +514,13 @@ function _readCatalogFallback() {
     } catch (e) { return []; }
 }
 
-/* Remove caches for workspaces no longer in the catalog. */
+/* Remove caches for workspaces no longer in the catalog.
+   Candidates come from enumerating localStorage, not from the index. */
 async function gcOrphanedWorkspaceScopes() {
     const live = _liveScopes();
-    const idx = _touchWorkspaceScopes();
     const active = _activeWorkspaceKey();
-    const orphans = Object.keys(idx).filter((sc) => sc && sc !== active && !live.has(sc));
+    const byScope = await _enumerateScopes();
+    const orphans = [...byScope.keys()].filter((sc) => sc && sc !== active && !live.has(sc));
     let removed = 0, bytes = 0;
     for (const sc of orphans) {
         const res = await clearWorkspaceLocalCaches(sc);
@@ -377,42 +532,73 @@ async function gcOrphanedWorkspaceScopes() {
     return { orphans, removed, bytes };
 }
 
-/* Silent eviction entry point, called after boot (see _bootHook below).
-   Order: orphans first, then least-recently-used live scopes, stopping as soon
-   as usage is back under WB_EVICT_USAGE_FRACTION (75%).
+/* Server-persistence state for the eviction guard.
+   Returns true / false / null, where null means UNKNOWN — remoteInit() has not
+   resolved /api/v1/capabilities yet. Callers must treat null as "wait and
+   re-check", never as "off": an earlier version read null as false, so during
+   boot it always concluded there was no backstop, disabled eviction, and told
+   the user they had no server copy — while the server was in fact reachable and
+   hydrating normally. */
+function _serverPersistence() {
+    const caps = window.RemoteStore && window.RemoteStore.caps;
+    if (!caps) return null;
+    return caps.persistence === true;
+}
 
-   Guarded: with server persistence off we do NOT auto-evict, because for a WebDAV
-   workspace running with webdav-sync-agent off, the browser copy can be the only
-   place a *modified built-in tool's source* survives. Without a server we fall
-   back to reporting + the manual Clear-Data control. */
+async function _awaitCapabilityProbe(timeoutMs = 5000) {
+    const stepMs = 250;
+    for (let waited = 0; waited < timeoutMs; waited += stepMs) {
+        const p = _serverPersistence();
+        if (p !== null) return p;
+        await new Promise((r) => setTimeout(r, stepMs));
+    }
+    return _serverPersistence();
+}
+
+/* Silent eviction entry point, called after boot and on workspace open.
+   Candidates are enumerated from localStorage keys; the recency index only
+   orders them. Orphans first, then least-recently-used, stopping as soon as
+   usage is back under WB_EVICT_USAGE_FRACTION (75%).
+
+   Guarded: with server persistence *confirmed off* we do NOT auto-evict, because
+   for a WebDAV workspace running with webdav-sync-agent off, the browser copy can
+   be the only place a modified built-in tool's source survives. Unknown state is
+   waited on (see _awaitCapabilityProbe), not treated as off. */
 async function maybeEnforceStorageBudget(opts = {}) {
     const force = !!opts.force;
     let b = await runStorageBudget({ force: true });
     if (!force && (b.ratio || 0) < WB_EVICT_USAGE_FRACTION) {
-        _touchWorkspaceScopes();
+        await _touchWorkspaceScopes();
         return { evicted: [], skipped: 'under-threshold', budget: b };
     }
 
-    const persistence = !!(window.RemoteStore && window.RemoteStore.caps && window.RemoteStore.caps.persistence);
-    if (!persistence) {
-        console.warn(`[storage] ${formatStorageBudget(b)} — no server persistence configured, so automatic eviction is disabled. Use Settings > Clear Data to reclaim space.`);
+    let persistence = _serverPersistence();
+    if (persistence === null) persistence = await _awaitCapabilityProbe();
+    if (persistence === false) {
+        console.warn(`[storage] ${formatStorageBudget(b)} — server persistence is off, so automatic eviction is disabled. Use Settings > Clear data to reclaim space, or run the server with --data-dir.`);
         return { evicted: [], skipped: 'no-server-backstop', budget: b };
     }
+    if (persistence === null) {
+        // Still unknown (server not answering). Evicting is safe — the disk copy
+        // under .agent/ is authoritative regardless of sync — but say so rather
+        // than implying we verified a server backstop.
+        console.warn(`[storage] ${formatStorageBudget(b)} — server capabilities unknown; proceeding on the on-disk .agent/ copy alone.`);
+    }
 
-    _touchWorkspaceScopes();
+    await _touchWorkspaceScopes();
     const evicted = [];
-
-    // 1. Orphans: not in the catalog, so nothing can reach them by name.
     const live = _liveScopes();
-    const idx0 = _loadScopeIndex();
-    for (const sc of Object.keys(idx0).filter((s) => s && s !== b.active && !live.has(s))) {
+    let scopes = await _enumerateScopes();
+
+    // 1. Orphans: no longer in the catalog, so nothing can reach them by name.
+    for (const sc of [...scopes.keys()].filter((s) => s && s !== b.active && !live.has(s))) {
         const r = await clearWorkspaceLocalCaches(sc);
         if (r.removed) evicted.push({ scope: sc, bytes: r.bytes, reason: 'orphan' });
         b = await runStorageBudget({ force: true });
         if ((b.ratio || 0) < WB_EVICT_USAGE_FRACTION) return { evicted, budget: b };
     }
 
-    // 2. Live scopes, strictly least-recently-used first.
+    // 2. Live scopes, least-recently-used first (largest first on ties).
     //
     // Two floors, because the two states need different answers:
     //   - Steady state (crossed 75%, writes still succeeding): keep
@@ -423,8 +609,9 @@ async function maybeEnforceStorageBudget(opts = {}) {
     //     is headroom again. Leaving the user stuck at 100% would defeat the point.
     const hard = _quotaHot || !!opts.hard;
     const floor = hard ? 1 : WB_MAX_WS_SCOPES;
-    let resident = Object.keys(_loadScopeIndex()).filter((sc) => sc).length;
-    for (const sc of _scopeIndexOrder(_loadScopeIndex(), b.active)) {
+    scopes = await _enumerateScopes();
+    let resident = [...scopes.keys()].length;
+    for (const sc of _scopeEvictionOrder(scopes, _loadScopeIndex(), b.active)) {
         if ((b.ratio || 0) < WB_EVICT_USAGE_FRACTION) break;
         if (resident <= floor) break;
         const r = await clearWorkspaceLocalCaches(sc);
@@ -542,22 +729,28 @@ async function _reportHot() {
 }
 /* --- Boot hook --------------------------------------------------------- */
 
-/* Stamped when a workspace is opened / switched, so recency survives reloads. */
+/* Stamped when a workspace is opened / switched, so recency survives reloads.
+   Async (IndexedDB-backed); callers fire-and-forget. */
 function noteWorkspaceScopeUsed(wsKey) {
     try {
         const key = wsKey || _activeWorkspaceKey();
-        if (!key) return;
-        const idx = _loadScopeIndex();
-        idx[key] = Date.now();
-        _rawSet(WB_WS_SCOPES_KEY, JSON.stringify(idx));
-    } catch (e) {}
+        if (!key) return Promise.resolve();
+        return _loadScopeIndexAsync()
+            .then((loaded) => {
+                const idx = { ...loaded };
+                idx[key] = Date.now();
+                return _saveScopeIndex(idx);
+            })
+            .catch(() => {});
+    } catch (e) { return Promise.resolve(); }
 }
 
 function _bootHook() {
     try {
-        _touchWorkspaceScopes();
-        // Give hydration a beat so the budget reflects hydrated settings, then
-        // enforce. Never awaited by boot; failures are strictly non-fatal.
+        _touchWorkspaceScopes().catch(() => {});
+        // Give hydration a beat so the budget reflects hydrated settings and
+        // remoteInit has resolved /api/v1/capabilities, then enforce. Never
+        // awaited by boot; failures are strictly non-fatal.
         const go = () => { maybeEnforceStorageBudget().catch(() => {}); };
         if (document.readyState === 'complete') setTimeout(go, 1500);
         else window.addEventListener('load', () => setTimeout(go, 1500), { once: true });
