@@ -1112,7 +1112,7 @@ async function submitPrompt() {
         if (val) {
             state.promptHistory.unshift(val);
             try {
-                localStorage.setItem('prompt-history', JSON.stringify(state.promptHistory.slice(0, 50)));
+                window.lsSafeSet('prompt-history', JSON.stringify(state.promptHistory.slice(0, 50)));
             } catch (e) {
                 console.warn('Failed to save prompt history:', e);
             }

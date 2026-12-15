@@ -365,6 +365,15 @@ async function clearSelectedData(opts) {
         AppConfig.reset();
         applyConfigToUI();
     }
+    if (opts.wsCaches) {
+        // Per-workspace caches (tool_files_<wsKey>, viewer_files_<wsKey>, ...) for
+        // every workspace except the one currently open. Authoritative copies are
+        // the workspace's own .agent folder plus the server KV mirror, so this is
+        // safe; they are rebuilt on next open. See storage_guard.js.
+        if (typeof window.clearWorkspaceCacheScopes === 'function') {
+            try { await window.clearWorkspaceCacheScopes({ allExceptActive: true }); } catch (e) {}
+        }
+    }
 }
 
 // --- AST_EXPORTS_START ---
@@ -561,8 +570,33 @@ window.formatDuration = formatDuration;
 // --- openClearDataModal.js ---
 function openClearDataModal() {
     document.getElementById('cleardata-modal-overlay').style.display = 'flex';
+    _annotateWorkspaceCacheOption();
 }
 
+/* Fill in "Other workspaces' local caches" with how much they actually hold, so
+   the choice is informed rather than a guess. Best-effort and non-blocking. */
+function _annotateWorkspaceCacheOption() {
+    const desc = document.getElementById('cleardata-ws-caches-desc');
+    const box = document.getElementById('cleardata-opt-ws-caches');
+    if (!desc) return;
+    const fallback = desc.textContent;
+    if (!box) return;
+    if (typeof window.runStorageBudget !== 'function' || typeof window.listWorkspaceCacheScopes !== 'function') return;
+    window.runStorageBudget({ force: true }).then(() => {
+        const scopes = (window.listWorkspaceCacheScopes() || []).filter((s) => !s.active);
+        if (!scopes.length) {
+            desc.textContent = 'Nothing cached for other workspaces right now.';
+            box.disabled = true;
+            return;
+        }
+        const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB');
+        const total = scopes.reduce((n, s) => n + s.bytes, 0);
+        const names = scopes.slice(0, 3).map((s) => `${s.label} (${mb(s.bytes)})`).join(', ');
+        const more = scopes.length > 3 ? ` and ${scopes.length - 3} more` : '';
+        desc.textContent = `${scopes.length} workspace(s), ${mb(total)}: ${names}${more}. Safe to clear — they reload from each workspace's .agent folder.`;
+        box.disabled = false;
+    }).catch(() => { desc.textContent = fallback; });
+}
 // --- AST_EXPORTS_START ---
 window.openClearDataModal = openClearDataModal;
 // --- AST_EXPORTS_END ---

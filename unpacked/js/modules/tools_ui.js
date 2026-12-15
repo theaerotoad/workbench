@@ -556,9 +556,9 @@ window.renderToolsList = renderToolsList;
 function saveToolSettingsState(state) {
     const wsKey = typeof window.getWorkspaceToolsKey === 'function' ? window.getWorkspaceToolsKey() : null;
     const lsKey = wsKey ? `tool_settings_state_${wsKey}` : 'tool_settings_state';
-    try { localStorage.setItem(lsKey, JSON.stringify(state)); } catch(e) {}
+    try { window.lsSafeSet(lsKey, JSON.stringify(state)); } catch(e) {}
     if (!wsKey) {
-        try { localStorage.setItem('tool_settings_state', JSON.stringify(state)); } catch(e) {}
+        try { window.lsSafeSet('tool_settings_state', JSON.stringify(state)); } catch(e) {}
     }
     if (typeof window.getWorkspaceToolsConfig === 'function' && typeof window.saveWorkspaceToolsState === 'function') {
         const cfg = window.getWorkspaceToolsConfig();
@@ -954,8 +954,8 @@ async function fetchMcpToolsFrom(url) {
                 // Remember this server so re-opening the pane, and a later Create Bundle,
                 // agree on the URL/mount name and its env var list.
                 try {
-                    localStorage.setItem('mcp_last_url', rawUrl);
-                    localStorage.setItem('mcp_last_server', mountPathFromSseUrl(rawUrl));
+                    window.lsSafeSet('mcp_last_url', rawUrl);
+                    window.lsSafeSet('mcp_last_server', mountPathFromSseUrl(rawUrl));
                 } catch (e) { /* ignore */ }
                 mcpActiveServer = findServerForUrl(mcpAdvertisedServers, rawUrl);
                 if (bundleNameInput) {
@@ -1060,8 +1060,8 @@ async function renderMcpServersList() {
             const name = sanitizeToolName(server.mount_path || server.name || '');
             if (bundleNameInput && name) bundleNameInput.value = name;
             try {
-                localStorage.setItem('mcp_last_url', sseUrl);
-                localStorage.setItem('mcp_last_server', String(server.mount_path || server.name || ''));
+                window.lsSafeSet('mcp_last_url', sseUrl);
+                window.lsSafeSet('mcp_last_server', String(server.mount_path || server.name || ''));
             } catch (e) { /* ignore */ }
             mcpActiveServer = server;
             mcpBundleOverwriteArmed = { name: '', at: 0 };
@@ -1362,13 +1362,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if (e.key === 'Enter') {
                 e.preventDefault();
                 const val = locInput.value.trim() || (typeof DEFAULT_TOOLS_SOURCE !== 'undefined' ? DEFAULT_TOOLS_SOURCE : '/api/jsutils');
-                localStorage.setItem('tools_browse_location', val);
+                window.lsSafeSet('tools_browse_location', val);
                 if (typeof loadGithubToolsList === 'function') loadGithubToolsList(true);
             }
         });
         locInput.addEventListener('change', () => {
             const val = locInput.value.trim() || (typeof DEFAULT_TOOLS_SOURCE !== 'undefined' ? DEFAULT_TOOLS_SOURCE : '/api/jsutils');
-            localStorage.setItem('tools_browse_location', val);
+            window.lsSafeSet('tools_browse_location', val);
         });
     }
 
@@ -1376,7 +1376,7 @@ document.addEventListener('DOMContentLoaded', () => {
         locResetBtn.addEventListener('click', () => {
             const def = (typeof DEFAULT_TOOLS_SOURCE !== 'undefined' ? DEFAULT_TOOLS_SOURCE : '/api/jsutils');
             if (locInput) locInput.value = def;
-            localStorage.setItem('tools_browse_location', def);
+            window.lsSafeSet('tools_browse_location', def);
             if (typeof loadGithubToolsList === 'function') loadGithubToolsList(true);
         });
     }
@@ -1385,7 +1385,7 @@ document.addEventListener('DOMContentLoaded', () => {
         browseRefreshBtn.addEventListener('click', () => {
             if (locInput) {
                 const val = locInput.value.trim() || (typeof DEFAULT_TOOLS_SOURCE !== 'undefined' ? DEFAULT_TOOLS_SOURCE : '/api/jsutils');
-                localStorage.setItem('tools_browse_location', val);
+                window.lsSafeSet('tools_browse_location', val);
             }
             if (typeof loadGithubToolsList === 'function') loadGithubToolsList(true);
         });

@@ -643,20 +643,20 @@
                 if (e.key === 'Enter') {
                     e.preventDefault();
                     const val = locInput.value.trim() || window.DEFAULT_VIEWERS_SOURCE || '/api/viewers';
-                    localStorage.setItem('viewers_browse_location', val);
+                    window.lsSafeSet('viewers_browse_location', val);
                     loadGithubViewersList();
                 }
             });
             locInput.addEventListener('change', () => {
                 const val = locInput.value.trim() || window.DEFAULT_VIEWERS_SOURCE || '/api/viewers';
-                localStorage.setItem('viewers_browse_location', val);
+                window.lsSafeSet('viewers_browse_location', val);
             });
         }
         if (locReset) {
             locReset.addEventListener('click', () => {
                 const def = window.DEFAULT_VIEWERS_SOURCE || '/api/viewers';
                 if (locInput) locInput.value = def;
-                localStorage.setItem('viewers_browse_location', def);
+                window.lsSafeSet('viewers_browse_location', def);
                 loadGithubViewersList();
             });
         }

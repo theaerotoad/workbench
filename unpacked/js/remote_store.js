@@ -15,11 +15,22 @@ const _origLsSet = Storage.prototype.setItem;
 const _origLsRemove = Storage.prototype.removeItem;
 let _applyingLs = false;
 
+/* Returns true on success, false if the write was refused (quota / blocked
+   storage). Never throws: hydration callers depend on the boolean, and a full
+   localStorage must not be able to abort a sync apply. */
 function _rawLsSet(key, val) {
     const prev = _applyingLs;
     _applyingLs = true;
     try {
         _origLsSet.call(window.localStorage, key, val);
+        return true;
+    } catch (e) {
+        if (window.isQuotaExceeded && window.isQuotaExceeded(e)) {
+            window.noteQuotaExceeded && window.noteQuotaExceeded(key, e);
+        } else {
+            console.warn(`[remote_store] localStorage.setItem('${key}') failed:`, e);
+        }
+        return false;
     } finally {
         _applyingLs = prev;
     }
@@ -30,6 +41,10 @@ function _rawLsRemove(key) {
     _applyingLs = true;
     try {
         _origLsRemove.call(window.localStorage, key);
+        return true;
+    } catch (e) {
+        console.warn(`[remote_store] localStorage.removeItem('${key}') failed:`, e);
+        return false;
     } finally {
         _applyingLs = prev;
     }
@@ -39,18 +54,110 @@ function _rawLsRemove(key) {
 // Harmless when sync is disabled because remoteMarkDirty/remoteMarkDeleted are no-ops.
 if (!Storage.prototype._wbSyncWrapped) {
     Storage.prototype._wbSyncWrapped = true;
+    // Exposed so storage_guard.js can write its own bookkeeping keys without
+    // tripping the dirty-marking below.
+    Storage.prototype._wbOrigSet = _origLsSet;
+    Storage.prototype._wbOrigRemove = _origLsRemove;
     Storage.prototype.setItem = function (k, v) {
-        _origLsSet.call(this, k, v);
+        try {
+            _origLsSet.call(this, k, v);
+        } catch (e) {
+            // A full localStorage must never abort app code — that is what used to
+            // kill the DOMContentLoaded boot handler at constants.js AppConfig.load()
+            // and leave the splash overlay up forever. Swallow quota, rethrow
+            // anything else (and leave sessionStorage semantics untouched).
+            if (this === window.localStorage && window.isQuotaExceeded && window.isQuotaExceeded(e)) {
+                window.noteQuotaExceeded && window.noteQuotaExceeded(k, e);
+                return;
+            }
+            throw e;
+        }
+        // Only reached when the write actually landed: a failed write must NOT mark
+        // dirty, or _readLocalForUpload would read back a stale/absent value and
+        // the flush would turn into a delete that clobbers the good server copy.
         if (this === window.localStorage && !_applyingLs && isSyncedLsKey(k)) {
             remoteMarkDirty('settings', k);
         }
     };
     Storage.prototype.removeItem = function (k) {
-        _origLsRemove.call(this, k);
+        try {
+            _origLsRemove.call(this, k);
+        } catch (e) {
+            // Failed remove = key still there; marking it deleted would propagate a
+            // deletion we did not actually perform.
+            if (this === window.localStorage && window.isQuotaExceeded && window.isQuotaExceeded(e)) {
+                window.noteQuotaExceeded && window.noteQuotaExceeded(k, e);
+                return;
+            }
+            throw e;
+        }
         if (this === window.localStorage && !_applyingLs && isSyncedLsKey(k)) {
             remoteMarkDeleted('settings', k);
         }
     };
+}
+
+/* Settings that arrived from the server but could not be written to localStorage
+   because it is full. Held in memory so the app still sees its real config/models
+   for this session instead of falling back to defaults. Cleared per-key as soon
+   as a write to that key succeeds (e.g. after the user frees space). */
+const _unhydratedSettings = new Map();
+
+function _rememberUnhydrated(key, str) {
+    _unhydratedSettings.set(key, str);
+}
+
+function _forgetUnhydrated(key) {
+    _unhydratedSettings.delete(key);
+}
+
+/* Returns the raw JSON string the server had for `key`, or null. */
+function getUnhydratedSetting(key) {
+    return _unhydratedSettings.has(key) ? _unhydratedSettings.get(key) : null;
+}
+
+/* Boot/sync bookkeeping flags live in localStorage, but that store can be full —
+   and a silently-dropped 'sync_seeded' flag would re-run first-time seeding on
+   every boot, churning revs for data the server already holds. Mirror these few
+   tiny flags into IndexedDB, which has its own (much larger) quota.
+
+   Keys are prefixed 'flag|'. A sync meta key is `${store}|${key}` and `store` is
+   always one of the five whitelisted names, so 'flag|' can never collide. Values
+   are wrapped in { wbFlag: <string> } and every scan of STORE_SYNC must skip them
+   via _isFlagMeta() — they are not sync records and must never reach the uploader.
+   Note STORE_SYNC is cleared when the server id changes, which is exactly when
+   these flags should be dropped too. */
+function _flagKey(name) {
+    return `flag|${name}`;
+}
+
+/* True for anything in STORE_SYNC that is not a real per-key sync meta. */
+function _isFlagMeta(meta) {
+    return !!(meta && typeof meta === 'object' && typeof meta.wbFlag === 'string');
+}
+
+async function _lsFlagGet(name) {
+    let v = null;
+    try { v = localStorage.getItem(name); } catch (e) { v = null; }
+    if (v !== null && v !== undefined) return v;
+    try {
+        const m = await idbGetRaw(STORE_SYNC, _flagKey(name));
+        if (_isFlagMeta(m)) return m.wbFlag;
+    } catch (e) {}
+    return null;
+}
+
+/* Best-effort dual write: localStorage (authoritative, cheap) + IndexedDB mirror
+   so the flag survives a full localStorage. */
+async function _lsFlagSet(name, value) {
+    const ok = _rawLsSet(name, value);
+    try { await idbPutRaw(STORE_SYNC, _flagKey(name), { wbFlag: String(value) }); } catch (e) {}
+    return ok;
+}
+
+async function _lsFlagRemove(name) {
+    _rawLsRemove(name);
+    try { await idbDeleteRaw(STORE_SYNC, _flagKey(name)); } catch (e) {}
 }
 
 let _resolveRemoteReady = null;
@@ -1021,7 +1128,18 @@ async function _applyLocalRaw(store, key, decoded, serverItemsMap) {
         const existingRaw = localStorage.getItem(key);
         const incomingStr = typeof decoded === 'string' ? decoded : JSON.stringify(decoded);
         const finalStr = preserveSettingsSecrets(key, incomingStr, existingRaw);
-        _rawLsSet(key, finalStr);
+        if (!_rawLsSet(key, finalStr)) {
+            // localStorage is full (or blocked). The caller deliberately does NOT
+            // advance baseRev or set pending in this case: the server copy stays
+            // authoritative and a later flush can never overwrite it with a value
+            // we failed to store. Serve it from memory instead (see
+            // getUnhydratedSetting, consumed by AppConfig / the boot reads).
+            _rememberUnhydrated(key, finalStr);
+            await _withSyncMeta(store, key, (cur) => ({ ...cur, localOnly: true }));
+            console.warn(`[remote_store] settings/${key} not applied locally (storage full); serving from the server copy in memory`);
+            return { needsReupload: false, notApplied: true };
+        }
+        _forgetUnhydrated(key);
         return { needsReupload: false };
     }
     if (store === 'vws') {
@@ -1630,6 +1748,7 @@ async function _hasPendingEntries() {
         const keys = await idbKeysRaw(STORE_SYNC);
         for (const mk of keys) {
             const meta = await idbGetRaw(STORE_SYNC, mk);
+            if (_isFlagMeta(meta)) continue;
             if (meta && meta.pending !== null) return true;
         }
     } catch (e) {}
@@ -1655,6 +1774,9 @@ async function _runFlush() {
             const pendingEntries = [];
             for (const mk of keys) {
                 const meta = await idbGetRaw(STORE_SYNC, mk);
+                // Skip the localStorage flag mirror records; they are not sync metas
+                // and have no store/key, so uploading them would target /kv/undefined.
+                if (_isFlagMeta(meta)) continue;
                 if (meta && meta.pending !== null) {
                     pendingEntries.push(meta);
                 }
@@ -1807,15 +1929,22 @@ async function remoteHydrate(store, prefix = '') {
                 const actualRev = srv.rev !== null ? srv.rev : item.rev;
                 const applyRes = await _applyLocalRaw(store, item.key, srv.value, serverItemsMap);
                 const needsReupload = !!(applyRes && applyRes.needsReupload);
-                await _withSyncMeta(store, item.key, (cur) => ({
-                    ...cur,
-                    baseRev: actualRev,
-                    pending: needsReupload ? 'put' : null,
-                    dirtyGen: needsReupload ? (cur.dirtyGen || 0) + 1 : (cur.dirtyGen || 0),
-                    lastHash: needsReupload ? null : (srv.rawText ? hash53(srv.rawText) : null)
-                }));
+                const notApplied = !!(applyRes && applyRes.notApplied);
+                await _withSyncMeta(store, item.key, (cur) => {
+                    // Local write failed (storage full): leave baseRev/pending exactly
+                    // as they are so we neither believe we hold this revision nor try
+                    // to push a value we never managed to store.
+                    if (notApplied) return { ...cur, pending: null };
+                    return {
+                        ...cur,
+                        baseRev: actualRev,
+                        pending: needsReupload ? 'put' : null,
+                        dirtyGen: needsReupload ? (cur.dirtyGen || 0) + 1 : (cur.dirtyGen || 0),
+                        lastHash: needsReupload ? null : (srv.rawText ? hash53(srv.rawText) : null)
+                    };
+                });
                 if (needsReupload) _scheduleFlush();
-                changedKeys.push(item.key);
+                if (!notApplied) changedKeys.push(item.key);
             }
         } catch (err) {
             console.warn(`[remote_store] hydrate item failed (${store}/${item.key}):`, err);
@@ -2034,7 +2163,7 @@ async function _seedLocalData() {
 
     await _seedSettingsData();
     await _seedVwsData();
-    _rawLsSet('sync_seeded', '1');
+    await _lsFlagSet('sync_seeded', '1');
 }
 
 async function _seedVwsData() {
@@ -2056,7 +2185,7 @@ async function _seedVwsData() {
             }
         }
     } catch (e) {}
-    _rawLsSet('sync_seeded_vws', '1');
+    await _lsFlagSet('sync_seeded_vws', '1');
 }
 
 async function _seedSettingsData() {
@@ -2078,7 +2207,7 @@ async function _seedSettingsData() {
             }
         }
     } catch (e) {}
-    _rawLsSet('sync_seeded_settings', '1');
+    await _lsFlagSet('sync_seeded_settings', '1');
 }
 
 // --- Initialization (§7.3) ---
@@ -2122,29 +2251,33 @@ async function remoteInit() {
     RemoteStore.caps = caps;
 
     // 3. Stable per-browser diagnostic client ID
-    _clientId = localStorage.getItem('sync_client_id');
+    _clientId = await _lsFlagGet('sync_client_id');
     if (!_clientId) {
         _clientId = makeSyncId();
-        _rawLsSet('sync_client_id', _clientId);
+        await _lsFlagSet('sync_client_id', _clientId);
     }
 
-    // 4. Detect fresh browser or different server
-    if (localStorage.getItem('sync_server_id') !== caps.serverId) {
+    // 4. Detect fresh browser or different server. Read through the flag mirror:
+    //    if a previous boot could not persist sync_server_id to a full
+    //    localStorage, re-running this branch would clear STORE_SYNC and re-seed
+    //    every key on every load.
+    const prevServerId = await _lsFlagGet('sync_server_id');
+    if (prevServerId !== caps.serverId) {
         try { await idbClearRaw(STORE_SYNC); } catch (e) {}
-        _rawLsSet('sync_server_id', caps.serverId || '');
-        _rawLsRemove('sync_seeded');
-        _rawLsRemove('sync_seeded_settings');
-        _rawLsRemove('sync_seeded_vws');
+        await _lsFlagSet('sync_server_id', caps.serverId || '');
+        await _lsFlagRemove('sync_seeded');
+        await _lsFlagRemove('sync_seeded_settings');
+        await _lsFlagRemove('sync_seeded_vws');
     }
 
     // 5. First-time seed of pre-existing browser data
-    if (!localStorage.getItem('sync_seeded')) {
+    if (!(await _lsFlagGet('sync_seeded'))) {
         await _seedLocalData();
     } else {
-        if (!localStorage.getItem('sync_seeded_settings')) {
+        if (!(await _lsFlagGet('sync_seeded_settings'))) {
             await _seedSettingsData();
         }
-        if (!localStorage.getItem('sync_seeded_vws')) {
+        if (!(await _lsFlagGet('sync_seeded_vws'))) {
             await _seedVwsData();
         }
         _rebuildCatalogSnapshot(_readCatalogRaw());
@@ -2691,7 +2824,7 @@ async function _handleLeaseRevoked({ handoffId = null, newLabel = null, abortBus
                     const putIfChanged = (k, val) => {
                         try {
                             const s = JSON.stringify(val);
-                            if (localStorage.getItem(k) !== s) localStorage.setItem(k, s);
+                            if (localStorage.getItem(k) !== s) window.lsSafeSet(k, s);
                         } catch (e) {}
                     };
                     if (window.AppConfig._data) putIfChanged(`app_config_${webdavWsKey}`, window.AppConfig._data);
@@ -3084,4 +3217,5 @@ window.remoteRefreshReadOnlyWorkspace = remoteRefreshReadOnlyWorkspace;
 window.remoteReopenWorkspace = remoteReopenWorkspace;
 window.scheduleStaleWorkspaceReopen = scheduleStaleWorkspaceReopen;
 window.remoteLeaseBusyMaybeChanged = remoteLeaseBusyMaybeChanged;
+window.getUnhydratedSetting = getUnhydratedSetting;
 // --- AST_EXPORTS_END ---

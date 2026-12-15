@@ -98,6 +98,21 @@ function viewersDefaults() {
     };
 }
 
+/* Last-resort shims. storage_guard.js is loaded first and defines these properly;
+   these only take effect if constants.js is evaluated on its own (unit harness),
+   and keep AppConfig.save()/load() from throwing into the caller. */
+if (typeof window.lsSafeSet !== 'function') {
+    window.lsSafeSet = function (key, value) {
+        try { window.localStorage.setItem(key, value); return { ok: true }; }
+        catch (e) { return { ok: false, error: e }; }
+    };
+}
+if (typeof window.lsRead !== 'function') {
+    window.lsRead = function (key) {
+        try { return window.localStorage.getItem(key); } catch (e) { return null; }
+    };
+}
+
 const AppConfig = {
     _data: {},
     reload() {
@@ -106,7 +121,18 @@ const AppConfig = {
                 ? window.wsStorageName(window.rootHandle)
                 : null;
             const lsKey = wsKey ? `app_config_${wsKey}` : 'app_config_json';
-            const stored = JSON.parse(localStorage.getItem(lsKey) || localStorage.getItem('app_config_json') || 'null');
+            // When localStorage is full, hydration keeps the server value in memory
+            // instead of writing it (remote_store.js). Prefer that over defaults so a
+            // full browser store still boots with the real configuration.
+            const pending = typeof window.getUnhydratedSetting === 'function'
+                ? (window.getUnhydratedSetting(lsKey) || window.getUnhydratedSetting('app_config_json'))
+                : null;
+            const stored = JSON.parse(
+                localStorage.getItem(lsKey)
+                || localStorage.getItem('app_config_json')
+                || pending
+                || 'null'
+            );
             this._data = (stored && typeof stored === 'object' && !Array.isArray(stored))
                 ? { ...CONFIG_DEFAULTS, ...stored }
                 : { ...CONFIG_DEFAULTS };
@@ -116,14 +142,17 @@ const AppConfig = {
     },
     load() {
         this.reload();
-        localStorage.setItem('app_config_json', JSON.stringify(this._data));
+        // Must never throw: this runs in the DOMContentLoaded boot handler, and a
+        // quota exception here used to abort everything after it (Monaco init,
+        // session load, and the splash teardown).
+        window.lsSafeSet('app_config_json', JSON.stringify(this._data));
     },
     save() {
-        localStorage.setItem('app_config_json', JSON.stringify(this._data));
+        window.lsSafeSet('app_config_json', JSON.stringify(this._data));
         if (window.rootHandle && window.rootHandle.isWebDAV && typeof window.wsStorageName === 'function') {
             const wsKey = window.wsStorageName(window.rootHandle);
             if (wsKey) {
-                localStorage.setItem(`app_config_${wsKey}`, JSON.stringify(this._data));
+                window.lsSafeSet(`app_config_${wsKey}`, JSON.stringify(this._data));
             }
         }
         if (typeof window.writeAgentFileToDisk === 'function') {

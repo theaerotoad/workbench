@@ -2,7 +2,10 @@
    stale accent. Reads the persisted AppConfig, and the full applyTheme()
    below re-runs this whenever the accent changes. */
 (function () {
-    var saved = localStorage.getItem('app_config_json');
+    var saved = null;
+    // getItem throws too — not on quota, but in private-mode / blocked-storage
+    // contexts — and this runs before any other error boundary exists.
+    try { saved = localStorage.getItem('app_config_json'); } catch (e) { saved = null; }
     var c = {};
     try { c = saved ? JSON.parse(saved) : {}; } catch (e) { c = {}; }
     var hex = c['accent-color'] || '#ff7a50';

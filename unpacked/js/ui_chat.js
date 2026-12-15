@@ -589,21 +589,23 @@ window.addEventListener('DOMContentLoaded', async () => {
         if (typeof remoteInit === 'function') {
             try { await remoteInit(); } catch (e) { console.error('[remote_store] init failed:', e); }
         }
-        const storedModels = localStorage.getItem('models_json');
+        // lsRead: localStorage first, then the in-memory server copy retained when
+        // localStorage was too full to write during hydration.
+        const storedModels = window.lsRead('models_json');
         const parsedStored = storedModels ? JSON.parse(storedModels) : null;
         MODEL_PROVIDERS = isValidProvidersShape(parsedStored) ? parsedStored : seedDefaultModels();
         if (!storedModels || !isValidProvidersShape(parsedStored)) {
-            localStorage.setItem('models_json', JSON.stringify(MODEL_PROVIDERS));
+            window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
         }
     } catch(e) {
         MODEL_PROVIDERS = seedDefaultModels();
-        localStorage.setItem('models_json', JSON.stringify(MODEL_PROVIDERS));
+        window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
     }
-    if (ensureModelUuids()) localStorage.setItem('models_json', JSON.stringify(MODEL_PROVIDERS));
+    if (ensureModelUuids()) window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
     renderModelDropdown();
     registerModelsVirtualFile();
     try {
-        const storedPrompts = localStorage.getItem('mode_prompts_json');
+        const storedPrompts = window.lsRead('mode_prompts_json');
         const parsed = storedPrompts ? JSON.parse(storedPrompts) : null;
         const defaults = seedDefaultModePrompts();
         if (parsed && typeof parsed === 'object') {
@@ -618,12 +620,12 @@ window.addEventListener('DOMContentLoaded', async () => {
                 }
             }
             if (typeof upgradeLegacyModePrompts === 'function' && upgradeLegacyModePrompts(MODE_PROMPTS).length) {
-                localStorage.setItem('mode_prompts_json', JSON.stringify(MODE_PROMPTS));
+                window.lsSafeSet('mode_prompts_json', JSON.stringify(MODE_PROMPTS));
             }
         } else {
             MODE_PROMPTS = defaults;
         }
-        if (!storedPrompts) localStorage.setItem('mode_prompts_json', JSON.stringify(MODE_PROMPTS));
+        if (!storedPrompts) window.lsSafeSet('mode_prompts_json', JSON.stringify(MODE_PROMPTS));
     } catch(e) {
         MODE_PROMPTS = seedDefaultModePrompts();
     }
@@ -638,7 +640,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     registerConfigVirtualFile();
     renderToolsList();
     renderExplorerTree();
-    const hist = localStorage.getItem('prompt-history');
+    const hist = window.lsRead('prompt-history');
     if (hist) { try { state.promptHistory = JSON.parse(hist); } catch(e) {} }
     document.getElementById('settings-ui-theme').addEventListener('change', e => {
         AppConfig.set('ui-theme', e.target.value);
@@ -688,7 +690,8 @@ window.addEventListener('DOMContentLoaded', async () => {
         sessions: document.getElementById('cleardata-opt-sessions'),
         models: document.getElementById('cleardata-opt-models'),
         customTools: document.getElementById('cleardata-opt-custom-tools'),
-        settings: document.getElementById('cleardata-opt-settings')
+        settings: document.getElementById('cleardata-opt-settings'),
+        wsCaches: document.getElementById('cleardata-opt-ws-caches')
     };
     document.getElementById('cleardata-modal-close').addEventListener('click', closeClearDataModal);
     document.getElementById('cleardata-cancel').addEventListener('click', closeClearDataModal);
@@ -707,9 +710,10 @@ window.addEventListener('DOMContentLoaded', async () => {
             sessions: cdCheckboxes.sessions.checked,
             models: cdCheckboxes.models.checked,
             customTools: cdCheckboxes.customTools.checked,
-            settings: cdCheckboxes.settings.checked
+            settings: cdCheckboxes.settings.checked,
+            wsCaches: !!(cdCheckboxes.wsCaches && cdCheckboxes.wsCaches.checked)
         };
-        if (!opts.checkpoints && !opts.sessions && !opts.models && !opts.customTools && !opts.settings) {
+        if (!opts.checkpoints && !opts.sessions && !opts.models && !opts.customTools && !opts.settings && !opts.wsCaches) {
             closeClearDataModal();
             return;
         }

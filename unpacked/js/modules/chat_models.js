@@ -825,7 +825,7 @@ function wireModelsDetailEvents() {
                 const stored = localStorage.getItem('selected_model');
                 const oldKey = `${MODEL_PROVIDERS[pi].provider}::${oldValue}`;
                 if (stored === oldKey) {
-                    localStorage.setItem('selected_model', `${MODEL_PROVIDERS[pi].provider}::${inp.value}`);
+                    window.lsSafeSet('selected_model', `${MODEL_PROVIDERS[pi].provider}::${inp.value}`);
                 }
             }
 
@@ -878,7 +878,7 @@ function wireModelsDetailEvents() {
                     const oldKey = `${provider.provider}::${currentName}`;
                     const stored = localStorage.getItem('selected_model');
                     if (stored === oldKey) {
-                        localStorage.setItem('selected_model', `${provider.provider}::${modelId}`);
+                        window.lsSafeSet('selected_model', `${provider.provider}::${modelId}`);
                     }
                 }
                 MODEL_PROVIDERS[pi].models[mi].name = modelId;

@@ -9,7 +9,7 @@ function loadGithubToolState() {
     } catch(e) { return {}; }
 }
 function saveGithubToolState(state) {
-    localStorage.setItem('tool_github_state', JSON.stringify(state));
+    window.lsSafeSet('tool_github_state', JSON.stringify(state));
 }
 function rememberGithubTool(fileKey, file) {
     const state = loadGithubToolState();
@@ -50,7 +50,7 @@ function getToolsBrowseLocation() {
 }
 
 function setToolsBrowseLocation(loc) {
-    localStorage.setItem('tools_browse_location', loc);
+    window.lsSafeSet('tools_browse_location', loc);
     const input = document.getElementById('newtool-browse-location');
     if (input && input.value !== loc) {
         input.value = loc;

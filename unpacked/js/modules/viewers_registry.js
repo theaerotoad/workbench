@@ -77,7 +77,7 @@ function saveWorkspaceViewersState(wsKey, config, writeToDisk = true) {
     const cfg = config || getWorkspaceViewersConfig();
     const lsKey = key ? `viewers_config_${key}` : 'viewers_config_default';
     try {
-        localStorage.setItem(lsKey, JSON.stringify(cfg));
+        window.lsSafeSet(lsKey, JSON.stringify(cfg));
     } catch (_) {}
     if (writeToDisk && typeof window.writeAgentFileToDisk === 'function') {
         const isWebDav = window.rootHandle && window.rootHandle.isWebDAV;
@@ -105,8 +105,8 @@ function saveViewerFilesState(filesMap) {
     const wsKey = getWorkspaceViewersKey();
     const lsKey = wsKey ? `viewer_files_${wsKey}` : 'viewer_files_json';
     try {
-        localStorage.setItem(lsKey, JSON.stringify(filesMap));
-        if (!wsKey) localStorage.setItem('viewer_files_json', JSON.stringify(filesMap));
+        window.lsSafeSet(lsKey, JSON.stringify(filesMap));
+        if (!wsKey) window.lsSafeSet('viewer_files_json', JSON.stringify(filesMap));
     } catch (_) {}
 }
 
@@ -140,12 +140,12 @@ function loadDeletedViewerNames() {
 function markViewerDeleted(id) {
     const list = loadDeletedViewerNames();
     if (!list.includes(id)) list.push(id);
-    try { localStorage.setItem('viewer_deleted_names', JSON.stringify(list)); } catch (_) {}
+    try { window.lsSafeSet('viewer_deleted_names', JSON.stringify(list)); } catch (_) {}
 }
 
 function unmarkViewerDeleted(id) {
     const list = loadDeletedViewerNames().filter(n => n !== id);
-    try { localStorage.setItem('viewer_deleted_names', JSON.stringify(list)); } catch (_) {}
+    try { window.lsSafeSet('viewer_deleted_names', JSON.stringify(list)); } catch (_) {}
 }
 
 function wasViewerEverDeleted(id) {
@@ -163,7 +163,7 @@ function loadGithubViewerState() {
 }
 
 function saveGithubViewerState(state) {
-    try { localStorage.setItem('viewer_github_state', JSON.stringify(state)); } catch (_) {}
+    try { window.lsSafeSet('viewer_github_state', JSON.stringify(state)); } catch (_) {}
 }
 
 function rememberGithubViewer(fileKey, file) {

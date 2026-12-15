@@ -91,10 +91,10 @@ function reloadModelsFromStorage() {
 
 function saveModels() {
     ensureModelUuids();
-    localStorage.setItem('models_json', JSON.stringify(MODEL_PROVIDERS));
+    window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
     if (typeof rootHandle !== 'undefined' && rootHandle && rootHandle.isWebDAV && typeof wsStorageName === 'function') {
         const wsKey = wsStorageName(rootHandle);
-        if (wsKey) localStorage.setItem(`models_${wsKey}`, JSON.stringify(MODEL_PROVIDERS));
+        if (wsKey) window.lsSafeSet(`models_${wsKey}`, JSON.stringify(MODEL_PROVIDERS));
     }
     registerModelsVirtualFile();
     writeAgentFileToDisk(MODELS_FILE, modelsFileContent());
@@ -253,10 +253,10 @@ function setSelectedModel(providerName, modelName) {
     const entry = findModelEntryFlexible(providerName, modelName);
     if (!entry) return;
     const val = `${entry.providerName}::${entry.name}`;
-    localStorage.setItem('selected_model', val);
+    window.lsSafeSet('selected_model', val);
     if (typeof rootHandle !== 'undefined' && rootHandle && rootHandle.isWebDAV && typeof wsStorageName === 'function') {
         const wsKey = wsStorageName(rootHandle);
-        if (wsKey) localStorage.setItem(`selected_model_${wsKey}`, val);
+        if (wsKey) window.lsSafeSet(`selected_model_${wsKey}`, val);
     }
     if (typeof state !== 'undefined' && state && state.activeSessionId && state.sessions && state.sessions[state.activeSessionId]) {
         state.sessions[state.activeSessionId].selectedModel = { providerName: entry.providerName, modelName: entry.name };
@@ -318,10 +318,10 @@ function setReasoningEffort(value) {
     const valid = REASONING_EFFORTS.includes(value)
         || (typeof getEffortOptions === 'function' && getEffortOptions().options.some(o => o.value === value && o.available));
     if (!valid) value = 'Default';
-    localStorage.setItem('reasoning_effort', value);
+    window.lsSafeSet('reasoning_effort', value);
     if (typeof rootHandle !== 'undefined' && rootHandle && rootHandle.isWebDAV && typeof wsStorageName === 'function') {
         const wsKey = wsStorageName(rootHandle);
-        if (wsKey) localStorage.setItem(`reasoning_effort_${wsKey}`, value);
+        if (wsKey) window.lsSafeSet(`reasoning_effort_${wsKey}`, value);
     }
     renderEffortDropdown();
 }
@@ -348,7 +348,7 @@ function getRequestCharCaps() {
     try { const raw = localStorage.getItem('request_char_limits'); const obj = raw ? JSON.parse(raw) : {}; return obj && typeof obj === 'object' ? obj : {}; } catch (_) { return {}; }
 }
 function getLearnedRequestCharLimit(providerName, modelName) { return getRequestCharCaps()[`${providerName || ''}::${modelName || ''}`] || 0; }
-function setLearnedRequestCharLimit(providerName, modelName, n) { const caps = getRequestCharCaps(); caps[`${providerName || ''}::${modelName || ''}`] = n; localStorage.setItem('request_char_limits', JSON.stringify(caps)); }
+function setLearnedRequestCharLimit(providerName, modelName, n) { const caps = getRequestCharCaps(); caps[`${providerName || ''}::${modelName || ''}`] = n; window.lsSafeSet('request_char_limits', JSON.stringify(caps)); }
 function getRequestCharLimit(providerName, modelName) { const learned = getLearnedRequestCharLimit(providerName, modelName); return learned ? Math.floor(learned * 0.95) : (parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0); }
 
 function getSupportedEfforts(providerName, modelName) {
@@ -359,7 +359,7 @@ function getSupportedEfforts(providerName, modelName) {
 function setSupportedEfforts(providerName, modelName, levels) {
     const caps = getEffortCaps();
     caps[`${providerName || ''}::${modelName || ''}`] = levels;
-    localStorage.setItem('reasoning_effort_caps', JSON.stringify(caps));
+    window.lsSafeSet('reasoning_effort_caps', JSON.stringify(caps));
 }
 
 function clearSupportedEfforts(providerName, modelName) {
@@ -367,7 +367,7 @@ function clearSupportedEfforts(providerName, modelName) {
     const key = `${providerName || ''}::${modelName || ''}`;
     if (key in caps) {
         delete caps[key];
-        localStorage.setItem('reasoning_effort_caps', JSON.stringify(caps));
+        window.lsSafeSet('reasoning_effort_caps', JSON.stringify(caps));
         return true;
     }
     return false;
@@ -562,10 +562,10 @@ function ensureModelAndUISynced(sessionId) {
 
     // Re-align storage and session with canonical model metadata
     const val = `${targetEntry.providerName}::${targetEntry.name}`;
-    localStorage.setItem('selected_model', val);
+    window.lsSafeSet('selected_model', val);
     if (typeof rootHandle !== 'undefined' && rootHandle && rootHandle.isWebDAV && typeof wsStorageName === 'function') {
         const wsKey = wsStorageName(rootHandle);
-        if (wsKey) localStorage.setItem(`selected_model_${wsKey}`, val);
+        if (wsKey) window.lsSafeSet(`selected_model_${wsKey}`, val);
     }
 
     if (sid && typeof state !== 'undefined' && state.sessions && state.sessions[sid]) {

@@ -51,16 +51,16 @@ function closeWorkspace() {
     if (!wasReadOnly && rootHandle.isWebDAV && typeof AppConfig !== 'undefined' && AppConfig.get('webdav-sync-agent') !== 'true') {
         const wsKey = wsStorageName(rootHandle);
         try {
-            if (AppConfig._data) localStorage.setItem(`app_config_${wsKey}`, JSON.stringify(AppConfig._data));
-            if (typeof MODEL_PROVIDERS !== 'undefined') localStorage.setItem(`models_${wsKey}`, JSON.stringify(MODEL_PROVIDERS));
-            if (typeof MODE_PROMPTS !== 'undefined') localStorage.setItem(`mode_prompts_${wsKey}`, JSON.stringify(MODE_PROMPTS));
+            if (AppConfig._data) window.lsSafeSet(`app_config_${wsKey}`, JSON.stringify(AppConfig._data));
+            if (typeof MODEL_PROVIDERS !== 'undefined') window.lsSafeSet(`models_${wsKey}`, JSON.stringify(MODEL_PROVIDERS));
+            if (typeof MODE_PROMPTS !== 'undefined') window.lsSafeSet(`mode_prompts_${wsKey}`, JSON.stringify(MODE_PROMPTS));
             if (typeof getWorkspaceToolsConfig === 'function') {
                 const cfg = getWorkspaceToolsConfig();
-                if (cfg) localStorage.setItem(`tools_config_${wsKey}`, JSON.stringify(cfg));
+                if (cfg) window.lsSafeSet(`tools_config_${wsKey}`, JSON.stringify(cfg));
             }
             if (typeof getWorkspaceViewersConfig === 'function') {
                 const vcfg = getWorkspaceViewersConfig();
-                if (vcfg) localStorage.setItem(`viewers_config_${wsKey}`, JSON.stringify(vcfg));
+                if (vcfg) window.lsSafeSet(`viewers_config_${wsKey}`, JSON.stringify(vcfg));
             }
         } catch(e) {}
     }
@@ -854,7 +854,7 @@ async function runSyncWorkspace(silent = true) {
           if (cText) {
            const c = JSON.parse(cText);
            AppConfig._data = { ...CONFIG_DEFAULTS, ...c };
-           localStorage.setItem('app_config_json', JSON.stringify(AppConfig._data));
+           window.lsSafeSet('app_config_json', JSON.stringify(AppConfig._data));
           }
          } catch(e) {}
         }
@@ -952,7 +952,7 @@ function saveRecentFolders(folders) {
             }
         }
     }
-    localStorage.setItem('recent_folders_json', JSON.stringify(keep));
+    window.lsSafeSet('recent_folders_json', JSON.stringify(keep));
     if (typeof window.remoteSyncCatalogDiff === 'function') {
         window.remoteSyncCatalogDiff(keep);
     }
@@ -1002,6 +1002,13 @@ async function setWorkspace(handle, opts = {}) {
     }
     ensureCatalogEntry(handle);
     rootHandle = handle;
+    // Record this workspace as most-recently-used for storage_guard's LRU, then
+    // let it reclaim space if we are past the eviction threshold. Fire-and-forget:
+    // eviction must never block or fail a workspace open.
+    if (typeof window.noteWorkspaceScopeUsed === 'function') {
+        window.noteWorkspaceScopeUsed(wsStorageName(handle));
+        Promise.resolve().then(() => window.maybeEnforceStorageBudget?.()).catch(() => {});
+    }
     if (!isReopen && typeof window.remoteAcquireWorkspaceLease === 'function') {
         await window.remoteAcquireWorkspaceLease(currentWsName());
     }
@@ -1175,7 +1182,7 @@ async function syncAgentFilesWithWorkspace() {
             } else {
                 AppConfig._data = { ...CONFIG_DEFAULTS };
             }
-            localStorage.setItem('app_config_json', JSON.stringify(AppConfig._data));
+            window.lsSafeSet('app_config_json', JSON.stringify(AppConfig._data));
 
             const wsModelsKey = `models_${wsKey}`;
             const storedModels = localStorage.getItem(wsModelsKey);
@@ -1184,7 +1191,7 @@ async function syncAgentFilesWithWorkspace() {
                 if (isValidProvidersShape(p)) {
                     MODEL_PROVIDERS = p;
                     ensureModelUuids();
-                    localStorage.setItem('models_json', JSON.stringify(MODEL_PROVIDERS));
+                    window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
                 }
             }
 
@@ -1194,7 +1201,7 @@ async function syncAgentFilesWithWorkspace() {
                 MODE_PROMPTS = JSON.parse(storedPrompts);
                 if (MODE_PROMPTS.system === undefined) MODE_PROMPTS.system = seedDefaultModePrompts().system;
                 if (typeof upgradeLegacyModePrompts === 'function') upgradeLegacyModePrompts(MODE_PROMPTS);
-                localStorage.setItem('mode_prompts_json', JSON.stringify(MODE_PROMPTS));
+                window.lsSafeSet('mode_prompts_json', JSON.stringify(MODE_PROMPTS));
             }
 
             const wsToolsKey = `tools_config_${wsKey}`;
@@ -1289,7 +1296,7 @@ async function syncAgentFilesWithWorkspace() {
                 if (isValidProvidersShape(p)) {
                     MODEL_PROVIDERS = p; 
                     ensureModelUuids();
-                    localStorage.setItem('models_json', JSON.stringify(MODEL_PROVIDERS));
+                    window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
                 }
             } catch(e) {}
         } else {
@@ -1301,7 +1308,7 @@ async function syncAgentFilesWithWorkspace() {
             try {
                 const c = JSON.parse(cText);
                 AppConfig._data = { ...CONFIG_DEFAULTS, ...c };
-                localStorage.setItem('app_config_json', JSON.stringify(AppConfig._data));
+                window.lsSafeSet('app_config_json', JSON.stringify(AppConfig._data));
             } catch(e) {}
         } else {
             await writeAgentFileToDisk(CONFIG_FILE, configFileText());
@@ -1366,7 +1373,7 @@ async function syncAgentFilesWithWorkspace() {
         for (const mode of upgradeLegacyModePrompts(MODE_PROMPTS)) {
             await writeAgentFileToDisk(MODE_PROMPT_FILES[mode], promptFileContent(mode));
         }
-        localStorage.setItem('mode_prompts_json', JSON.stringify(MODE_PROMPTS));
+        window.lsSafeSet('mode_prompts_json', JSON.stringify(MODE_PROMPTS));
 
         let tDir = null;
         try {

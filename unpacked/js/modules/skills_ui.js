@@ -45,7 +45,7 @@
     function saveImportState() {
         const wsKey = getWsKey();
         const lsKey = wsKey ? `skills_import_state_${wsKey}` : 'skills_import_state';
-        try { localStorage.setItem(lsKey, JSON.stringify(_importState || {})); } catch (_) {}
+        try { window.lsSafeSet(lsKey, JSON.stringify(_importState || {})); } catch (_) {}
     }
 
     // --- Hashing ---

@@ -365,7 +365,7 @@ window.resizePrompt = resizePrompt;
 
 // --- saveModePrompts.js ---
 function saveModePrompts() {
-    localStorage.setItem('mode_prompts_json', JSON.stringify(MODE_PROMPTS));
+    window.lsSafeSet('mode_prompts_json', JSON.stringify(MODE_PROMPTS));
     registerPromptsVirtualFile();
     for (const mode of PROMPT_MODE_ORDER) {
         writeAgentFileToDisk(MODE_PROMPT_FILES[mode], promptFileContent(mode));
@@ -559,7 +559,7 @@ function setMode(mode) {
         }
     }
 
-    try { localStorage.setItem('last_mode', mode); } catch(e) {}
+    try { window.lsSafeSet('last_mode', mode); } catch(e) {}
 
     if (isActualChange) {
         const s = state.sessions[state.activeSessionId];

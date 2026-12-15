@@ -46,7 +46,7 @@ function saveWorkspaceToolsState(wsKey, config, writeToDisk = true) {
     const cfg = config || getWorkspaceToolsConfig();
     const lsKey = key ? `tools_config_${key}` : 'tools_config_default';
     try {
-        localStorage.setItem(lsKey, JSON.stringify(cfg));
+        window.lsSafeSet(lsKey, JSON.stringify(cfg));
     } catch (e) {}
     if (writeToDisk && typeof window.writeAgentFileToDisk === 'function') {
         const isWebDav = window.rootHandle && window.rootHandle.isWebDAV;
@@ -648,7 +648,7 @@ window.loadToolFilesState = loadToolFilesState;
 function markToolDeleted(name) {
     const list = loadDeletedToolNames();
     if (!list.includes(name)) list.push(name);
-    localStorage.setItem('tool_deleted_names', JSON.stringify(list));
+    window.lsSafeSet('tool_deleted_names', JSON.stringify(list));
 }
 
 // --- AST_EXPORTS_START ---
@@ -912,9 +912,9 @@ window.restoreAgentFile = restoreAgentFile;
 function saveToolFilesState(filesMap) {
     const wsKey = getWorkspaceToolsKey();
     const lsKey = wsKey ? `tool_files_${wsKey}` : 'tool_files_json';
-    localStorage.setItem(lsKey, JSON.stringify(filesMap));
+    window.lsSafeSet(lsKey, JSON.stringify(filesMap));
     if (!wsKey) {
-        localStorage.setItem('tool_files_json', JSON.stringify(filesMap));
+        window.lsSafeSet('tool_files_json', JSON.stringify(filesMap));
     }
 }
 
@@ -1011,7 +1011,7 @@ window.toolNameFromPath = toolNameFromPath;
 // --- unmarkToolDeleted.js ---
 function unmarkToolDeleted(name) {
     const list = loadDeletedToolNames().filter(n => n !== name);
-    localStorage.setItem('tool_deleted_names', JSON.stringify(list));
+    window.lsSafeSet('tool_deleted_names', JSON.stringify(list));
 }
 
 // --- AST_EXPORTS_START ---

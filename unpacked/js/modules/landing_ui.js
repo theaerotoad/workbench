@@ -803,7 +803,7 @@ function landingBindEvents() {
     if (backdrop) backdrop.addEventListener('click', () => document.body.classList.remove('landing-sidebar-open'));
     const closeWelcome = document.getElementById('closeWelcomeBtn');
     if (closeWelcome) closeWelcome.addEventListener('click', () => {
-        try { localStorage.setItem(LANDING_WELCOME_KEY, '1'); } catch (err) { /* private mode */ }
+        try { window.lsSafeSet(LANDING_WELCOME_KEY, '1'); } catch (err) { /* private mode */ }
         document.body.classList.add('landing-no-welcome');
         document.body.classList.remove('landing-welcome-open');
     });

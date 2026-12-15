@@ -431,9 +431,9 @@ window.refreshPermBanner = refreshPermBanner;
 function saveToolLockState(state) {
     const wsKey = typeof window.getWorkspaceToolsKey === 'function' ? window.getWorkspaceToolsKey() : null;
     const lsKey = wsKey ? `tool_lock_state_${wsKey}` : 'tool_lock_state';
-    try { localStorage.setItem(lsKey, JSON.stringify(state)); } catch(e) {}
+    try { window.lsSafeSet(lsKey, JSON.stringify(state)); } catch(e) {}
     if (!wsKey) {
-        try { localStorage.setItem('tool_lock_state', JSON.stringify(state)); } catch(e) {}
+        try { window.lsSafeSet('tool_lock_state', JSON.stringify(state)); } catch(e) {}
     }
     if (typeof window.getWorkspaceToolsConfig === 'function' && typeof window.saveWorkspaceToolsState === 'function') {
         const cfg = window.getWorkspaceToolsConfig();
@@ -450,9 +450,9 @@ window.saveToolLockState = saveToolLockState;
 function saveToolPermState(state) {
     const wsKey = typeof window.getWorkspaceToolsKey === 'function' ? window.getWorkspaceToolsKey() : null;
     const lsKey = wsKey ? `tool_perm_state_${wsKey}` : 'tool_perm_state';
-    try { localStorage.setItem(lsKey, JSON.stringify(state)); } catch(e) {}
+    try { window.lsSafeSet(lsKey, JSON.stringify(state)); } catch(e) {}
     if (!wsKey) {
-        try { localStorage.setItem('tool_perm_state', JSON.stringify(state)); } catch(e) {}
+        try { window.lsSafeSet('tool_perm_state', JSON.stringify(state)); } catch(e) {}
     }
     if (typeof window.getWorkspaceToolsConfig === 'function' && typeof window.saveWorkspaceToolsState === 'function') {
         const cfg = window.getWorkspaceToolsConfig();
