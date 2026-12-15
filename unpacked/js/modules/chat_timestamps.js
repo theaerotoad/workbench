@@ -56,7 +56,10 @@ function buildMsgStampHTML(opts = {}) {
             parts.push(`<span class="msg-stamp-model" title="${esc(opts.model)}${opts.provider ? ' @ ' + esc(opts.provider) : ''}">${esc(shortModelName(opts.model))}</span>`);
         }
         if (opts.reason && typeof window.reasonIconFor === 'function') {
-            parts.push(`<span class="msg-stamp-reason" title="finish_reason: ${esc(opts.reason)}"><span class="icon" style="font-size:10px;">${window.reasonIconFor(opts.reason)}</span></span>`);
+            // Tooltip spells the reason out in human terms ("EOS stop") while
+            // still naming the raw finish_reason, so the icon stays decodable.
+            const label = (typeof window.reasonLabelFor === 'function') ? window.reasonLabelFor(opts.reason) : String(opts.reason);
+            parts.push(`<span class="msg-stamp-reason" title="${esc(label)} (finish_reason: ${esc(opts.reason)})"><span class="icon" style="font-size:10px;">${window.reasonIconFor(opts.reason)}</span></span>`);
         }
     } else {
         if (!opts.tstart) return '';
@@ -232,6 +235,13 @@ function applyMessageTimestamps() {
             reason: meta && meta.reason
         });
     });
+
+    // 3. Drop the labelled finish_reason pill from restored stats rows. It was
+    //    removed from newly rendered rows (the stamp's icon + tooltip now covers
+    //    it), but .gen-stats-row is persisted verbatim in chatHTML, so sessions
+    //    saved before that change would keep showing "EOS stop". Only <span>
+    //    pills are removed — the Continue control is a <button> and must live.
+    chatEl.querySelectorAll('span.gen-stat-pill[class*="reason-"]').forEach(el => el.remove());
 
     // Re-derive every relative day label against today's clock. Persisted
     // chatHTML carries labels rendered whenever that turn finished, so a session

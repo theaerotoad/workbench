@@ -919,14 +919,22 @@ html.theme-light body.has-custom-bg .tool-args-content {
     border-top: 1px solid var(--border); font-size: 11px;
     color: var(--dim); min-height: 24px;
 }
+/* Plain stat readouts (tk/s, subagent tokens) are flat text — no box. The
+   transparent 1px border is kept so they stay the same height as the bordered
+   buttons in the same flex row and don't shift the baseline. */
 .gen-stat-pill {
     display: inline-flex; align-items: center; gap: 4px;
-    background: var(--bg-input, #1a1a1d); border: 1px solid var(--border);
-    border-radius: 4px; padding: 2px 7px; font-size: 11px;
+    background: none; border: 1px solid transparent;
+    border-radius: 4px; padding: 2px 4px; font-size: 11px;
     font-weight: 500; font-family: var(--font-mono);
     line-height: 1.4; box-sizing: border-box; color: var(--dim);
 }
-button.gen-stat-pill { cursor: pointer; color: var(--fg); margin: 0; }
+/* Only real controls keep a box, so "clickable" stays visibly clickable. */
+button.gen-stat-pill {
+    cursor: pointer; color: var(--fg); margin: 0;
+    background: var(--bg-input, #1a1a1d); border-color: var(--border);
+    padding: 2px 7px;
+}
 button.gen-stat-pill:hover { background: var(--bg-hover); border-color: var(--border-highlight); color: #fff; }
 /* The action row itself stays laid out and fully opaque; only its buttons
    fade. That lets the per-message stamp (which now lives in this same row)

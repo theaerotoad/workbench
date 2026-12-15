@@ -1440,9 +1440,6 @@ function renderGenStats(sessionId) {
     }
     gen.genTks = tks;
 
-    const reasonIcon = reasonIconFor(gen.genFinishReason);
-    const reasonLabel = reasonLabelFor(gen.genFinishReason);
-
     const saTokCount = Number(gen.subagentTokens) || 0;
     gen.subagentTokens = 0;
     const saTokLabel = saTokCount >= 1000000
@@ -1452,15 +1449,16 @@ function renderGenStats(sessionId) {
         ? `<span class="gen-stat-pill subagent-tokens" title="Total tokens used by subagents during this turn"><span class="icon" style="font-size:11px;">account_tree</span>+Subagents: ${saTokLabel} tok</span>`
         : '';
 
+    // The finish_reason pill was dropped: the per-message stamp already carries a
+    // reason icon with a tooltip, so the labelled pill was redundant clutter.
     const tksPill = tks ? `<span class="gen-stat-pill tks"><span class="icon" style="font-size:11px;">speed</span>${tks} tk/s</span>` : '';
-    const reasonPill = `<span class="gen-stat-pill reason-null"><span class="icon" style="font-size:11px;">${reasonIcon}</span>${reasonLabel}</span>`;
     const elapsedStr = formatDurationShort(elapsed);
     const continueBtn = gen.genFinishReason === 'abort' || gen.genFinishReason === 'error' || gen.genFinishReason === 'stop'
         ? `<button class="gen-stat-pill reason-tool_calls gen-continue-btn" style="cursor:pointer;" onclick="window.continueTask()" title="Continue generation"><span class="icon" style="font-size:11px;">play_arrow</span>Continue</button>`
         : '';
 
     if (sid !== state.activeSessionId) {
-        print(`${tksPill}${subagentPill}${reasonPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`, 'gen-stats-row', sid);
+        print(`${tksPill}${subagentPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`, 'gen-stats-row', sid);
         gen.currentAssistantDiv = null;
         return;
     }
@@ -1469,13 +1467,13 @@ function renderGenStats(sessionId) {
     if (targetDiv) {
         const statsRow = document.createElement('div');
         statsRow.className = 'gen-stats-row';
-        statsRow.innerHTML = `${tksPill}${subagentPill}${reasonPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`;
+        statsRow.innerHTML = `${tksPill}${subagentPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`;
         moveCopyActionIntoStatsRow(targetDiv, statsRow);
         targetDiv.appendChild(statsRow);
     } else {
         const statsRow = document.createElement('div');
         statsRow.className = 'gen-stats-row log-entry';
-        statsRow.innerHTML = `${tksPill}${subagentPill}${reasonPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`;
+        statsRow.innerHTML = `${tksPill}${subagentPill}${continueBtn}<span class="dim">· ${elapsedStr}</span>`;
         term.appendChild(statsRow);
     }
     smartScroll();

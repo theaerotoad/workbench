@@ -646,7 +646,7 @@ html.theme-light #chat>.log-entry.md-content.mode-plan,html.theme-light #chat>.l
 html.theme-light #chat>.log-entry.md-content.mode-ask,html.theme-light #chat>.log-entry.md-content[data-mode="ask"]{border-color:rgba(59,130,246,.45);box-shadow:0 2px 8px rgba(0,0,0,.06),0 0 0 1px rgba(59,130,246,.15)}
 html.theme-light #chat>.log-entry.md-content.mode-code,html.theme-light #chat>.log-entry.md-content[data-mode="code"]{border-color:rgba(34,197,94,.45);box-shadow:0 2px 8px rgba(0,0,0,.06),0 0 0 1px rgba(34,197,94,.15)}
 html.theme-light .chat-bubble { background: transparent; border: none; box-shadow: none; color: var(--fg); }
-html.theme-light .gen-stat-pill { background: #ffffff; border-color: rgba(0,0,0,0.12); color: var(--dim); }
+html.theme-light button.gen-stat-pill { background: #ffffff; border-color: rgba(0,0,0,0.12); color: var(--dim); }
 html.theme-light .code-box { background: var(--bg-input); border-color: var(--border); }
 html.theme-light .code-box pre, html.theme-light .code-box code { color: var(--fg); }
 html.theme-light .code-box .btn-copy-code, html.theme-light .code-box .tool-badge { color: var(--dim); }
