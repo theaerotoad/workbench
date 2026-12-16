@@ -2,35 +2,59 @@
 function defineMonacoThemes() {
     if (!MONACO || !MONACO.editor || !MONACO.editor.defineTheme) return;
     const accent = currentAccent();
-    const isLight = document.documentElement.classList.contains('theme-light');
+    const cls = document.documentElement.classList;
+    /* Three-way palette instead of an isLight boolean, so a third theme can
+       never silently fall through to dark. Medium is a dark-variant theme: it
+       keeps base 'vs-dark' (light text) and only re-points the surfaces to the
+       brown ramp used by styles/theme-medium.css. The rules[] syntax hues are
+       One-Dark and mostly still clear 3:1 on brown, but two do not — those are
+       lifted per-theme via kw/cm below rather than shared.
+       bg/fg/hl/sel/line/ws mirror --bg-main/--fg/--bg-panel/--bg-card, and keep
+       dark's DIRECTION: line-highlight, selection and whitespace all sit ABOVE
+       the editor background, never below it.
+       `kw`/`cm` are the two One-Dark syntax hues that fall below 3:1 once the
+       background rises to brown (keyword 2.89:1, comment 1.93:1) — they are
+       lifted here, hue preserved (286deg -> 287deg, 232deg -> 231deg). The rest
+       of the One-Dark set still clears 3:1 on brown and is left untouched. */
+    const pal = cls.contains('theme-medium')
+        ? { base: 'vs-dark', bg: '#554b41', fg: '#f4efea', hl: '#5c5147', sel: '#6b6053',
+            line: '#a89b8c', ws: '#6b6053', kw: 'cc86e0', cm: '9da0b2' }
+        : cls.contains('theme-light')
+        ? { base: 'vs', bg: '#ffffff', fg: '#1e1e24', hl: '#f0f0f4', sel: '#e0e0e6',
+            line: '#a0a0b0', ws: '#e0e0e6', kw: 'c678dd', cm: '737791' }
+        : { base: 'vs-dark', bg: '#0e0e10', fg: '#dcdfe7', hl: '#17171a', sel: '#2e2e2e',
+            line: '#5a5a5a', ws: '#2e2e2e', kw: 'c678dd', cm: '737791' };
     MONACO.editor.defineTheme('agent2-dark', {
-        base: isLight ? 'vs' : 'vs-dark',
+        base: pal.base,
         inherit: true,
         rules: [
-            { token: '', background: isLight ? 'ffffff' : '0e0e10', foreground: isLight ? '1e1e24' : 'dcdfe7' },
-            { token: 'keyword', foreground: 'c678dd', fontStyle: 'bold' },
+            { token: '', background: pal.bg.slice(1), foreground: pal.fg.slice(1) },
+            { token: 'keyword', foreground: pal.kw, fontStyle: 'bold' },
             { token: 'string', foreground: '98c379' },
             { token: 'number', foreground: 'd19a66' },
-            { token: 'comment', foreground: '737791', fontStyle: 'italic' },
+            { token: 'comment', foreground: pal.cm, fontStyle: 'italic' },
             { token: 'type', foreground: 'e5c07b' },
             { token: 'function', foreground: '61afef' },
-            { token: 'identifier', foreground: isLight ? '1e1e24' : 'dcdfe7' }
+            { token: 'identifier', foreground: pal.fg.slice(1) }
         ],
         colors: {
-            'editor.background': isLight ? '#ffffff' : '#0e0e10',
-            'editor.foreground': isLight ? '#1e1e24' : '#dcdfe7',
-            'editor.lineHighlightBackground': isLight ? '#f0f0f4' : '#17171a',
-            'editor.selectionBackground': isLight ? '#e0e0e6' : '#2e2e2e',
+            'editor.background': pal.bg,
+            'editor.foreground': pal.fg,
+            'editor.lineHighlightBackground': pal.hl,
+            'editor.selectionBackground': pal.sel,
             'editorCursor.foreground': accent,
-            'editorWhitespace.foreground': isLight ? '#e0e0e6' : '#2e2e2e',
-            'editorLineNumber.foreground': isLight ? '#a0a0b0' : '#5a5a5a',
+            'editorWhitespace.foreground': pal.ws,
+            'editorLineNumber.foreground': pal.line,
             'editorLineNumber.activeForeground': accent,
-            'editorGutter.background': isLight ? '#ffffff' : '#0e0e10',
-            'minimap.background': isLight ? '#ffffff' : '#0e0e10',
+            'editorGutter.background': pal.bg,
+            'minimap.background': pal.bg,
             'diffEditor.insertedTextBackground': '#98c37922',
             'diffEditor.removedTextBackground': '#e06c7522'
         }
     });
+    /* Name stays 'agent2-dark' in all three themes — consumers at :97 and :191
+       create their editors with it, so only re-running this function (which
+       applyTheme() does) is needed when the theme flips. */
     MONACO.editor.setTheme('agent2-dark');
 }
 

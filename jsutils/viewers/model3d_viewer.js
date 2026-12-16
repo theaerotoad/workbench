@@ -124,6 +124,10 @@ async function mount(root, api) {
             background: rgba(15, 17, 22, 0.72); color: var(--fg); z-index: 10; padding: 20px; text-align: center;
         }
         html.theme-light .m3d-overlay { background: rgba(245, 247, 250, 0.8); }
+        /* The dark default above is a cold near-black rgba, which reads as navy
+           film inside warm brown chrome. medium is a dark-variant theme, so it
+           inherits dark's branch — but it needs its own warm veil. */
+        html.theme-medium .m3d-overlay { background: rgba(51, 45, 39, 0.72); }
         .m3d-overlay.hidden { display: none; }
         .m3d-overlay-card {
             max-width: 480px; padding: 14px 18px; border-radius: 8px;
@@ -154,6 +158,14 @@ async function mount(root, api) {
         html.theme-light .m3d-anim-bar,
         html.theme-light .m3d-hint {
             background: rgba(255, 255, 255, 0.86);
+        }
+        /* Floating chips, so RAISED above the field (rgb(92,81,71) is
+           --bg-panel), matching dark's rgba(18,20,26,.78) on a #0e0e10 ground.
+           A darker-than-field chip here would read as a hole. */
+        html.theme-medium .m3d-stats,
+        html.theme-medium .m3d-anim-bar,
+        html.theme-medium .m3d-hint {
+            background: rgba(92, 81, 71, 0.85);
         }
         .m3d-badge {
             padding: 1px 6px; border-radius: 3px; font-weight: 700; font-size: 10px;
@@ -279,8 +291,17 @@ async function mount(root, api) {
 
     function applySceneTheme() {
         if (!scene) return;
-        const light = isLightTheme();
-        scene.background = new THREE.Color(light ? 0xf1f5f9 : 0x14171f);
+        // Three-way: the WebGL clear colour is baked into the framebuffer, so
+        // the CSS tokens cannot reach it — without the medium arm the 3D
+        // viewport keeps dark theme's navy 0x14171f inside brown chrome.
+        // 0x4e453d sits just under --bg-main (#554b41), so the canvas reads as
+        // a recessed viewport rather than a raised card, and model silhouettes
+        // keep their edge against the surrounding chrome.
+        const cls = document.documentElement.classList;
+        const bg = cls.contains("theme-medium")
+            ? 0x4e453d
+            : (isLightTheme() ? 0xf1f5f9 : 0x14171f);
+        scene.background = new THREE.Color(bg);
         if (gridHelper) rebuildHelpers();
     }
 

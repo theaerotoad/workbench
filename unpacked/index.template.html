@@ -31,6 +31,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
     <link id="modern-theme" rel="stylesheet" href="./styles/modern-theme.css">
+    <link id="style-medium" rel="stylesheet" href="./styles/theme-medium.css">
     <link id="mobile-overrides" rel="stylesheet" href="./styles/mobile-overrides.css">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/katex.min.css" crossorigin="anonymous">
     <script src="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/katex.min.js" crossorigin="anonymous"></script>
@@ -416,6 +417,7 @@
                                     <label for="settings-ui-theme">Color Theme</label>
                                     <select id="settings-ui-theme">
                                         <option value="dark">Dark</option>
+                                        <option value="medium">Medium</option>
                                         <option value="light">Light</option>
                                     </select>
                                 </div>
@@ -1075,7 +1077,9 @@
                     <span class="sidebar-badge" id="changes-count">0</span>
                 </div>
 
-                <div class="sidebar-nav-tab" id="btn-theme-toggle" style="margin-top: auto;" title="Toggle Light/Dark Theme">
+                <!-- title is replaced at runtime by applyTheme() with the NEXT
+                     theme in the dark -> medium -> light cycle. -->
+                <div class="sidebar-nav-tab" id="btn-theme-toggle" style="margin-top: auto;" title="Switch to Medium Theme">
                     <span class="icon" id="theme-toggle-icon" style="font-size: 18px;">light_mode</span>
                 </div>
 

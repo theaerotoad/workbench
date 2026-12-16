@@ -1066,8 +1066,14 @@ const btnThemeToggle = document.getElementById('btn-theme-toggle');
 if (btnThemeToggle) {
     btnThemeToggle.addEventListener('click', (e) => {
         e.stopPropagation();
+        // Three-state cycle: dark -> medium -> light -> dark. The order lives
+        // in THEMES (js/constants.js); fall back to a local copy so the button
+        // still cycles if constants.js somehow has not evaluated.
+        const ORDER = (typeof THEMES !== 'undefined' && THEMES && THEMES.length)
+            ? THEMES : ['dark', 'medium', 'light'];
         const curTheme = AppConfig.get('ui-theme', 'dark');
-        const nextTheme = curTheme === 'light' ? 'dark' : 'light';
+        const idx = ORDER.indexOf(curTheme);
+        const nextTheme = ORDER[(idx + 1) % ORDER.length];
         AppConfig.set('ui-theme', nextTheme);
         applyTheme();
         const themeSelect = document.getElementById('settings-ui-theme');

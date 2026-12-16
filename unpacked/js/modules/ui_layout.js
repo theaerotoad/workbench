@@ -36,24 +36,48 @@ window.applyImgTransform = applyImgTransform;
 function applyTheme() {
     const hex = currentAccent();
     const root = document.documentElement;
-    const theme = AppConfig.get('ui-theme', 'dark');
-    root.style.colorScheme = theme;
-    if (theme === 'light') {
-        root.classList.add('theme-light');
-    } else {
-        root.classList.remove('theme-light');
-    }
-    root.style.setProperty('--primary', hex);
+    const theme = normalizeTheme(AppConfig.get('ui-theme', 'dark'));
+    root.style.colorScheme = themeColorScheme(theme);
+    // Toggle both classes rather than add/remove-ing one, so switching
+    // dark -> medium -> light can never leave a stale theme class behind.
+    root.classList.toggle('theme-light', theme === 'light');
+    root.classList.toggle('theme-medium', theme === 'medium');
+    root.style.setProperty('--primary', themeAccentFill(hex, theme));
     root.style.setProperty('--primary-rgb', hexToRgbTriplet(hex));
-    root.style.setProperty('--primary-2', shadeHex(hex, 0.82));
+    root.style.setProperty('--primary-2', themeAccentHover(hex, theme));
+    if (theme === 'medium') {
+        // Two accent roles exist, and the raw accent only works for one of
+        // them on brown. --primary stays the FILL; the text tone and the ink
+        // that sits on a fill are derived here because an inline style on
+        // <html> outranks every stylesheet, so theme-medium.css could not set
+        // these itself. Mirrored in main_2.js for the pre-paint pass.
+        root.style.setProperty('--primary-text', themeAccentText(hex, theme));
+        root.style.setProperty('--on-accent', themeOnAccentInk(hex, theme));
+    } else {
+        // Drop any medium override so dark/light read the stylesheet values.
+        root.style.removeProperty('--primary-text');
+        root.style.removeProperty('--on-accent');
+    }
     defineMonacoThemes();
+    // Icon shows the theme you are IN; the title advertises the one you get
+    // by clicking, i.e. the next entry in THEMES (dark -> medium -> light).
+    const NEXT_TITLE = { dark: 'Switch to Medium Theme', medium: 'Switch to Light Theme', light: 'Switch to Dark Theme' };
+    const ICON = { dark: 'light_mode', medium: 'brightness_medium', light: 'dark_mode' };
     const themeIcon = document.getElementById('theme-toggle-icon');
     if (themeIcon) {
-        themeIcon.textContent = theme === 'light' ? 'dark_mode' : 'light_mode';
+        // 'brightness_medium' is in the Material Symbols Outlined variable
+        // family loaded from fonts.googleapis.com (index.template.html:16).
+        // Fall back to 'contrast', which the app already ships elsewhere, if
+        // the loaded family or weight ever drops the ligature — a missing
+        // ligature renders as the literal words "brightness medium".
+        themeIcon.textContent = ICON[theme] || 'contrast';
+        if (theme === 'medium' && !themeLigaturePresent('brightness_medium')) {
+            themeIcon.textContent = 'contrast';
+        }
     }
     const themeBtn = document.getElementById('btn-theme-toggle');
     if (themeBtn) {
-        themeBtn.title = theme === 'light' ? 'Switch to Dark Theme' : 'Switch to Light Theme';
+        themeBtn.title = NEXT_TITLE[theme] || NEXT_TITLE.dark;
     }
     applyBackgroundImage();
     requestAnimationFrame(() => {
@@ -2116,6 +2140,109 @@ function setImgZoom(z, animate, cx = 0, cy = 0) {
 // --- AST_EXPORTS_START ---
 window.setImgZoom = setImgZoom;
 // --- AST_EXPORTS_END ---
+
+// --- theme helpers (medium theme) -------------------------------
+// These four plus themeColorScheme()/normalizeTheme() are the canonical
+// accent-derivation path; main_2.js hand-inlines the same maths because it is
+// a dependency-free pre-paint IIFE. Keep both in sync
+// (tests/test_theme_medium.py asserts it).
+
+/* The surface the accent text tone is measured against: --bg-main for medium
+   (#554b41). Kept as a literal so the helper never depends on a stylesheet
+   having loaded yet — pre-paint runs before layout. */
+const MEDIUM_BG_MAIN = '#554b41';
+
+function themeColorScheme(theme) {
+    const table = (typeof THEME_COLOR_SCHEME !== 'undefined')
+        ? THEME_COLOR_SCHEME : { dark: 'dark', medium: 'dark', light: 'light' };
+    return table[theme] || 'dark';
+}
+
+/* WCAG contrast between #hexA and #hexB. */
+function wcagContrast(hexA, hexB) {
+    const chan = (h, i) => parseInt((h || '').replace('#', '').slice(i, i + 2), 16) || 0;
+    const lin = (v) => {
+        v /= 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    const lum = (h) => 0.2126 * lin(chan(h, 0)) + 0.7152 * lin(chan(h, 2)) + 0.0722 * lin(chan(h, 4));
+    const l1 = lum(hexA), l2 = lum(hexB);
+    const hi = Math.max(l1, l2), lo = Math.min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
+}
+
+/* Blend #hex toward white until it clears minRatio against bgHex, stepping t
+   from tStart to tMax. Returns the original when it already passes — that is
+   the guard the plan calls for, and it is what keeps an already-light accent
+   from being blown out to white. Blending (rather than multiplying channels,
+   i.e. a shadeHex factor) preserves hue AND saturation, so a blue lifts as a
+   blue instead of racing toward cyan. */
+function blendToContrast(hex, bgHex, minRatio, tStart, tMax) {
+    const h = (hex || '').replace('#', '');
+    if (h.length !== 6) return hex;
+    if (wcagContrast(hex, bgHex) >= minRatio) return hex;
+    const pad = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+    const r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+    let best = null;
+    for (let t = tStart; t <= tMax + 1e-9; t += 0.08) {
+        const out = '#' + pad(r + (255 - r) * t) + pad(g + (255 - g) * t) + pad(b + (255 - b) * t);
+        if (wcagContrast(out, bgHex) >= minRatio) return out;
+        best = out;
+    }
+    return best || hex;
+}
+
+/* Accent used as TEXT or icon. Raw coral is only 3.30:1 on brown, so medium
+   lightens it to clear AA; dark and light pass the accent through untouched
+   (light still has its own #ea580c patches in modern-theme.css). */
+function themeAccentText(hex, theme) {
+    if (theme !== 'medium') return hex;
+    return blendToContrast(hex, MEDIUM_BG_MAIN, 4.5, 0.30, 0.62);
+}
+
+/* Accent used as a FILL. Unchanged in every theme — the lift would break the
+   white glyph on it, and fills are exactly what --primary is for. Kept as a
+   named function so call sites read as intent rather than a no-op. */
+function themeAccentFill(hex, theme) {
+    return hex;
+}
+
+/* Hover partner for --primary-2. Dark and light *darken* (0.82); on a
+   mid-dark brown a darkened hover is invisible, so medium lightens toward
+   cream instead. */
+function themeAccentHover(hex, theme) {
+    if (theme !== 'medium') return shadeHex(hex, 0.82);
+    const h = (hex || '').replace('#', '');
+    if (h.length !== 6) return shadeHex(hex, 0.82);
+    const pad = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+    const r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+    return '#' + pad(r + (255 - r) * 0.18) + pad(g + (255 - g) * 0.18) + pad(b + (255 - b) * 0.18);
+}
+
+/* Ink to place ON TOP of a filled accent button. White on the shipped coral is
+   only 2.58:1 (a pre-existing bug); on brown, dark's white ink is worse still.
+   Offer the same two inks theme-medium.css defines and keep the better one, so
+   a dark accent like violet still gets white. */
+function themeOnAccentInk(hex, theme) {
+    if (theme !== 'medium') return '#ffffff';
+    return wcagContrast(hex, '#2e2822') > wcagContrast(hex, '#ffffff') ? '#2e2822' : '#ffffff';
+}
+
+/* True if a Material Symbols ligature is actually available. The font is
+   loaded from Google Fonts as a static family, so an unfamiliar codepoint
+   renders as its literal words. Uses the document font stack if the CSS Font
+   Loading API is present; errs toward "present" when it is not, so we never
+   downgrade a working icon. */
+function themeLigaturePresent(name) {
+    try {
+        if (typeof document !== 'undefined' && document.fonts &&
+            typeof document.fonts.check === 'function') {
+            return document.fonts.check('16px "Material Symbols Outlined"', name);
+        }
+    } catch (e) { /* fall through */ }
+    return true;
+}
+// --- end theme helpers ---
 
 // --- shadeHex.js ---
 function shadeHex(hex, factor) {

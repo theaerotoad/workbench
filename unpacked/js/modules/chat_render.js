@@ -251,8 +251,17 @@ function hashString(str) {
 window.hashString = hashString;
 
 function getMermaidTheme() {
-    return document.documentElement.classList.contains('theme-light') ? 'default' : 'dark';
+    // Single source of truth for the mermaid theme name; the observer below
+    // and the initialize() call must both read it so three themes cannot
+    // drift apart. All three return values are real mermaid theme names.
+    // 'neutral' (warm grey) suits the brown medium theme; mermaid's 'dark' is
+    // a cold navy-grey. If 'neutral' ever reads wrong against brown, dropping
+    // back to 'dark' here is a one-word change.
+    const cls = document.documentElement.classList;
+    if (cls.contains('theme-medium')) return 'neutral';
+    return cls.contains('theme-light') ? 'default' : 'dark';
 }
+window.getMermaidTheme = getMermaidTheme;
 
 function queueMermaidRender(blockId, rawCode, theme) {
     const cacheKey = `${theme}:${rawCode}`;
@@ -310,7 +319,10 @@ async function processMermaidQueue() {
                 try {
                     window.mermaid.initialize({
                         startOnLoad: false,
-                        theme: theme === 'default' ? 'default' : 'dark',
+                        // Pass the theme through: 'neutral' must reach mermaid
+                        // as 'neutral', which the old default/dark binary folded
+                        // down to 'dark'.
+                        theme: theme || 'dark',
                         securityLevel: 'strict',
                         fontFamily: 'inherit'
                     });
@@ -428,9 +440,12 @@ function renderMermaidBlock(escapedCode) {
 }
 
 if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && !window._mermaidThemeObserver) {
-    window._lastMermaidTheme = document.documentElement.classList.contains('theme-light') ? 'default' : 'dark';
+    // Read through getMermaidTheme() rather than re-testing the class, so a
+    // dark -> medium -> light cycle is seen as two distinct transitions and the
+    // cache key (which embeds this string) never serves a stale-theme SVG.
+    window._lastMermaidTheme = getMermaidTheme();
     window._mermaidThemeObserver = new MutationObserver(() => {
-        const curTheme = document.documentElement.classList.contains('theme-light') ? 'default' : 'dark';
+        const curTheme = getMermaidTheme();
         if (window._lastMermaidTheme !== curTheme) {
             window._lastMermaidTheme = curTheme;
             document.querySelectorAll('.mermaid-box').forEach(box => {

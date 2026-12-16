@@ -1,0 +1,355 @@
+/* ===== Medium theme: warm brown surfaces, linen ink (mid-brightness) ===== */
+/*
+   PALETTE RATIONALE — read before "improving" anything here.
+
+   Medium is a DARK-variant theme: light text on mid-dark surfaces. It inherits
+   the unqualified `:root` defaults used by dark, so this file only ever *adds*
+   an `html.theme-medium` layer. There is deliberately no `html.theme-light`
+   rule in here, and dark / light output is unchanged.
+
+   WHY THE BACKGROUND MUST NOT GET LIGHTER.
+   Surfaces sit at L≈29-30% (`--bg-main: #554B41`). Body text is `--fg: #F4EFEA`
+   (relative luminance 0.869) and subtext is `--dim`. WCAG needs ratio ≥ 4.5 for
+   `--dim`, which has 240+ usages (timestamps, badges, icons, secondary labels).
+   On a background of relative luminance Y, the brightest legal `--dim` is
+   bounded by 1.05/(Y+0.05) ≥ 4.5. At #554B41 (Y≈0.077) there is still room for
+   a dim tier clearly below the body tier. Raise the background past L≈36%
+   (`#64584C`) and `--dim` is forced up to ≈#E3DCD4 — within a couple of percent
+   of `--fg`, which collapses the whole text hierarchy while still sitting right
+   on the AA line. Hard ceiling, not a style preference. Measured worst cases
+   (every ink against the *lightest* tier, --bg-card #605648):
+       on --bg-main   --fg 7.44:1 (AAA)   --dim 5.47:1 (AA)
+       on --bg-card   --fg 6.29:1 (AA)    --dim 4.62:1 (AA)
+   Body text is AAA on the field — where prose and chat actually render — and
+   AA everywhere else. A raised tier cannot also be AAA without being pushed
+   back onto the field, which would erase the elevation cue; WCAG asks 4.5 for
+   body text, so the tiers stay raised. The only deliberately sub-4.5 pairing
+   left is --primary-text on --bg-card (3.99:1): accent-as-text there is
+   AA-large, and it clears 4.5 on every other surface.
+   Tier ORDER mirrors dark exactly (see the tokens block) — direction matters
+   more to how "same app, different brightness" it feels than even spacing.
+
+   WHY STATUS COLOURS ARE LIFTED vs. dark.
+   Warm ink on a warm ground has no chromatic rescue: separation is luminance
+   only, so status hues are the sole signal. Dark's set fails on brown
+   (#a78bfa 3.13:1, #ff6b7a 3.09:1), so each is lifted to clear AA on every
+   surface in the ramp. `--primary` is NOT lifted — it is a *fill* role, and JS
+   writes it as an inline style on `<html>`, which no stylesheet can beat. See
+   `--primary-text` / `--on-accent` below and themeAccentFill() in ui_layout.js.
+
+   WHY `--dim` IS #D6CEC5 AND NOT THE SKETCHED #C8BEB3.
+   #C8BEB3 is 4.65:1 on --bg-main but only 4.09:1 on the card — it fails AA
+   wherever a card, input or prompt bar sits under it, which is most of the
+   chrome. Two steps lighter clears every tier with margin. tests/
+   test_theme_medium.py measures --dim against EVERY surface token, so neither
+   darkening --dim nor lightening a surface can regress this silently.
+
+   DELIBERATE NON-CHANGES: document-preview surfaces stay paper-white (a white
+   page on brown chrome is correct); `rgba(255,255,255,α)` overlays stay — they
+   mean "lift above the surface" and still read correctly on brown; and
+   `rgba(0,0,0,α)` shadows/scrims stay, being theme-neutral.
+*/
+
+/* ---------------------------------------------------------------------------
+   1. Tokens
+   --------------------------------------------------------------------------- */
+html.theme-medium {
+ color-scheme: dark;                 /* matches the :root default; JS must agree */
+
+ /* ---- Surfaces: brown ramp at H~29-30deg, ordered to MIRROR dark ----------
+    Direction matters more than spacing. In dark, --bg-panel (#151517),
+    --bg-card (#181a22) and --bg-input (#1a1a1d) are all LIGHTER than
+    --bg-main (#0e0e10): raised surfaces are lighter, and only #window /
+    --bg-canvas sit darker. Get that backwards and the app reads as a negative
+    image -- cards sink instead of float. (Inputs are the easy one to get
+    wrong: #463F38 "recessed" is NOT what dark does. Inputs are raised here and
+    still read as fields because of --border.) ---------------------------------- */
+ --bg-canvas:    #3F3830;   /* behind the window (dark: #000)      below  */
+ --bg-sidebar:   #504740;   /* rail, a hair under the field              */
+ --bg-secondary: #504740;   /*                                       below */
+ --bg-main:      #554B41;   /* THE FIELD - everything measures from here   */
+ --bg-dock:      #554B41;   /* == main, exactly as in dark                 */
+ --bg-win-title: transparent;
+ --bg-panel:     #5C5147;   /*                                       RAISED */
+ --bg-input:     #5C5147;   /*                                       RAISED */
+ --bg-card:      #605648;   /* lightest tier (dark: #181a22)         RAISED */
+
+ /* ---- Alias for a token that is read but never defined anywhere.
+    settings-modal.css:32 (#settings-modal) and :167 (#settings-modal-content)
+    paint `var(--bg, #18181b)`, and no stylesheet or JS declares --bg (checked
+    by sweeping every var() token against every declaration — this is the only
+    undefined-token-with-hex-fallback in the whole tree, so var() always falls
+    back). Light mode hides it only because html.theme-light restyles both
+    elements explicitly (settings-modal.css:332,348); medium is an additive
+    layer, so nothing beat the literal and the dialog painted near-black while
+    its own header (--bg-card) and inputs (--bg-input) came out brown.
+    Fixing the token rather than overriding the two selectors keeps dark and
+    light byte-identical (their fallback already never fires) and leaves no
+    component depending on a hard-coded hex.
+    --bg-main is the right tier on ORDERING grounds, mirroring dark inside the
+    dialog: nav --bg-sidebar #0e0e10 < modal/pane #18181b < header #181a22.
+    Medium reproduces that as #504740 < #554B41 < #605648 (Y +0.0076 then
+    +0.0226 — direction preserved, spacing not, per the ramp note above). ---- */
+ --bg:           var(--bg-main);
+
+ --bg-hover:     rgba(244, 239, 234, 0.07);   /* lift, cream-tinted          */
+ --border:       rgba(244, 239, 234, 0.11);
+ --border-highlight: rgba(244, 239, 234, 0.20);
+
+ /* ---- Text: two tiers, both verified on every surface above ---- */
+ --fg:  #F4EFEA;   /* linen cream -- 6.29 - 10.10:1 across the ramp         */
+ --dim: #D6CEC5;   /* oatmeal -- 4.62 - 7.42:1 (AA on every tier).
+                      Two steps above the sketched #C8BEB3 (4.09:1 on the
+                      card): raising --bg-card to its correct RAISED position
+                      pushed the floor down, so --dim came up to stay AA.
+                      DO NOT DARKEN.                                        */
+
+ /* ---- Accent: FILL role. JS overrides inline (themeAccentFill). ---- */
+ --primary:      #ff7a50;   /* no-JS fallback only */
+ --primary-2:    #ff9270;   /* hover = lighten toward cream (JS: blend 0.18).
+                               Dark uses shadeHex(.82) — a *darkened* hover is
+                               invisible on a mid-dark ground.              */
+ --primary-rgb:  255,122,80;
+
+ /* ---- Accent as TEXT/icon. JS recomputes this from the user's accent and
+        lightens it until it clears 4.5:1 on --bg-main, because raw coral is
+        only 3.30:1 on brown. Same idea as light's #ea580c patches
+        (modern-theme.css:663-670), but derived instead of hardcoded. ---- */
+ --primary-text: #ffad93;   /* 4.72:1 on --bg-main — byte-matches what
+                               themeAccentText() computes, so the two paths
+                               agree before and after the first applyTheme(). */
+
+ /* ---- Ink to place ON TOP of an accent fill. White on the accent JS
+        installs would fall to ~1.8:1, so filled accent buttons switch from
+        white to near-black brown ink in this theme. ---- */
+ --on-accent:    #2e2822;   /* 8.1:1 on the lifted default accent, 5.7:1 on
+                               raw coral (white there is 2.58:1 — the bug this
+                               token fixes). JS picks between this and #fff
+                               per accent; worst ACCENT_PRESET fill lands at
+                               3.96:1, still above the AA-large floor.       */
+
+ /* ---- Status: lifted out of dark's set to clear AA on brown.
+        "worst" is measured against the lightest tier (--bg-card #605648);
+        every one of them clears 4.5 on --bg-main itself. ---- */
+ --secondary:    #cfbbff;   /* was #a78bfa  3.13:1 → worst 4.18:1, 4.94 on main */
+ --tertiary:     #c5beff;   /* was #8b7bff  → worst 4.17:1, 4.93 on main */
+ --success:      #74e3b8;   /* was #3ecf8e  → worst 4.59:1, 5.44 on main */
+ --info:         #b4d2ff;   /* was #7aa8ff  → worst 4.66:1, 5.51 on main */
+ --warning:      #ffcf8a;   /* was #ffc26b  → worst 4.98:1, 5.89 on main */
+ --danger:       #ffb0b7;   /* was #ff6b7a  → worst 4.16:1, 4.92 on main */
+ --highlight:    #ffbda3;   /* was #ff9d6c  → worst 4.47:1, 5.29 on main */
+
+ /* --magenta/--purple/--green/--blue/--yellow/--red/--pink/--orange/
+    --accent/--accent-2/--accent-rgb are var() aliases
+    (modern-theme.css:41-43) and follow automatically. Do NOT redefine.
+    Re-pointing the seven status tokens above therefore retunes, for free,
+    every rule that reads them — including .mode-tab-btn (prompt.css:83-136)
+    and the .md-content mode borders (modern-theme.css:300-302). */
+}
+
+/* ---------------------------------------------------------------------------
+   2. Body backdrop — brown version of modern-theme.css:48-54 and base.css:59-66.
+      Both hardcode near-black radial stops, which would letterbox the window
+      in black on a brown app.
+   --------------------------------------------------------------------------- */
+html.theme-medium body {
+ background-image:
+ linear-gradient(0deg, rgba(244,239,234,0.018) 1px, transparent 1px),
+ linear-gradient(90deg, rgba(244,239,234,0.018) 1px, transparent 1px),
+ radial-gradient(ellipse at center, #4A423A 0%, #453D36 30%, #3F3830 60%, #332D27 100%);
+ background-size: 24px 24px, 24px 24px, 100% 100%;
+ background-position: 0 0, 0 0, center;
+}
+
+/* ---------------------------------------------------------------------------
+   3. Near-black literals on the dark side of the stylesheets.
+      Enumerated with:
+        grep -nE '#[0-3][0-9a-fA-F]{5}' unpacked/styles/*.css | grep -v 'var(--'
+      The 51 `var(--x, #fallback)` hits never fire once the token is defined,
+      and base.css:7-17 is superseded by modern-theme.css — so only the rules
+      below actually paint anything dark. Each mirrors exactly one dark rule.
+   --------------------------------------------------------------------------- */
+/* Tokens are used wherever a dark literal corresponds to a tier, so a later
+   palette tweak propagates instead of leaving one component behind. The few
+   remaining literals are for dark values that sit BETWEEN two tokens. */
+html.theme-medium #window{background:#4E453D}                    /* dark: #0a0a0b, just under main */
+html.theme-medium #top-header-bar{background:var(--bg-panel)}     /* dark: #111216, just above main */
+html.theme-medium .editor-tab.active,
+html.theme-medium .editor-tab.diff-tab.active,
+html.theme-medium .editor-tab.plan-tab.active{background:var(--bg-panel)}
+                                                                                 /* dark: #15171d == --bg-panel */
+html.theme-medium .code-box{background:#5A5046}                   /* dark #111113: above main, recessed vs card */
+html.theme-medium .thought-body,
+html.theme-medium .tool-output-text,
+html.theme-medium .compression-summary{background:#5A5046;border-color:var(--border)}
+                                                                                 /* :310 + chat.css:215,714,715,1044 */
+html.theme-medium .tool-args-content{background:#5A5046}                          /* chat.css:805 */
+html.theme-medium #doc-control-bar{background:rgba(92,81,71,.82)}                 /* dark: rgba(21,23,29,.72) */
+/* Every comma-separated part needs its own html.theme-medium prefix — a
+   wrapped list that drops it leaks the rule into dark and light. (Caught by
+   tests/test_theme_medium.py::test_every_selector_is_theme_medium_scoped.) */
+html.theme-medium .settings-field-row input[type="text"],
+html.theme-medium .settings-field-row input[type="number"],
+html.theme-medium .settings-field-row input[type="password"],
+html.theme-medium .settings-field-row select,html.theme-medium .mm-row input,
+html.theme-medium #search-input,html.theme-medium #newtool-browse-search,
+html.theme-medium #model-select-search,html.theme-medium #model-picker-filter input,
+html.theme-medium #workspace-switcher-search,
+html.theme-medium #session-switcher-search{background:var(--bg-input)}             /* :403-405 */
+html.theme-medium #sidebar{background:var(--bg-sidebar)}                          /* :418 (mobile) — also wins here */
+html.theme-medium #workspaces-popover,html.theme-medium #sessions-popover,
+html.theme-medium #settings-popover .settings-panel,html.theme-medium #yesno-modal,
+html.theme-medium #cleardata-modal,html.theme-medium #about-modal,
+html.theme-medium #newtool-modal,html.theme-medium #models-modal,
+html.theme-medium #msg-delete-modal,html.theme-medium #msg-edit-modal,
+html.theme-medium #model-select-dropdown,html.theme-medium #effort-select-dropdown,
+html.theme-medium #model-picker-dropdown,html.theme-medium #tool-model-dropdown,
+html.theme-medium #explorer-context-menu,html.theme-medium #autocomplete-popup,
+html.theme-medium .attach-menu,html.theme-medium #tabs-overflow-menu{background:rgba(96,86,72,.98)}
+                                                                                 /* :364-367, settings.css:238.
+    dark uses rgba(21,21,23,.98) — a near-opaque RAISED panel. rgb(96,86,72) is
+    --bg-card; the alpha is kept below 1 so a backdrop-filter behind a modal
+    still reads through, exactly as dark relies on. */
+html.theme-medium body:not(.has-custom-bg) #monaco-diff-container,
+html.theme-medium body:not(.has-custom-bg) #monaco-editor-container{background:var(--bg-main)}
+                                                                                 /* :723-726; dark's #0e0e10 IS main */
+
+/* Remaining cold-navy surfaces that are tinted rgba rather than hex, so they
+   are invisible to the hex sweep above. Dark tints these UP from the field, so
+   medium must too — rgb(92,81,71) is --bg-panel, rgb(96,86,72) is --bg-card. */
+html.theme-medium #chat>.log-entry.md-content{background:rgba(96,86,72,.80)}
+html.theme-medium .media-viewer-status{background:rgba(92,81,71,.90)}
+html.theme-medium .pdf-viewer-status{background:rgba(92,81,71,.90)}
+html.theme-medium .code-header,html.theme-medium .mermaid-box .code-header,
+html.theme-medium .svg-box .code-header{background:rgba(244,239,234,.055)}
+/* prompt.css:3 paints the permission banner #121212, a flat near-black slab
+   directly under the chat area. modern-theme.css:358 already replaces it with
+   an accent tint, but only for the base cascade — restate it warm to be sure. */
+html.theme-medium #perm-banner{background:rgba(var(--primary-rgb),.10)}
+
+/* Editor.css viewer backdrops. These are the CHROME behind a document, not the
+   document: the pages themselves stay paper-white (editor.css:449/730 and the
+   PDF viewport keep white content, which is correct — a white page on brown
+   chrome). But a cold grey #2b2b2e / #3a3a3d gutter around a white page reads
+   blue next to brown, so the surrounding area is warmed instead. */
+html.theme-medium #pdf-viewer-container{background:#4E453D}
+html.theme-medium #pdf-pages-viewport,
+html.theme-medium .pdf-pages-viewport{background:#4A423A}
+html.theme-medium #media-viewer-container{background:#4A423A}
+
+/* ---------------------------------------------------------------------------
+   4. Accent as a FILL → dark ink; accent-selection tints → --fg.
+      Only these need a rule: every plain `color: var(--primary)` *text* site
+      is already handled by the JS lift, and the mode/status colours arrive via
+      the token aliases. `#prompt-symbol.running` keeps its own red (specificity
+      0,2,1 beats these 0,1,1 rules), which is what we want.
+   --------------------------------------------------------------------------- */
+html.theme-medium .btn-perm.allow,
+html.theme-medium #prompt-symbol,
+html.theme-medium .btn-confirm.primary,
+html.theme-medium .landing-btn.primary,
+html.theme-medium .landing-btn.primary .icon{color:var(--on-accent)}
+html.theme-medium #prompt-symbol:not(.running) .stop-rect{background:var(--on-accent)}
+
+/* Selected rows sit on a 12-14% accent tint over a dark surface, so --fg is
+   right here (not --on-accent). Dark's `color:#fff` is a legacy choice that
+   light mode already replaced with --fg — modern-theme.css:703,704,706. */
+html.theme-medium .sidebar-nav-tab.active{color:var(--fg)}
+html.theme-medium .tree-node.selected{color:var(--fg)}
+html.theme-medium .ac-item.selected .ac-item-title{color:var(--fg)}
+
+/* ---------------------------------------------------------------------------
+   5. Toasts. base.css:363-381 puts #1a1b2e ink on a near-white fill and #fff
+      on a red fill; modern-theme.css:411 already swaps the fill to
+      rgba(28,28,32,.98). Medium needs its own fill *and* explicit ink so the
+      label cannot disappear behind either ancestor.
+   --------------------------------------------------------------------------- */
+/* rgb(96,86,72) is --bg-card: a toast floats, so it gets the RAISED tier, which
+   is what dark's rgba(28,28,32,.98) is against its #0e0e10 field. The earlier
+   rgb(62,55,47) was darker than the field and made the toast look sunken.
+   Error toast: a warm brown-red, also raised (1.24:1 over the field), with a
+   near-white label at 8.7:1 so it never depends on the inherited #fff. */
+html.theme-medium .toast{background:rgba(96,86,72,.98);color:var(--fg);border-color:var(--border-highlight)}
+html.theme-medium .toast.toast-success .icon{color:var(--success)}
+html.theme-medium .toast.toast-info .icon{color:var(--info)}
+html.theme-medium .toast.toast-error{background:rgba(95,50,52,.97);border-color:rgba(255,176,183,.38)}
+html.theme-medium .toast.toast-error .icon{color:var(--danger)}
+html.theme-medium .toast.toast-error span:not(.icon){color:#ffe3e5;font-weight:500}
+
+/* ---------------------------------------------------------------------------
+   6. Glass over a wallpaper. `body.has-custom-bg` (modern-theme.css:76-237,
+      chat.css:843) is a family of ~30 fixed *cold* dark rgba values —
+      rgba(10..28, 10..30, 12..36) — which read as navy film over a warm photo.
+      Rather than copy each rule, recolour the whole family in one step: mix
+      every custom-bg layer toward a warm dark brown. Each layer keeps its own
+      alpha (the .35 window veil vs the .85 modal — that spread is the depth
+      cue), and the `!important` matches the source rules so order decides.
+      Document viewports keep their paper-white content; only the chrome behind
+      it warms up.
+   --------------------------------------------------------------------------- */
+@supports (background: color-mix(in srgb, red 50%, blue)) {
+html.theme-medium body.has-custom-bg #window-body,
+html.theme-medium body.has-custom-bg #top-header-bar,
+html.theme-medium body.has-custom-bg .chat-prompt-wrap,
+html.theme-medium body.has-custom-bg #chat > .log-entry.md-content,
+html.theme-medium body.has-custom-bg .code-box,
+html.theme-medium body.has-custom-bg .thought-body,
+html.theme-medium body.has-custom-bg .tool-output-text,
+html.theme-medium body.has-custom-bg .compression-summary,
+html.theme-medium body.has-custom-bg .tool-args-content,
+html.theme-medium body.has-custom-bg #prompt-input-row,
+html.theme-medium body.has-custom-bg .mode-segmented-group,
+html.theme-medium body.has-custom-bg #model-select-btn,
+html.theme-medium body.has-custom-bg .status-token-metric,
+html.theme-medium body.has-custom-bg .pill-btn,
+html.theme-medium body.has-custom-bg .editor-view-segmented,
+html.theme-medium body.has-custom-bg .jump-to-bottom-btn,
+html.theme-medium body.has-custom-bg .btn-prompt-action,
+html.theme-medium body.has-custom-bg .btn-copy-code,
+html.theme-medium body.has-custom-bg .editor-tab.active,
+html.theme-medium body.has-custom-bg .editor-tab.diff-tab.active,
+html.theme-medium body.has-custom-bg .editor-tab.plan-tab.active,
+html.theme-medium body.has-custom-bg #doc-control-bar,
+html.theme-medium body.has-custom-bg .doc-bar-btn,
+html.theme-medium body.has-custom-bg #monaco-editor-container,
+html.theme-medium body.has-custom-bg #monaco-diff-container,
+html.theme-medium body.has-custom-bg #markdown-preview-container,
+html.theme-medium body.has-custom-bg #pdf-viewer-container,
+html.theme-medium body.has-custom-bg #pdf-pages-viewport,
+html.theme-medium body.has-custom-bg #pdf-outline-sidebar,
+html.theme-medium body.has-custom-bg #media-viewer-container,
+html.theme-medium body.has-custom-bg #pdf-find-bar,
+html.theme-medium body.has-custom-bg #pdf-password-bar,
+html.theme-medium body.has-custom-bg .monaco-editor,
+html.theme-medium body.has-custom-bg .monaco-editor .monaco-editor-background,
+html.theme-medium body.has-custom-bg .monaco-editor .margin,
+html.theme-medium body.has-custom-bg .monaco-editor .inputarea.ime-input,
+html.theme-medium body.has-custom-bg .monaco-editor .overflow-guard,
+html.theme-medium body.has-custom-bg .monaco-editor .lines-content,
+html.theme-medium body.has-custom-bg .monaco-diff-editor,
+html.theme-medium body.has-custom-bg .monaco-diff-editor .monaco-editor,
+html.theme-medium body.has-custom-bg .monaco-diff-editor .monaco-editor .monaco-editor-background,
+html.theme-medium body.has-custom-bg .monaco-editor .minimap,
+html.theme-medium body.has-custom-bg .monaco-editor .minimap-slider,
+html.theme-medium body.has-custom-bg .monaco-editor .minimap-decorations-layer,
+html.theme-medium body.has-custom-bg #workspaces-popover,
+html.theme-medium body.has-custom-bg #sessions-popover,
+html.theme-medium body.has-custom-bg #settings-popover .settings-panel,
+html.theme-medium body.has-custom-bg #yesno-modal,
+html.theme-medium body.has-custom-bg #cleardata-modal,
+html.theme-medium body.has-custom-bg #about-modal,
+html.theme-medium body.has-custom-bg #newtool-modal,
+html.theme-medium body.has-custom-bg #models-modal,
+html.theme-medium body.has-custom-bg #msg-delete-modal,
+html.theme-medium body.has-custom-bg #msg-edit-modal,
+html.theme-medium body.has-custom-bg #settings-modal,
+html.theme-medium body.has-custom-bg #model-select-dropdown,
+html.theme-medium body.has-custom-bg #model-picker-dropdown,
+html.theme-medium body.has-custom-bg #tool-model-dropdown,
+html.theme-medium body.has-custom-bg #explorer-context-menu,
+html.theme-medium body.has-custom-bg #autocomplete-popup,
+html.theme-medium body.has-custom-bg .attach-menu,
+html.theme-medium body.has-custom-bg #tabs-overflow-menu {
+    background: color-mix(in srgb, var(--bg-main) 70%, #12100e) !important;
+}
+}

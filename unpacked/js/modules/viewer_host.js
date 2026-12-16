@@ -9,11 +9,37 @@
 
     const THEME_VAR_NAMES = [
         '--bg-main', '--bg-panel', '--bg-input', '--bg-hover',
+        // --bg-canvas / --bg-card were missing from the bridge, so viewers that
+        // paint a card or a backdrop fell back to their own literals. --dim is
+        // used by 240+ rules and viewers included.
+        '--bg-canvas', '--bg-card',
         '--fg', '--dim', '--border', '--border-highlight',
         '--primary', '--primary-rgb', '--primary-2', '--accent',
+        // Accent split into two roles by the medium theme: text tone and the
+        // ink that goes on top of a fill. Undefined in dark/light, where
+        // getComputedStyle returns '' and the loop below skips them.
+        '--primary-text', '--on-accent',
         '--green', '--red', '--yellow', '--blue', '--magenta', '--orange', '--purple',
         '--font-mono', '--font-sans'
     ];
+
+    // Root class(es) a theme installs, as a single string for the iframe's
+    // <html>. Reads the shared THEME_CLASSES table when constants.js has loaded
+    // and falls back to the historical single-class behaviour otherwise, so a
+    // viewer iframe never ends up with a class the parent page does not have.
+    function themeClassString(theme) {
+        const table = window.THEME_CLASSES;
+        if (table && Array.isArray(table[theme])) return table[theme].join(' ');
+        return theme === 'light' ? 'theme-light' : '';
+    }
+
+    // 'medium' is a dark-variant theme, so it must NOT be forwarded to
+    // `color-scheme` verbatim — that property only accepts light|dark|only.
+    function themeColorScheme(theme) {
+        const table = window.THEME_COLOR_SCHEME;
+        if (table && table[theme]) return table[theme];
+        return theme === 'light' ? 'light' : 'dark';
+    }
 
     // filepath -> { fp, viewerId, iframe, token, ready, actions, dirty, closed, lastUsedAt, _suppressEcho, activeStreams, activeToolRuns, toolGrants, busy }
     const views = new Map();
@@ -56,7 +82,11 @@
             if (val && val.trim()) vars[name] = val.trim();
         }
         const theme = (window.AppConfig && window.AppConfig.get('ui-theme', 'dark')) || 'dark';
-        return { theme, vars };
+        // Vars are already the *resolved* values (read via getComputedStyle), so
+        // a viewer that follows the documented contract in viewer_specs.md
+        // adapts to any theme automatically. `classes` is only needed by
+        // viewers that key their own CSS off a theme class name.
+        return { theme, classes: themeClassString(theme), vars };
     }
 
     function normalizeRelPath(baseFile, relPath, opts = {}) {
@@ -850,12 +880,12 @@
             .join('\n');
 
         return `<!DOCTYPE html>
-<html lang="en" class="${themeSnapshot.theme === 'light' ? 'theme-light' : ''}">
+<html lang="en" class="${themeSnapshot.classes || ''}">
 <head>
 <meta charset="UTF-8">
 <style id="ion-theme-vars">
 :root {
-color-scheme: ${themeSnapshot.theme === 'light' ? 'light' : 'dark'};
+color-scheme: ${themeColorScheme(themeSnapshot.theme || 'dark')};
 ${themeCss}
 }
 </style>
@@ -928,12 +958,31 @@ html, body {
 
     function applyTheme(snap) {
         if (!snap) return;
-        const isLight = snap.theme === 'light';
-        document.documentElement.classList.toggle('theme-light', isLight);
+        // Drive the class list from the snapshot rather than re-deriving it
+        // from theme === 'light', so a third theme reaches the iframe too.
+        // Unknown classes are dropped by the whitelist below so a snapshot
+        // cannot smuggle anything in, and an absent classes field falls back
+        // to the old light-only toggle for snapshots made before that field.
+        // NOTE: this whole function is emitted as a STRING - it lives inside
+        // the srcdoc template literal - so backticks are forbidden in its body
+        // and backslashes are consumed by the outer literal, which would
+        // silently corrupt a regex. Plain split(' ') + a filter avoids both.
+        var wanted = [];
+        if (typeof snap.classes === 'string') {
+            wanted = snap.classes.split(' ').filter(function (c) {
+                return c === 'theme-light' || c === 'theme-medium';
+            });
+        } else if (snap.theme === 'light') {
+            wanted = ['theme-light'];
+        }
+        ['theme-light', 'theme-medium'].forEach(function (name) {
+            document.documentElement.classList.toggle(name, wanted.indexOf(name) !== -1);
+        });
+        var scheme = (snap.theme || 'dark') === 'light' ? 'light' : 'dark';
         const cssVars = Object.entries(snap.vars || {}).map(([k, v]) => k + ': ' + v + ';').join('\\n');
         const styleEl = document.getElementById('ion-theme-vars');
         if (styleEl) {
-            styleEl.textContent = ':root {\\ncolor-scheme: ' + (isLight ? 'light' : 'dark') + ';\\n' + cssVars + '\\n}';
+            styleEl.textContent = ':root {\\ncolor-scheme: ' + scheme + ';\\n' + cssVars + '\\n}';
         }
     }
 

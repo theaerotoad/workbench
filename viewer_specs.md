@@ -275,8 +275,8 @@ Every `api.on*` listener returns an `unsubscribe()` function.
   Called when the user clicks a doc-bar action registered via `api.setActions`. *(For `mode: "binary"` viewers, clicking the doc-bar Save button triggers `{ id: "__save" }`.)*
 - **`api.onFileChanged(({ path, source }) => void)`**
   Called when the file changes outside the viewer (Monaco save, diff save, agent tool write, or WebDAV/workspace sync). Self-originated writes are suppressed to avoid echo loops.
-- **`api.onThemeChanged(({ theme, vars }) => void)`**
-  Called when the user switches Light/Dark theme or accent color. The iframe's `html.theme-light` class and `:root` CSS variables are updated automatically before this fires (use this hook to update Canvas/WebGL clear colors).
+- **`api.onThemeChanged(({ theme, classes, vars }) => void)`**
+  Called when the user switches theme or accent color. The iframe's root class and `:root` CSS variables are updated automatically before this fires (use this hook to update Canvas/WebGL clear colors). `theme` is `"dark"`, `"medium"` or `"light"`; `classes` is the class string mirrored onto the iframe's `<html>` (`""`, `"theme-medium"` or `"theme-light"`). Prefer keying off the CSS variables rather than `theme` — they are already the resolved values for whichever theme is active.
 - **`api.onReadOnlyChanged(({ readOnly }) => void)`**
   Called when multi-tab lease ownership changes. `api.file.readOnly` is updated before this fires.
 - **`api.onSettingsChanged(({ settings }) => void)`**
@@ -292,12 +292,15 @@ Every `api.on*` listener returns an `unsubscribe()` function.
 
 The iframe bootstrap injects Ion's active CSS variables into `:root` and keeps them synchronized live:
 
-- **Surfaces:** `var(--bg-main)`, `var(--bg-panel)`, `var(--bg-input)`, `var(--bg-hover)`
+- **Surfaces:** `var(--bg-main)`, `var(--bg-panel)`, `var(--bg-input)`, `var(--bg-hover)`, `var(--bg-card)`, `var(--bg-canvas)`
 - **Borders:** `var(--border)`, `var(--border-highlight)`
 - **Text & Fonts:** `var(--fg)`, `var(--dim)`, `var(--font-mono)`, `var(--font-sans)`
-- **Accents & Status:** `var(--primary)`, `var(--primary-rgb)`, `var(--accent)`, `var(--green)`, `var(--red)`, `var(--yellow)`, `var(--blue)`, `var(--magenta)`, `var(--orange)`, `var(--purple)`
+- **Accents & Status:** `var(--primary)`, `var(--primary-rgb)`, `var(--primary-2)`, `var(--accent)`, `var(--green)`, `var(--red)`, `var(--yellow)`, `var(--blue)`, `var(--magenta)`, `var(--orange)`, `var(--purple)`
+- **Accent roles** (present only in the medium theme): `var(--primary-text)` for the accent used as text or an icon, and `var(--on-accent)` for ink placed *on top of* an accent fill. In dark and light these are undefined, so `var(--primary-text, var(--primary))` is the safe form.
 
-The root element also receives `class="theme-light"` in light mode.
+The root element receives `class="theme-light"` in light mode and `class="theme-medium"` in medium mode; in dark mode it carries no theme class. Because medium is a *dark-variant* theme (light text on mid-dark surfaces), anything that already handles dark keeps working — but if you branch on a hardcoded clear colour, add a `theme-medium` arm rather than letting it fall through to dark's navy.
+
+> Note: `color-scheme` is set from the theme's *variant*, not the theme name — medium maps to `dark`, since `color-scheme` only accepts `light` / `dark` / `only`.
 
 ### Importing Third-Party Libraries (CDN / ES Modules)
 
