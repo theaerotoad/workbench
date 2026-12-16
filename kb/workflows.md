@@ -25,6 +25,12 @@ From a card you can **Resume Workspace**, resume a specific older conversation, 
 
 For work that's independent of what you're doing: a subagent gets its own context window and read-only tools, and reports back. Useful for auditing a subsystem while you keep editing. See the subagents pill in the status bar for live status.
 
+**Granting tools.** Every subagent keeps the core read tools (`read`, `grep`, `find`, `map`, `changes`, `view_pdf`, `preview_image`, `contact_sheet`, `load_skill`). Tick additional read-only tools per profile under **Settings → Subagents → Subagent tool access**; choices are saved in `.agent/tools.json` for that workspace. Writing, deletion, and code execution are never grantable, so a subagent cannot modify the workspace.
+
+**One-off grants.** For a read-only tool you don't want enabled by default, the agent can request it for a single run with the `tools` argument (e.g. `["diff"]`). It applies to that subagent only and is refused if the tool isn't read-only.
+
+**Prompts.** By default each granted tool call asks for approval (timing out after 90s). Switch that off with **Prompt before a subagent uses a granted tool** for uninterrupted runs.
+
 ## Changes and checkpoints
 
 Everything the agent modifies is tracked in the Changes panel, with a diff per file and revert available. Checkpoints snapshot the workspace so an experiment can be unwound wholesale.

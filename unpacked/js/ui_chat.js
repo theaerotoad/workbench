@@ -28,6 +28,7 @@ import './modules/chat_models.js';
 import './modules/llm_client.js';
 import './modules/subagents_core.js';
 import './modules/subagents_ui.js';
+import './modules/subagent_grants_ui.js';
 
 import '../js/models.js';
 import '../js/worker.js';

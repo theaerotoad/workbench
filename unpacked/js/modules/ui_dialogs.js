@@ -128,6 +128,9 @@ function applyConfigToUI() {
     const saMaxConcurrentRow = document.getElementById('settings-subagent-max-concurrent-row');
     const saMaxTurnsEl = document.getElementById('settings-subagent-max-turns');
     const saTimeoutSecEl = document.getElementById('settings-subagent-timeout-sec');
+    // 'ask' is the default (switch on); 'auto' turns subagent prompts off.
+    setDuoSwitch(document.getElementById('settings-subagent-perm-mode'),
+        AppConfig.get('subagent-perm-mode', 'ask') !== 'auto');
 
     const syncSubagentParallelUI = (isParallel) => {
         if (saMaxConcurrentEl) saMaxConcurrentEl.disabled = !isParallel;
@@ -221,6 +224,9 @@ function applyConfigToUI() {
             AppConfig.set('subagent-allow-parallel', isOn ? 'true' : 'false');
             syncSubagentParallelUI(isOn);
         });
+        window.initDuoSwitch('settings-subagent-perm-mode', (isOn) => {
+            AppConfig.set('subagent-perm-mode', isOn ? 'ask' : 'auto');
+        });
         window.initDuoSwitch('settings-office-viewer-enabled', (isOn) => {
             AppConfig.set('office-viewer-enabled', isOn ? 'true' : 'false');
             window.pdfHost?.clearCache?.();
@@ -269,6 +275,9 @@ function applyConfigToUI() {
     if (typeof renderAccentSwatches === 'function') renderAccentSwatches();
     if (window.applyTheme) window.applyTheme();
     if (typeof refreshCustomModes === 'function') refreshCustomModes();
+
+    // Subagent tool-access matrix. No-ops unless the Subagents pane is in the document.
+    if (typeof window.renderSubagentToolMatrix === 'function') window.renderSubagentToolMatrix();
 }
 
 // --- AST_EXPORTS_START ---

@@ -602,6 +602,33 @@
                                 </div>
                             </div>
                         </div>
+
+                        <!-- Subagent tool access -->
+                        <div class="settings-panel-group">
+                            <div class="settings-panel-header">
+                                <span class="icon">admin_panel_settings</span>
+                                <span>Subagent tool access</span>
+                            </div>
+                            <div class="settings-panel-body">
+                                <div class="settings-field-row">
+                                    <div class="duo-switch-row">
+                                        <div>
+                                            <span class="duo-switch-label">Prompt before a subagent uses a granted tool</span>
+                                            <div class="dim" style="font-size: 11px; margin-top: 2px;">On (ask): every granted tool call asks for approval and times out after 90s. Off (auto): granted read-only tools run without prompting. Tools set to <code>never</code> stay blocked either way.</div>
+                                        </div>
+                                        <div class="tri-switch duo-switch" id="settings-subagent-perm-mode">
+                                            <button type="button" class="tri-btn off active off" data-val="off">auto</button>
+                                            <button type="button" class="tri-btn on" data-val="on">ask</button>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="subagent-grant-note dim">
+                                    Tick the read-only tools each subagent profile may use. Writing, file deletion, and code execution are never grantable. Tools you install later can still be granted for a single run with the subagent <code>tools</code> argument.
+                                </div>
+                                <div class="subagent-grant-summary dim" id="subagent-grant-summary"></div>
+                                <div id="subagent-grant-panels"></div>
+                            </div>
+                        </div>
                     </section>
                     <section class="settings-pane" id="settings-pane-mcp" data-pane="mcp">
                         <div id="newtool-source-tabs" style="margin-bottom: 14px;">

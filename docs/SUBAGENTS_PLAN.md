@@ -239,7 +239,14 @@ At subagent launch:
   - **Async launches:** If `allow-parallel === false` and a subagent is already running/queued, return `"ERROR: Multiple concurrent subagents are disabled in Settings. Wait for sa_1 to finish or cancel it first."` When `allow-parallel === true`, allow up to `maxConcurrent` active+queued async subagents (rejecting excess launches with a clear limit message so the LLM waits instead of queuing unbounded background jobs).
 
 ### 6.5 Tool Filtering & Profiles (`ask` Mode Inheritance)
-Build each subagent's tool list via `getToolsForSubagent(profile, hasVision)`:
+
+> **Superseded for tool selection — see "Subagent tool grants" below.** The hardcoded
+> `explore` allowlist in step 3 is gone: selection is now core tools + the user's curated
+> per-profile grants from `.agent/tools.json` + a per-run `tools` argument. Steps 1-2
+> (ask-mode inheritance and the hard safety exclusions) still hold and are now enforced by
+> `isEligibleForSubagent()`. The text below is kept as the original design record.
+
+Build each subagent's tool list via `getToolsForSubagent(profile, hasVision, extraTools)`:
 1. Start from `getToolsForMode('ask', hasVision)` — inherits workspace deletions, broken-tool filtering, `permission !== 'never'`, and vision gating.
 2. **Hard safety exclusions (always blocked):**
    - `subagent` (prevents recursive spawning).
@@ -441,11 +448,64 @@ Each subagent lazily creates a detached `<div class="subagent-thread-root">` con
 3. Add the **Subagents** `.settings-panel-group` to `#settings-pane-workspace` in `index.template.html` and bind all controls in `ui_dialogs.js:applyConfigToUI()`.
 4. Update `tools_registry.js:getToolsForMode()` to strip async fields from `subagent`'s schema when `subagent-allow-async !== 'true'`.
 
+### Subagent tool grants (current design)
+
+Subagent toolsets are configurable per workspace, restricted to tools that are provably
+read-only. Stored in `.agent/tools.json`:
+
+```json
+{
+  "subagents": {
+    "profiles": {
+      "explore":  { "grantTools": ["view_office", "diff", "hexdump", "audio_meta"] },
+      "research": { "grantTools": ["view_office", "diff", "hexdump", "audio_meta", "duckduckgo_search", "fetch_url"] }
+    }
+  }
+}
+```
+
+- **UI:** Settings → Subagents → *Subagent tool access*
+  (`unpacked/js/modules/subagent_grants_ui.js`). Rows are derived from
+  `subagentsCore.resolveSubagentToolset()`, which calls the same `getToolsForSubagent()` the
+  execution loop uses, so the checkboxes cannot drift from runtime behaviour. Core tools
+  render locked-on; Reset restores the shipped defaults; installed-but-uncurated read-only
+  tools appear badged `extra`.
+- **Three tiers:** core read-only (`SUBAGENT_BASELINE_TOOLS`, always on, not revocable) →
+  curated grants (`SUBAGENT_TOOL_CATALOG`, what Settings offers) → per-run `tools: [...]` on
+  the `subagent` call, for a read-only tool you do not want enabled in other sessions. Per-run
+  grants are never persisted, and a request containing any ineligible name is refused whole
+  rather than partially applied.
+- **Eligibility** (`isEligibleForSubagent()` in `subagents_core.js`): installed and not broken,
+  not `interactive`, `getToolIOKind() === 'read'`, not in `SUBAGENT_TOOL_DENYLIST`, and no
+  `api.writeFile|renameFile|deleteFile|mkdir|gitStore|callModel|planFile` in the handler source
+  (stricter than `getToolIOKind`, which inspects none of those).
+- **Prompt mode:** `subagent-perm-mode` config — `ask` (default; prompts per call through the
+  existing subagent approval banner) or `auto` (granted read-only calls run unprompted).
+  Enforced in `tools_permissions.js:checkPermission()` *after* the `never` check, so a globally
+  disabled tool stays blocked either way.
+- Tests: `tests/test_subagent_tool_grants.py`.
+- **Tool bundles:** a bundle (`mcp_to_ion.py`, or Settings → MCP → generate) exposes N server
+  capabilities behind one Ion tool name — `zim` calling `zim_search`, `zim_wiki_article`, …
+  The subagent prompt previously listed only `zim`, which is why a model would fall back to
+  `grep`/`read` instead of the purpose-built capability. `getToolBundleCapabilities()`
+  (`tools_registry.js`) reads the `tool_name.enum` and the `--- Tool: name ---` blocks the
+  generators already emit, and `buildSubagentSystemPrompt()` renders them as a
+  *Tool bundles* section that names every capability and states the
+  `tool_name="…"` call form. Listings are capped (`SUBAGENT_MAX_BUNDLES_LISTED`,
+  `SUBAGENT_MAX_BUNDLE_CAPS_LISTED`, `_clipCapDesc`) so a large server cannot dominate the
+  context; the matrix shows an "N functions" badge. Non-bundle tools return `null` and are
+  unaffected. Tests: `tests/test_tool_bundle_subagent_prompt.py` (imports the real Python
+  generator, so the producer/consumer format is a checked contract).
+- **Rebuild required:** `unpacked/` is the source of truth, but the shipped single-file
+  `index.html` is generated. Run `python3 build_esbuild.py` from `workbench/` after editing
+  any file above, or the feature is absent from the built artifact (serving with
+  `server.py --static-dir unpacked` works without a rebuild).
+
 ### Phase 3 — LLM Streaming Client & Subagent Core Engine (Synchronous First)
 1. Implement `unpacked/js/modules/llm_client.js` (stateless OpenAI `/chat/completions` + `/proxy` SSE reader with 90 s idle timeout, `sanitizeMessages`, retry, usage/timings, secret redaction, and abort).
 2. Implement `unpacked/js/modules/subagents_core.js`:
    - Registry, semaphore (`getEffectiveConcurrency`), wall-clock timeout enforcement, model resolution (`subagent-model` → active model fallback with missing-model toast).
-   - `getToolsForSubagent(profile, hasVision)` (`ask` mode + read-only IO + denylist + explicit `explore` allowlist + `load_skill` + skills prompt section).
+   - `getToolsForSubagent(profile, hasVision, extraTools)` (`ask` mode + read-only IO + denylist + `load_skill` + skills prompt section; the original `explore` allowlist has since been replaced by curated per-profile grants — see "Subagent tool grants" above).
    - Subagent execution loop with max-turns wrap-up, parallel read tool calls in isolated `subagent:<id>` worker pool (`captureDisplayHtml: true`, `onLiveHtml`), multimodal image cap (max 4/call, `limitImagesInMessages(..., 6)`), and `[SUBAGENT REPORT: ...]` formatted summary return.
 3. Wire host interception for `subagent` in `chat_tool_boxes.js:executeTool()`.
 4. Wire module imports in `ui_chat.js`, `ui_editor.js`, and `ui_explorer.js`.

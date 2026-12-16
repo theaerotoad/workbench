@@ -152,6 +152,11 @@ function notifyTabActivated(tabId, opts = {}) {
         if (typeof window.applyConfigToUI === 'function') {
             window.applyConfigToUI();
         }
+        // The matrix depends on the resolved subagent model's vision flag, which can
+        // change between visits, so re-render rather than trusting the last pass.
+        if (typeof window.renderSubagentToolMatrix === 'function') {
+            window.renderSubagentToolMatrix();
+        }
     }
 }
 

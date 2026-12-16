@@ -32,6 +32,13 @@ const TOOL_META = {
                 "type": "string",
                 "description": "Optional directory prefix or source boundary hint (e.g. 'unpacked/js/modules/')."
             },
+            "tools": {
+                "type": "array",
+                "items": {
+                    "type": "string"
+                },
+                "description": "Optional extra read-only tools for THIS run only, on top of the profile's granted set (e.g. ['diff','fetch_url']). Use when the task needs a read-only tool the subagent lacks. Only installed, non-interactive, read-only tools are accepted; mutating tools, code execution, and nested subagents are always refused. This does not change the user's saved grants."
+            },
             "async": {
                 "type": "boolean",
                 "description": "If true, launch in the background and return a subagent_id handle immediately. Requires async subagents enabled in Settings."

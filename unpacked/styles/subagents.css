@@ -467,3 +467,145 @@ body.has-custom-bg #subagent-view-container {
 html.theme-light body.has-custom-bg #subagent-view-container {
     background: color-mix(in srgb, var(--bg-main, #ffffff) 82%, transparent);
 }
+
+/* --- Settings > Subagents > tool access matrix --- */
+.subagent-grant-note {
+    font-size: 11px;
+    line-height: 1.45;
+    margin: 2px 0 8px;
+}
+
+.subagent-grant-summary {
+    font-size: 11px;
+    margin-bottom: 10px;
+}
+
+#subagent-grant-panels .subagent-grant-panel {
+    margin-bottom: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+
+.subagent-grant-panel-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.subagent-grant-panel-head .dim {
+    font-size: 11px;
+}
+
+.subagent-grant-panel-head .ct-icon-btn {
+    margin-left: auto;
+}
+
+.subagent-grant-filter {
+    width: 100%;
+    box-sizing: border-box;
+    font-size: 12px;
+    padding: 4px 8px;
+    margin-bottom: 6px;
+    background: var(--bg-secondary, transparent);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+.subagent-grant-list {
+    max-height: 260px;
+    overflow-y: auto;
+}
+
+.subagent-grant-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 2px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.subagent-grant-row.locked {
+    cursor: default;
+    opacity: 0.72;
+}
+
+/* Granted-but-unusable-with-the-current-model: still tickable, clearly flagged. */
+.subagent-grant-row.gated .subagent-grant-name {
+    opacity: 0.6;
+    text-decoration: line-through;
+}
+
+.subagent-grant-row input[type="checkbox"] {
+    margin: 0;
+    flex: 0 0 auto;
+}
+
+.subagent-grant-name {
+    font-variant-ligatures: none;
+    white-space: nowrap;
+}
+
+.subagent-grant-badges {
+    display: inline-flex;
+    gap: 4px;
+    margin-left: auto;
+}
+
+.subagent-grant-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 10px;
+    line-height: 1.5;
+    padding: 0 5px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--dim);
+}
+
+.subagent-grant-badge.net {
+    color: var(--primary);
+    border-color: rgba(var(--primary-rgb), 0.45);
+}
+
+.subagent-grant-badge.core {
+    color: var(--dim);
+}
+
+.subagent-grant-badge.gated,
+.subagent-grant-badge.vision {
+    color: #d9a441;
+    border-color: rgba(217, 164, 65, 0.45);
+}
+
+.subagent-grant-badge.blocked {
+    color: var(--red, #e06c75);
+    border-color: rgba(224, 108, 117, 0.5);
+}
+
+.subagent-grant-badge.extra {
+    opacity: 0.8;
+}
+
+.subagent-grant-badge.bundle {
+    color: #7aa2f7;
+    border-color: rgba(122, 162, 247, 0.5);
+}
+
+.subagent-grant-name.muted {
+    opacity: 0.6;
+}
+
+.subagent-grant-state {
+    font-size: 10px;
+    color: var(--dim);
+    white-space: nowrap;
+}
+
+html.theme-light #subagent-grant-panels .subagent-grant-panel {
+    background: rgba(0, 0, 0, 0.02);
+}

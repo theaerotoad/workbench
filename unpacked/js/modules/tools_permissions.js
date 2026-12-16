@@ -154,6 +154,21 @@ async function checkPermission(toolName, actionDesc, sessionId, opts = {}) {
     if (level === 'always') {
         return { allowed: true };
     }
+
+    // Subagent toolsets are read-only by construction. Under 'auto' we skip the per-call
+    // prompt instead of interrupting for every read. The `never` level above still wins
+    // and the default 'ask' mode behaves exactly as before.
+    //
+    // Delegate to isEligibleForSubagent rather than getToolIOKind so this cannot approve
+    // anything the engine would not have put in the toolset: the IO classifier alone
+    // ignores `interactive` and does not scan for git/model/write APIs in the source.
+    if (opts && opts.subagentId && level === 'ask'
+        && typeof window.subagentsCore?.isEligibleForSubagent === 'function'
+        && window.subagentsCore.getPermissionMode?.() === 'auto'
+        && window.subagentsCore.isEligibleForSubagent(toolName)) {
+        return { allowed: true };
+    }
+
     const sid = sessionId || state.activeSessionId;
     const reqId = _nextPermReqId++;
     const subagentId = (opts && opts.subagentId) ? String(opts.subagentId) : null;

@@ -85,6 +85,34 @@ function resetToolRegistry() {
     rebuildToolRegistryFromFiles();
 }
 
+// .agent/tools.json is hand-editable, so profile grants are normalised on the way in:
+// a typo must not be able to widen what a subagent can reach. Returns null when absent
+// so getProfileGrants() can distinguish "unconfigured" from "configured empty".
+function normalizeSubagentProfileCfg(p) {
+    if (!p || typeof p !== 'object' || !Array.isArray(p.grantTools)) return null;
+    return { grantTools: Array.from(new Set(p.grantTools.filter(n => typeof n === 'string' && n.trim()))) };
+}
+
+function normalizeSubagentsCfg(base, override) {
+    const profiles = {};
+    for (const name of Object.keys(base || {})) {
+        const merged = normalizeSubagentProfileCfg({
+            grantTools: [...((normalizeSubagentProfileCfg(base[name]) || { grantTools: [] }).grantTools)]
+        });
+        if (merged) profiles[name] = merged;
+    }
+    for (const name of Object.keys(override || {})) {
+        const norm = normalizeSubagentProfileCfg(override[name]);
+        if (norm) profiles[name] = norm;
+    }
+    return { profiles };
+}
+
+// --- AST_EXPORTS_START ---
+window.normalizeSubagentProfileCfg = normalizeSubagentProfileCfg;
+window.normalizeSubagentsCfg = normalizeSubagentsCfg;
+// --- AST_EXPORTS_END ---
+
 async function reconcileWorkspaceTools(diskToolsDirHandle = null) {
     const wsKey = getWorkspaceToolsKey();
     let manifest = null;
@@ -114,6 +142,8 @@ async function reconcileWorkspaceTools(diskToolsDirHandle = null) {
             locks: { ...defaults.locks, ...(manifest.locks || {}) },
             models: { ...(manifest.models || {}) },
             settings: { ...(manifest.settings || {}) },
+            // Must be merged here or the rewrite below drops subagent grants on every open.
+            subagents: normalizeSubagentsCfg(defaults.subagents, manifest.subagents),
             customTools: Array.isArray(manifest.customTools) ? manifest.customTools : []
         };
 
@@ -539,6 +569,78 @@ function getToolSchema(name) {
 
 // --- AST_EXPORTS_START ---
 window.getToolSchema = getToolSchema;
+// --- AST_EXPORTS_END ---
+
+// --- getToolBundleCapabilities.js ---
+// A tool bundle (see generateMcpBundleJs / mcp_to_ion.py) multiplexes many server
+// capabilities behind ONE tool name: the schema exposes them as `tool_name.enum` and
+// documents each as a `--- Tool: name ---` block inside `description`. To a model reading
+// a tool list the bundle is just `zim`, which hides `zim_search` & co. — so callers that
+// summarise tools in prose (subagent system prompts) need the inner list, not the label.
+//
+// The enum is the authoritative source; the description blocks supply one-line docs.
+// Returns null for a normal (non-bundle) tool.
+function parseToolBundleDescriptions(description) {
+    const out = {};
+    const text = String(description || '');
+    if (!text) return out;
+    const parts = text.split(/-{3,}\s*Tool:\s*/i);
+    for (let i = 1; i < parts.length; i++) {
+        const chunk = parts[i];
+        const nl = chunk.indexOf('\n');
+        const name = (nl === -1 ? chunk : chunk.slice(0, nl))
+            .trim()
+            .replace(/-{3,}\s*$/, '')
+            .trim();
+        const rest = nl === -1 ? '' : chunk.slice(nl + 1);
+        // Description runs until the Arguments Schema line or the end of the block.
+        const dm = rest.match(/Description:\s*([\s\S]*?)(?:\n\s*Arguments Schema:|$)/);
+        if (name) out[name] = dm ? dm[1].replace(/\s+/g, ' ').trim() : '';
+    }
+    return out;
+}
+
+function getToolBundleCapabilities(entryOrName) {
+    let entry = entryOrName;
+    if (typeof entryOrName === 'string') {
+        const schema = getToolSchema(entryOrName);
+        if (!schema) return null;
+        entry = { function: schema };
+    }
+    const fn = (entry && entry.function) ? entry.function : entry;
+    if (!fn || !fn.name) return null;
+
+    const props = (fn.parameters && fn.parameters.properties) || {};
+    const tn = props.tool_name || {};
+    const enumNames = Array.isArray(tn.enum)
+        ? tn.enum.filter(n => typeof n === 'string' && n.trim()).map(n => n.trim())
+        : [];
+
+    const byName = parseToolBundleDescriptions(fn.description);
+    const markerNames = Object.keys(byName);
+    const names = enumNames.length ? enumNames : markerNames;
+
+    // One capability is not a bundle, and a plain tool with an unrelated `tool_name`
+    // string parameter (no enum, no marker blocks) must not be mistaken for one.
+    if (names.length < 2) return null;
+
+    const ordered = [];
+    for (const n of names) {
+        if (!ordered.includes(n)) ordered.push(n);
+    }
+    return {
+        bundleName: fn.name,
+        names: ordered,
+        descriptions: byName,
+        // True when the schema itself declares the enum — the strongest signal, and the
+        // one that guarantees the names are actually callable.
+        fromSchema: enumNames.length >= 2
+    };
+}
+
+// --- AST_EXPORTS_START ---
+window.parseToolBundleDescriptions = parseToolBundleDescriptions;
+window.getToolBundleCapabilities = getToolBundleCapabilities;
 // --- AST_EXPORTS_END ---
 
 // --- getToolsForMode.js ---

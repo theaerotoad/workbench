@@ -42,6 +42,7 @@ const CONFIG_DEFAULTS = {
     'subagent-max-concurrent': '3',
     'subagent-max-turns': '15',
     'subagent-timeout-sec': '600',
+    'subagent-perm-mode': 'ask',
     'office-viewer-enabled': 'false'
     };
 
@@ -84,6 +85,12 @@ function toolsDefaults() {
         },
         models: {},
         settings: {},
+        subagents: {
+            profiles: {
+                explore: { grantTools: [...(typeof SUBAGENT_DEFAULT_GRANTS !== 'undefined' ? SUBAGENT_DEFAULT_GRANTS.explore : [])] },
+                research: { grantTools: [...(typeof SUBAGENT_DEFAULT_GRANTS !== 'undefined' ? SUBAGENT_DEFAULT_GRANTS.research : [])] }
+            }
+        },
         customTools: []
     };
 }
@@ -1842,6 +1849,71 @@ const TOOL_API_METHODS = {
 
 const TOOL_IO_READ_ONLY = new Set(['read', 'grep', 'find', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'changes', 'subagent']);
 const TOOL_IO_WRITE = new Set(['edit', 'write', 'rename', 'delete']);
+
+// --- Subagent tool grants -----------------------------------------------------
+// Subagents are read-only by construction. These sets encode that promise so the
+// grant UI and the engine can never disagree about what is safe to hand over.
+
+// Hard floor: never available to a subagent, whatever the user grants. Everything
+// here mutates the workspace, executes code, or spawns nested subagents.
+const SUBAGENT_TOOL_DENYLIST = new Set([
+    'subagent',
+    'edit',
+    'write',
+    'rename',
+    'delete',
+    'bash_run',
+    'bash_fs',
+    'bash_git',
+    'py_run',
+    'generate_image',
+    'speech_to_text'
+]);
+
+// Tools that leave the machine. Never pulled in implicitly by the curated defaults
+// beyond the profile that already shipped with them; always badged in the UI.
+const SUBAGENT_NETWORK_TOOLS = new Set(['duckduckgo_search', 'fetch_url']);
+
+// Core read-only tools every subagent keeps. Shown locked-on in Settings and not
+// revocable: without these a subagent cannot explore a workspace at all.
+const SUBAGENT_BASELINE_TOOLS = new Set([
+    'read',
+    'grep',
+    'find',
+    'map',
+    'changes',
+    'view_pdf',
+    'preview_image',
+    'contact_sheet',
+    'load_skill'
+]);
+
+// The curated catalogue: the only tools offered in Settings -> Subagents. An
+// installed read-only tool that is absent from here can still be granted for a
+// single run (the `tools` argument), it just is not offered by default.
+const SUBAGENT_TOOL_CATALOG = [
+    'view_office',
+    'diff',
+    'hexdump',
+    'audio_meta',
+    'calculator',
+    'crypto_utils',
+    'get_time',
+    'get_weather',
+    'duckduckgo_search',
+    'fetch_url'
+];
+
+// Default curated grants per profile, used for a fresh workspace and by the Reset
+// button. `research` keeps web access because that is what it shipped with.
+const SUBAGENT_DEFAULT_GRANTS = {
+    explore: ['view_office', 'diff', 'hexdump', 'audio_meta'],
+    research: ['view_office', 'diff', 'hexdump', 'audio_meta', 'duckduckgo_search', 'fetch_url']
+};
+
+// Array form, for UI iteration. subagents_core.js keeps its own Set used for
+// `has()` validation, so this is named differently to avoid shadowing confusion.
+const SUBAGENT_PROFILE_LIST = ['explore', 'research'];
 const TOOLS_DIR = '.agent/tools';
 const VIEWERS_DIR = '.agent/viewers';
 const TOOL_SETTING_TYPES = ['number', 'text', 'boolean', 'select', 'model'];
@@ -1923,6 +1995,12 @@ window.TOAST_ICONS = TOAST_ICONS;
 window.TOOL_API_METHODS = TOOL_API_METHODS;
 window.TOOL_IO_READ_ONLY = TOOL_IO_READ_ONLY;
 window.TOOL_IO_WRITE = TOOL_IO_WRITE;
+window.SUBAGENT_TOOL_DENYLIST = SUBAGENT_TOOL_DENYLIST;
+window.SUBAGENT_NETWORK_TOOLS = SUBAGENT_NETWORK_TOOLS;
+window.SUBAGENT_BASELINE_TOOLS = SUBAGENT_BASELINE_TOOLS;
+window.SUBAGENT_TOOL_CATALOG = SUBAGENT_TOOL_CATALOG;
+window.SUBAGENT_DEFAULT_GRANTS = SUBAGENT_DEFAULT_GRANTS;
+window.SUBAGENT_PROFILE_LIST = SUBAGENT_PROFILE_LIST;
 window.TOOLS_DIR = TOOLS_DIR;
 window.TOOLS_FILE = TOOLS_FILE;
 window.toolsDefaults = toolsDefaults;
@@ -1939,5 +2017,5 @@ window.viewersDefaults = viewersDefaults;
 window.VIRTUAL_AGENT_FILES = VIRTUAL_AGENT_FILES;
 
 export {
-    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE, toolsDefaults, viewersDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, DEFAULT_VIEWERS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, OFFICE_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, newViewerDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, TOOLS_DIR, VIEWERS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
+    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE, toolsDefaults, viewersDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, DEFAULT_VIEWERS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, OFFICE_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, newViewerDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, SUBAGENT_TOOL_DENYLIST, SUBAGENT_NETWORK_TOOLS, SUBAGENT_BASELINE_TOOLS, SUBAGENT_TOOL_CATALOG, SUBAGENT_DEFAULT_GRANTS, SUBAGENT_PROFILE_LIST, TOOLS_DIR, VIEWERS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
 };

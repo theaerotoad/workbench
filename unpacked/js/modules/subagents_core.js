@@ -3,8 +3,10 @@
 
 const SUBAGENT_PROFILES = new Set(['explore', 'research']);
 
-// Explicit mutating/exec denylist guarding against jsutils tools that declare "ask" in modes.
-const SUBAGENT_TOOL_DENYLIST = new Set([
+// Hard floor for subagents, from constants.js. Everything here mutates the workspace,
+// executes code, or spawns nested subagents, and cannot be granted from any layer
+// (workspace grants or a per-run `tools` argument).
+const SUBAGENT_TOOL_DENYLIST = window.SUBAGENT_TOOL_DENYLIST || new Set([
     'subagent',
     'edit',
     'write',
@@ -14,27 +16,40 @@ const SUBAGENT_TOOL_DENYLIST = new Set([
     'bash_fs',
     'bash_git',
     'py_run',
-    'generate_image'
+    'generate_image',
+    'speech_to_text'
 ]);
 
-// Explicit local read-only allowlist for the 'explore' profile.
-const SUBAGENT_EXPLORE_ALLOWLIST = new Set([
+// Core read-only tools every subagent keeps; not revocable in the UI, because without
+// them a subagent cannot explore a workspace at all.
+const SUBAGENT_BASELINE_TOOLS = window.SUBAGENT_BASELINE_TOOLS || new Set([
     'read',
     'grep',
     'find',
     'map',
     'changes',
     'view_pdf',
-    'view_office',
     'preview_image',
     'contact_sheet',
-    'load_skill',
-    'diff',
-    'hexdump',
-    'audio_meta'
+    'load_skill'
 ]);
 
-const SUBAGENT_WEB_TOOL_NAMES = new Set(['duckduckgo_search', 'fetch_url']);
+const SUBAGENT_NETWORK_TOOLS = window.SUBAGENT_NETWORK_TOOLS || new Set(['duckduckgo_search', 'fetch_url']);
+const SUBAGENT_WEB_TOOL_NAMES = SUBAGENT_NETWORK_TOOLS;
+// Bundle capability listings are bounded so a server exposing 100 capabilities cannot
+// dominate every subagent's context. Names are listed in full up to the cap; the tool
+// schema still carries the complete enum.
+const SUBAGENT_MAX_BUNDLES_LISTED = 6;
+const SUBAGENT_MAX_BUNDLE_CAPS_LISTED = 24;
+const SUBAGENT_MAX_BUNDLE_CAP_DESC = 200;
+
+function _clipCapDesc(s) {
+    const text = String(s || '').replace(/\s+/g, ' ').trim();
+    return text.length > SUBAGENT_MAX_BUNDLE_CAP_DESC
+        ? text.slice(0, SUBAGENT_MAX_BUNDLE_CAP_DESC - 1) + '…'
+        : text;
+}
+
 const SUBAGENT_MAX_IMAGES_PER_CALL = 4;
 const SUBAGENT_MAX_IMAGES_IN_CONTEXT = 6;
 const SUBAGENT_PERM_TIMEOUT_MS = 90000;
@@ -149,6 +164,176 @@ function getConfiguredTimeoutMs() {
     return sec * 1000;
 }
 
+function getPermissionMode() {
+    return window.AppConfig?.get('subagent-perm-mode', 'ask') === 'auto' ? 'auto' : 'ask';
+}
+
+// Workspace-level curated grants for a profile, from .agent/tools.json. Missing or
+// malformed config yields null so callers can distinguish "never configured" (use the
+// shipped defaults) from "configured empty" (the user deliberately granted nothing).
+function getProfileGrantsRaw(profile) {
+    try {
+        const p = window.getWorkspaceToolsConfig?.()?.subagents?.profiles?.[profile];
+        if (!p || !Array.isArray(p.grantTools)) return null;
+        return p.grantTools.filter(n => typeof n === 'string');
+    } catch (_) {
+        return null;
+    }
+}
+
+function getProfileGrants(profile) {
+    const raw = getProfileGrantsRaw(profile);
+    if (raw) return raw;
+    const defs = window.SUBAGENT_DEFAULT_GRANTS;
+    return Array.isArray(defs?.[profile]) ? defs[profile].slice() : [];
+}
+
+function persistProfileGrants(profile, names) {
+    if (typeof window.getWorkspaceToolsConfig !== 'function' ||
+        typeof window.saveWorkspaceToolsState !== 'function') {
+        return false;
+    }
+    try {
+        const cfg = window.getWorkspaceToolsConfig() || {};
+        cfg.subagents = (cfg.subagents && typeof cfg.subagents === 'object') ? cfg.subagents : {};
+        cfg.subagents.profiles = (cfg.subagents.profiles && typeof cfg.subagents.profiles === 'object')
+            ? cfg.subagents.profiles
+            : {};
+        cfg.subagents.profiles[profile] = { grantTools: Array.from(new Set(names)) };
+        window.setWorkspaceToolsConfig?.(cfg);
+        const wsKey = typeof window.getWorkspaceToolsKey === 'function' ? window.getWorkspaceToolsKey() : null;
+        window.saveWorkspaceToolsState?.(wsKey, cfg);
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+function setProfileGrant(profile, toolName, on) {
+    if (!SUBAGENT_PROFILES.has(profile)) return false;
+    const current = new Set(getProfileGrants(profile));
+    if (on) current.add(toolName); else current.delete(toolName);
+    return persistProfileGrants(profile, Array.from(current));
+}
+
+function resetProfileGrants(profile) {
+    if (!SUBAGENT_PROFILES.has(profile)) return false;
+    const defs = window.SUBAGENT_DEFAULT_GRANTS?.[profile];
+    // Refuse rather than wipe every grant when the defaults are unavailable — an empty
+    // list is a meaningful configuration here, not a safe fallback.
+    if (!Array.isArray(defs)) return false;
+    return persistProfileGrants(profile, defs.slice());
+}
+
+// Stronger than getToolIOKind, which misses these: anything that can touch the
+// workspace git store, spend a model call, or write through the plan file is out, even
+// if the tool's name and IO class look innocuous. Kept local on purpose — the shared
+// getToolIOKind() feeds parallel-batching and tool-box icons, and changing its return
+// domain would ripple into code paths unrelated to subagents.
+const SUBAGENT_FORBIDDEN_API_RE = /api\.(writeFile|renameFile|deleteFile|mkdir|gitStore|callModel|planFile)\s*\(/;
+
+function isEligibleForSubagent(name) {
+    const t = window.toolRegistry?.[name];
+    if (!t || t.error) return false;
+    if (SUBAGENT_TOOL_DENYLIST.has(name)) return false;
+    // A globally disabled tool cannot be granted either: checkPermission would deny every
+    // call, so offering it would only produce a dead checkbox.
+    if (t.permission === 'never') return false;
+    if (t.interactive === true) return false;
+    if (typeof t.code === 'string' && SUBAGENT_FORBIDDEN_API_RE.test(t.code)) return false;
+    return typeof window.getToolIOKind !== 'function' || window.getToolIOKind(name) === 'read';
+}
+
+// Every installed tool a subagent could be handed: registered, not broken, not a UI
+// round-trip, classifiably read-only, and outside the hard denylist. Deliberately NOT
+// derived from getToolsForMode('ask') — tools whose permission is 'ask' never appear in
+// the parent's tool list, which is exactly where most grantable extras live.
+function getSubagentGrantableTools() {
+    const registry = window.toolRegistry || {};
+    const catalog = window.SUBAGENT_TOOL_CATALOG || [];
+    const out = [];
+    for (const name of Object.keys(registry)) {
+        const t = registry[name];
+        if (!t || t.error) continue;
+        if (SUBAGENT_BASELINE_TOOLS.has(name)) continue;
+        if (!isEligibleForSubagent(name)) continue;
+        // A bundle grants its whole inner capability set under one name; the UI says so
+        // rather than implying "1 tool".
+        const bundle = typeof window.getToolBundleCapabilities === 'function'
+            ? window.getToolBundleCapabilities({
+                name,
+                description: t.description || '',
+                parameters: t.parameters
+            })
+            : null;
+        out.push({
+            name,
+            description: t.description || '',
+            isNetwork: SUBAGENT_NETWORK_TOOLS.has(name),
+            // rebuildToolRegistryFromFiles copies require_vision out of TOOL_META, but no
+            // built-in declares it, so also sniff the handler source.
+            isVision: t.require_vision === true || /require_vision/.test(t.code || ''),
+            inCatalog: catalog.includes(name),
+            capabilities: bundle ? bundle.names : null
+        });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    return out;
+}
+
+// Validate a per-run `tools` argument against the same safety gates the curated list
+// uses, so the model can widen a single subagent without widening every future one.
+// Already-granted names (including the always-on core) come back as `already`, so
+// asking for `read` on an explore subagent is a no-op rather than an error.
+function resolveRequestedExtraTools(raw, profile, hasVision) {
+    const accepted = [];
+    const already = [];
+    const rejected = [];
+    if (raw === undefined || raw === null) return { accepted, already, rejected };
+    const list = Array.isArray(raw) ? raw : [raw];
+    const grantable = new Set(getSubagentGrantableTools().map(t => t.name));
+    // Compare against what the subagent would *actually* have, not just the configured
+    // grants: a baseline or granted tool disabled globally (`never`) or hidden by vision
+    // is not available, so reporting it as 'already granted' would be a lie.
+    const active = new Set(
+        getToolsForSubagent(profile || 'explore', !!hasVision)
+            .map(e => e?.function?.name)
+            .filter(Boolean)
+    );
+    const seen = new Set();
+    for (const entry of list) {
+        // Junk must be reported, not skipped: a silently dropped name would otherwise
+        // look like a successful grant to the caller.
+        const name = typeof entry === 'string' ? entry.trim() : '';
+        if (!name) { rejected.push(String(entry)); continue; }
+        if (seen.has(name)) continue;
+        seen.add(name);
+        if (active.has(name)) already.push(name);
+        else if (grantable.has(name)) accepted.push(name);
+        else rejected.push(name);
+    }
+    return { accepted, already, rejected };
+}
+
+// What a profile actually gets, computed by the same code path the engine uses so the
+// Settings matrix cannot drift from runtime behaviour.
+function resolveSubagentToolset(profile, hasVision) {
+    const grants = new Set(getProfileGrants(profile));
+    const grantable = getSubagentGrantableTools();
+    const active = new Set(
+        getToolsForSubagent(profile, hasVision).map(e => e?.function?.name).filter(Boolean)
+    );
+    return {
+        profile,
+        grants: Array.from(grants),
+        grantable,
+        active,
+        baseline: Array.from(SUBAGENT_BASELINE_TOOLS),
+        permissionMode: getPermissionMode(),
+        hasVision: !!hasVision
+    };
+}
+
 function resolveSubagentModel(parentSessionId) {
     const configuredId = String(window.AppConfig?.get('subagent-model', '') || '').trim();
     if (configuredId && typeof window.findModelEntryById === 'function') {
@@ -193,25 +378,41 @@ function resolveSubagentModel(parentSessionId) {
     };
 }
 
-function getToolsForSubagent(profile, hasVision) {
+// Tools a subagent actually gets: the always-on core, plus the profile's curated
+// workspace grants, plus `extraTools` granted for this run only. Starting from
+// getToolsForMode('ask') is what keeps a globally `never`-disabled, broken, or
+// vision-gated tool from slipping through a grant.
+function getToolsForSubagent(profile, hasVision, extraTools) {
     if (typeof window.getToolsForMode !== 'function') return [];
+    const grants = new Set(getProfileGrants(profile));
+    const extra = new Set(Array.isArray(extraTools) ? extraTools : (extraTools ? [extraTools] : []));
     const askTools = window.getToolsForMode('ask', !!hasVision);
     const filtered = [];
     for (const schemaEntry of askTools) {
         const name = schemaEntry?.function?.name;
         if (!name) continue;
-        if (SUBAGENT_TOOL_DENYLIST.has(name)) continue;
-        const toolObj = window.toolRegistry?.[name];
-        if (!toolObj || toolObj.error) continue;
-        if (toolObj.interactive === true) continue;
-        if (typeof window.getToolIOKind === 'function' && window.getToolIOKind(name) !== 'read') continue;
-
-        if (profile === 'explore') {
-            if (!SUBAGENT_EXPLORE_ALLOWLIST.has(name)) continue;
-        }
+        // Baseline tools are always on; everything else needs a curated or per-run grant.
+        // The eligibility checks are identical for both tiers — a grant can only widen
+        // within the read-only pool, never past a write, exec, or interactive tool.
+        if (!isEligibleForSubagent(name)) continue;
+        if (!SUBAGENT_BASELINE_TOOLS.has(name) && !grants.has(name) && !extra.has(name)) continue;
         filtered.push(schemaEntry);
     }
     return filtered;
+}
+
+// Bundles inside a subagent's toolset, with the capabilities each one hides behind its
+// single name. Relies on tools_registry.getToolBundleCapabilities, which reads the
+// `tool_name.enum` the generators emit; returns [] when it is unavailable, so the prompt
+// degrades to today's plain name list rather than inventing capability names.
+function collectSubagentToolBundles(toolSchemas) {
+    if (typeof window.getToolBundleCapabilities !== 'function') return [];
+    const out = [];
+    for (const entry of (toolSchemas || [])) {
+        const b = window.getToolBundleCapabilities(entry);
+        if (b && b.names.length >= 2) out.push(b);
+    }
+    return out;
 }
 
 function buildSubagentSystemPrompt(profile, scope, tools) {
@@ -233,7 +434,7 @@ function buildSubagentSystemPrompt(profile, scope, tools) {
         );
         if (!hasWebTools) {
             lines.push(
-                '- NOTE: Web search and URL fetching tools (duckduckgo_search, fetch_url) are not currently installed or enabled in this workspace. Only local workspace tools are available — do not fabricate web searches or URLs.'
+                '- NOTE: Web search and URL fetching tools (duckduckgo_search, fetch_url) are not granted to this subagent. Only the tools listed under Available tools exist here — never fabricate a web search or a URL fetch.'
             );
         }
     } else {
@@ -256,6 +457,34 @@ function buildSubagentSystemPrompt(profile, scope, tools) {
 
     if (toolNames.length) {
         lines.push('', `Available tools: ${toolNames.join(', ')}`);
+        lines.push(
+            '- These tools are granted by the user and are the complete set you have. If a tool you would like is missing, work with what you have and note the gap in your report rather than guessing or fabricating its output.'
+        );
+
+        // Bundles hide several capabilities behind one name (`zim` really offers
+        // zim_search, zim_wiki_article, ...). Name-collapsing them in the prompt is why a
+        // model reaches for `read`/`grep` instead of the purpose-built capability, so
+        // spell the inner set out and say explicitly that it is callable.
+        const bundles = collectSubagentToolBundles(tools);
+        if (bundles.length) {
+            lines.push('', 'Tool bundles — each of these tools multiplexes several capabilities:');
+            for (const b of bundles.slice(0, SUBAGENT_MAX_BUNDLES_LISTED)) {
+                lines.push(`- ${b.bundleName}(tool_name="<one of the following>", tool_args={...})`);
+                const names = b.names.slice(0, SUBAGENT_MAX_BUNDLE_CAPS_LISTED);
+                lines.push(`    capabilities: ${names.join(', ')}` +
+                    (b.names.length > names.length ? ` (+${b.names.length - names.length} more)` : ''));
+                for (const n of names) {
+                    const d = b.descriptions[n];
+                    if (d) lines.push(`      - ${n}: ${_clipCapDesc(d)}`);
+                }
+            }
+            if (bundles.length > SUBAGENT_MAX_BUNDLES_LISTED) {
+                lines.push(`- (+${bundles.length - SUBAGENT_MAX_BUNDLES_LISTED} more bundle(s); see their tool schemas)`);
+            }
+            lines.push(
+                '  Select the bundle by passing its capability name in tool_name; the capability names above are NOT standalone tools. Prefer a bundle capability over a generic tool whenever it fits the task.'
+            );
+        }
     }
 
     if (hasLoadSkill && typeof window.formatSkillsSystemPromptSection === 'function') {
@@ -367,7 +596,11 @@ function formatSubagentReport(sa) {
     const elapsedMs = (sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now());
     const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : 'unknown';
     const u = _usageSummary(sa);
-    const meta = `Model: ${modelLabel} | Status: ${sa.status} | Turns: ${sa.turn}/${sa.maxTurns} | ${u.tools} | Tokens: ${u.label} | Read: ${_fmtChars(sa.readChars || 0)} | Duration: ${_formatElapsed(elapsedMs)}`;
+    let meta = `Model: ${modelLabel} | Status: ${sa.status} | Turns: ${sa.turn}/${sa.maxTurns} | ${u.tools} | Tokens: ${u.label} | Read: ${_fmtChars(sa.readChars || 0)} | Duration: ${_formatElapsed(elapsedMs)}`;
+    // Provenance for the parent: per-run grants are not obvious from the report body,
+    // and refused names must not be silently swallowed.
+    if (sa.extraTools?.length) meta += ` | Run-granted: ${sa.extraTools.join(', ')}`;
+    if (sa.rejectedExtraTools?.length) meta += ` | Requested but not grantable: ${sa.rejectedExtraTools.join(', ')}`;
     // The parent model quotes this line verbatim, so it must say when a figure is a guess.
     // Skipped when nothing was billed AND when no model call ever ran (label says "— tok").
     const _src = sa.usageSrc || {};
@@ -622,7 +855,7 @@ function _notifySubagentState(sa) {
     if (typeof window.remoteLeaseBusyMaybeChanged === 'function') window.remoteLeaseBusyMaybeChanged();
 }
 
-function createSubagentRecord({ parentSessionId, profile, task, rationale, scope, isAsync, modelEntry }) {
+function createSubagentRecord({ parentSessionId, profile, task, rationale, scope, isAsync, modelEntry, extraTools, rejectedExtraTools }) {
     const seq = ++_subagentSeq;
     const id = `sa_${seq}`;
     let resolveCompletion;
@@ -637,6 +870,10 @@ function createSubagentRecord({ parentSessionId, profile, task, rationale, scope
         rationale: rationale || '',
         scope: scope || '',
         isAsync: !!isAsync,
+        // Read-only tools granted for this run only, on top of the profile's curated
+        // grants, plus the ones the safety gates refused. Never persisted.
+        extraTools: Array.isArray(extraTools) ? extraTools.filter(n => typeof n === 'string') : [],
+        rejectedExtraTools: Array.isArray(rejectedExtraTools) ? rejectedExtraTools.filter(n => typeof n === 'string') : [],
         status: 'queued',
         modelEntry,
         turn: 0,
@@ -720,7 +957,7 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
     }
 
     if (!allowedToolMap.has(toolName)) {
-        const errMsg = `ERROR: Tool "${toolName}" is not permitted inside a read-only ${sa.profile} subagent.`;
+        const errMsg = `ERROR: Tool "${toolName}" is not in this ${sa.profile} subagent's granted toolset. It is either not granted (Settings -> Subagents -> Subagent tool access) or not eligible for subagents (writes, code execution, or a UI round-trip).`;
         _rejectCall(errMsg);
         window.subagentsUI?.onSubagentToolDone?.(sa, turnGroupEl, null, {
             toolName, args, output: errMsg, displayHtml: null, summary: 'tool not allowed', isError: true, images: null
@@ -919,7 +1156,7 @@ async function _runSubagentLoop(sa, onProgress = null) {
         _notifySubagentState(sa);
         emitProgress(`${sa.profile} #${sa.seq}: running…`);
 
-        const availableTools = getToolsForSubagent(sa.profile, !!sa.modelEntry.hasVision);
+        const availableTools = getToolsForSubagent(sa.profile, !!sa.modelEntry.hasVision, sa.extraTools);
         const allowedToolMap = new Map();
         for (const t of availableTools) {
             if (t?.function?.name) allowedToolMap.set(t.function.name, t);
@@ -1418,6 +1655,14 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
         return { output: msg, summary: window.summarizeToolError?.(msg) || 'no model configured' };
     }
 
+    // Optional per-run widening, validated against the same read-only gates the curated
+    // list uses. Anything unsafe or unknown is reported back rather than silently dropped.
+    const requested = resolveRequestedExtraTools(args.tools, profile, modelEntry.hasVision);
+    if (requested.rejected.length) {
+        const msg = `ERROR: Cannot grant ${requested.rejected.map(n => `"${n}"`).join(', ')} to a subagent. Only installed, non-interactive, read-only tools can be granted; mutating tools, code execution, and nested subagents are never eligible. Drop them or ask the user to grant them in Settings -> Subagents.`;
+        return { output: msg, summary: window.summarizeToolError?.(msg) || 'tools not grantable' };
+    }
+
     if (args.async === true) {
         const parallelAllowed = window.AppConfig?.get('subagent-allow-parallel', 'false') === 'true';
         const cap = getEffectiveConcurrency();
@@ -1439,7 +1684,8 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
             rationale: typeof args.rationale === 'string' ? args.rationale.trim() : '',
             scope: typeof args.scope === 'string' ? args.scope.trim() : '',
             isAsync: true,
-            modelEntry
+            modelEntry,
+            extraTools: requested.accepted
         });
 
         // Fire-and-forget execution; completion enters pending queue and triggers wake when ready.
@@ -1451,7 +1697,10 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
             window.subagentsUI?.updateStatusBarPill?.();
         }).catch(() => {});
 
-        const out = `Launched background subagent ${sa.id} (${sa.profile} #${sa.seq}) on model "${modelEntry.displayName || modelEntry.name}".\n` +
+        const grantedNote = requested.accepted.length
+            ? ` Run-granted tools: ${requested.accepted.join(', ')}.`
+            : '';
+        const out = `Launched background subagent ${sa.id} (${sa.profile} #${sa.seq}) on model "${modelEntry.displayName || modelEntry.name}".${grantedNote}\n` +
             `You may continue working, check progress with subagent(action="status", subagent_id="${sa.id}"), block with subagent(action="wait"), cancel with subagent(action="cancel", subagent_id="${sa.id}"), or finish your turn to be woken automatically when background subagents complete.`;
         return {
             output: out,
@@ -1467,7 +1716,8 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
         rationale: typeof args.rationale === 'string' ? args.rationale.trim() : '',
         scope: typeof args.scope === 'string' ? args.scope.trim() : '',
         isAsync: false,
-        modelEntry
+        modelEntry,
+        extraTools: requested.accepted
     });
 
     // Link synchronous subagent cancellation to parent session's activeController.
@@ -1533,6 +1783,15 @@ const subagentsCore = {
     getConfiguredTimeoutMs,
     resolveSubagentModel,
     getToolsForSubagent,
+    getSubagentGrantableTools,
+    isEligibleForSubagent,
+    collectSubagentToolBundles,
+    resolveSubagentToolset,
+    getProfileGrants,
+    setProfileGrant,
+    resetProfileGrants,
+    resolveRequestedExtraTools,
+    getPermissionMode,
     buildSubagentSystemPrompt,
     getSubagent,
     getAllSubagents,
