@@ -663,5 +663,181 @@ class TestNudges(unittest.TestCase):
                              "const task = ", "\n", "task assignment"))
 
 
+class TestGlobArgumentTolerance(unittest.TestCase):
+    """`find.pattern` and `grep.include` are globs, not paths, so they never cross api.* and the
+    host wrapper cannot reach them — a bash-style "/workspace/src/*.py" silently matched NOTHING
+    (the exact failure the change exists to remove, in a slot its path= fix missed).
+
+    Both are mirrored below and run over a fixture tree: the bash form must return exactly what
+    its relative twin returns, and a real folder named "workspace" must stay addressable.
+    """
+
+    TREE = ["probe/alpha.txt", "probe/nested/beta.txt", "workspace/gamma.txt",
+            "workbench/delta.md", "epsilon.txt", "src/app.js", "src/deep/x.py"]
+
+    @staticmethod
+    def _glob(glob, path_scoped):
+        """Mirror of globToRegex() (find.js/grep.js)."""
+        out = "^"
+        i = 0
+        while i < len(glob):
+            ch = glob[i]
+            if ch == "*":
+                if glob[i + 1:i + 2] == "*":
+                    if glob[i + 2:i + 3] == "/":
+                        out += "(?:.*/)?"
+                        i += 2
+                    else:
+                        out += ".*"
+                        i += 1
+                else:
+                    out += "[^/]*" if path_scoped else ".*"
+            elif ch == "?":
+                out += "[^/]" if path_scoped else "."
+            else:
+                out += re.sub(r"[.+^${}()|[\]\\]", r"\\\g<0>", ch)
+            i += 1
+        return re.compile(out + "$", re.I)
+
+    def _find_matcher(self, raw_pattern):
+        """Mirror of find.js compileFindPattern() including the root-token strip."""
+        stated = re.sub(r"^(?:\./)+", "", re.sub(r"\\", "/", str(raw_pattern or "").strip()))
+        rooted = js_strip_root_prefix(stated)
+        normalized = rooted or stated
+        anchored = stated.startswith("/")
+        clean = re.sub(r"^/+", "", normalized)
+        if not clean or clean in ("*", "**", "**/*"):
+            return lambda fp, rel: True
+        has_wildcard = bool(re.search(r"[*?]", clean))
+        has_slash = "/" in clean
+        if has_wildcard:
+            source = ("**/" + clean) if (has_slash and not anchored
+                                        and not clean.startswith("**/")) else clean
+            rx = self._glob(source, has_slash or anchored)
+            def match(fp, rel):
+                if has_slash or anchored:
+                    return bool(rx.match(rel)) if anchored else (bool(rx.match(rel)) or bool(rx.match(fp)))
+                return bool(rx.match(fp.split("/")[-1] or fp))
+            return match
+        needle = clean.lower()
+        return lambda fp, rel: needle in rel.lower() or needle in fp.lower()
+
+    def _include_matcher(self, include_str):
+        """Mirror of grep.js compileIncludeFilter()."""
+        if not include_str or not isinstance(include_str, str):
+            return None
+        parts = []
+        for raw in include_str.split(","):
+            s = re.sub(r"^(?:\./)+", "", re.sub(r"\\", "/", raw.strip()))
+            s = re.sub(r"^/+", "", js_strip_root_prefix(s) or "")
+            if s:
+                parts.append(s)
+        if not parts:
+            return None
+        matchers = []
+        for part in parts:
+            has_slash = "/" in part
+            rx = self._glob(part, has_slash)
+            matchers.append((rx, has_slash))
+        return lambda fp: any(rx.match(fp) if hs else rx.match(fp.split("/")[-1] or fp)
+                              for rx, hs in matchers)
+
+    def _hits(self, matcher):
+        out = []
+        for fp in self.TREE:
+            rel = fp  # no path= scoping in these cases
+            if matcher(fp, rel):
+                out.append(fp)
+        return sorted(out)
+
+    def _include_hits(self, include):
+        m = self._include_matcher(include)
+        if m is None:
+            return sorted(self.TREE)
+        return sorted(fp for fp in self.TREE if m(fp))
+
+    # --- find.pattern ---------------------------------------------------------
+
+    def test_find_bash_pattern_matches_relative_control(self):
+        cases = [
+            ("/workspace/probe/*.txt", "probe/*.txt"),
+            ("/workspace/probe/nested/*.txt", "probe/nested/*.txt"),
+            ("/workspace/**/*.txt", "**/*.txt"),
+            ("/workspace/src/**/*.py", "src/**/*.py"),
+            ("/workspace/probe/alpha.txt", "probe/alpha.txt"),
+            ("\\workspace\\probe\\*.txt", "probe/*.txt"),
+        ]
+        for bash, rel in cases:
+            with self.subTest(pattern=bash):
+                self.assertEqual(self._hits(self._find_matcher(bash)),
+                                 self._hits(self._find_matcher(rel)))
+                self.assertTrue(self._hits(self._find_matcher(bash)),
+                                f"{bash} matched nothing — the silent-zero regression")
+
+    def test_find_root_token_pattern_is_not_loosened_to_any_depth(self):
+        # "/workspace/*.txt" means root-level txt files; broadening it to a basename match would
+        # read more files than the caller asked for, which is the opposite failure.
+        self.assertEqual(self._hits(self._find_matcher("/workspace/*.txt")), ["epsilon.txt"])
+        self.assertEqual(self._hits(self._find_matcher("*.txt")),
+                         ["epsilon.txt", "probe/alpha.txt", "probe/nested/beta.txt",
+                          "workspace/gamma.txt"])
+
+    def test_find_relative_workspace_folder_still_addressable(self):
+        self.assertEqual(self._hits(self._find_matcher("workspace/*.txt")), ["workspace/gamma.txt"])
+        self.assertNotEqual(self._hits(self._find_matcher("workspace/*.txt")),
+                            self._hits(self._find_matcher("*.txt")))
+
+    def test_find_bare_root_pattern_is_untouched(self):
+        # "/workspace" strips to the empty root, which is not a search term: it must stay literal.
+        self.assertEqual(self._hits(self._find_matcher("/workspace")), ["workspace/gamma.txt"])
+
+    def test_find_source_strips_before_trimming_slashes(self):
+        src = TOOL_SRC["find"]
+        body = slice_between(src, "function compileFindPattern(rawPattern) {", "\n}\n",
+                             "compileFindPattern", include_end=True)
+        self.assertIn("stripRootPrefix(stated)", body)
+        self.assertLess(body.index("stripRootPrefix(stated)"), body.index("replace(/^\\/+/"),
+                        "compileFindPattern trims leading slashes before stripping the root")
+
+    # --- grep.include ---------------------------------------------------------
+
+    def test_grep_include_bash_matches_relative_control(self):
+        cases = [
+            ("/workspace/probe/*.txt", "probe/*.txt"),
+            ("/workspace/**/*.js", "**/*.js"),
+            ("/workspace/*.txt", "*.txt"),
+            ("/workspace/src/**/*.py", "src/**/*.py"),
+            ("/workspace/probe/nested/*.txt", "probe/nested/*.txt"),
+        ]
+        for bash, rel in cases:
+            with self.subTest(include=bash):
+                self.assertEqual(self._include_hits(bash), self._include_hits(rel))
+                self.assertTrue(self._include_hits(bash),
+                                f"include={bash} filtered out every file")
+
+    def test_grep_include_comma_list_strips_each_part(self):
+        self.assertEqual(self._include_hits("/workspace/probe/*.txt,workbench/*.md"),
+                         ["probe/alpha.txt", "workbench/delta.md"])
+        self.assertEqual(self._include_hits("/workspace/src/**/*.py"), ["src/deep/x.py"])
+
+    def test_grep_include_absolute_outside_root_is_untouched(self):
+        # /tmp is scratch, not the workspace: nothing strips it, so it matches nothing here.
+        self.assertEqual(self._include_hits("/tmp/*.js"), [])
+        # A non-root absolute path is not the workspace root; grep's existing slash trim makes it
+        # behave as its relative twin (no root strip, and therefore no correction note).
+        self.assertEqual(self._include_hits("/workbench/*.md"), self._include_hits("workbench/*.md"))
+        self.assertEqual(self._include_hits("/workbench/*.md"), ["workbench/delta.md"])
+
+    def test_grep_include_relative_workspace_folder_still_works(self):
+        self.assertEqual(self._include_hits("workspace/*.txt"), ["workspace/gamma.txt"])
+
+    def test_grep_include_source_strips_before_trimming_slashes(self):
+        body = slice_between(TOOL_SRC["grep"], "function compileIncludeFilter(includeStr) {",
+                             "\n}\n", "compileIncludeFilter", include_end=True)
+        self.assertIn("stripRootPrefix(", body)
+        self.assertLess(body.index("stripRootPrefix("), body.index("replace(/^\\/+/"),
+                        "compileIncludeFilter trims leading slashes before stripping the root")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

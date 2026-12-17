@@ -102,8 +102,15 @@ function globToRegex(glob, pathScoped) {
 }
 
 function compileFindPattern(rawPattern) {
-    const normalized = String(rawPattern || '').trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '');
-    const anchored = normalized.startsWith('/');
+    const stated = String(rawPattern || '').trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+    const stripped = stripRootPrefix(stated);
+    // A pattern can arrive as a bash path ("/workspace/src/*.py"), which anchors against a
+    // "workspace" folder that does not exist and silently matches nothing — the same failure class
+    // as path=. stripRootPrefix removes only the root token, so a relative "workspace/*.py" (a real
+    // folder) is untouched, and anchoring is preserved because what the caller wrote did start with
+    // a slash. A bare "/workspace" strips to '' and is therefore kept as the literal search term.
+    const normalized = (typeof stripped === 'string' && stripped) ? stripped : stated;
+    const anchored = stated.startsWith('/');
     const clean = normalized.replace(/^\/+/, '');
     if (!clean || clean === '*' || clean === '**' || clean === '**/*') {
         return () => true;
@@ -114,9 +121,11 @@ function compileFindPattern(rawPattern) {
         // Unanchored slash patterns match that folder at any depth ('**/' becomes '(?:.*/)?').
         // A leading '/' anchors the pattern to the workspace root (or to path= when given).
         const source = hasSlash && !anchored && !clean.startsWith('**/') ? '**/' + clean : clean;
-        const re = globToRegex(source, hasSlash);
+        // Anchoring is path-scoped even without a slash: '/foo.txt' means the file at the scope
+        // root, not any foo.txt at any depth, so '*' must not cross '/' (pathScoped=true).
+        const re = globToRegex(source, hasSlash || anchored);
         return (fp, relPath) => {
-            if (hasSlash) return anchored ? re.test(relPath) : (re.test(relPath) || re.test(fp));
+            if (hasSlash || anchored) return anchored ? re.test(relPath) : (re.test(relPath) || re.test(fp));
             const base = fp.split('/').pop() || fp;
             return re.test(base);
         };

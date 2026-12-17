@@ -129,9 +129,13 @@ function globToRegex(glob, pathScoped) {
 
 function compileIncludeFilter(includeStr) {
     if (!includeStr || typeof includeStr !== 'string') return null;
+    // Each comma-separated part may arrive as a bash path ("/workspace/src/**/*.js"), which
+    // would be matched against registry keys that never carry a root token and silently filter
+    // every file out. stripRootPrefix removes only the root token; "workspace/*.js" (a real
+    // folder) is left alone because it has no leading slash.
     const parts = includeStr
         .split(',')
-        .map(s => s.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, ''))
+        .map(s => String(stripRootPrefix(s.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '')) || '').replace(/^\/+/, ''))
         .filter(Boolean);
     if (!parts.length) return null;
     const matchers = parts.map(part => {
