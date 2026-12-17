@@ -1,7 +1,10 @@
 const PDFJS_VERSION = '6.5.438';
 const PDFJS_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}`;
 const MAX_PDF_BYTES = 64 * 1024 * 1024;
-const MAX_CACHED_DOCS = 3;
+const MAX_CACHED_DOCS = 6;
+const MAX_CACHED_IDLE_BYTES = 128 * 1024 * 1024;
+const MAX_CONCURRENT_TOOL_DOCS = 3;
+const MAX_CONCURRENT_LOADS = 2;
 const MAX_TEXT_CACHE_DOCS = 64;
 const MAX_TEXT_CACHE_CHARS = 10 * 1024 * 1024;
 const MAX_OUTLINE_ITEMS = 80;
@@ -11,14 +14,130 @@ const JPEG_QUALITY = 0.85;
 let _pdfjsPromise = null;
 let _workerBlobUrl = null;
 let _lastRootHandle = null;
+let _cacheEpoch = 0;
 
 // cacheKey -> { key, doc, size, lastUsed, refs, pendingDestroy }
 const _docCache = new Map();
-// cacheKey -> Promise<entry>
+// cacheKey -> { promise, waiters, entry, settled, epoch, abortCtrl }
 const _inFlightLoads = new Map();
 // cacheKey -> { key, numPages, pagesByNum: Map<number, { page, text, charCount, lowText }>, charCount, complete, lastUsed }
 const _textCache = new Map();
 let _textCacheTotalChars = 0;
+
+// Bounded concurrency for transient tool PDF operations (viewer tabs bypass this).
+// cacheKey -> active transient tool op count
+const _activeToolKeys = new Map();
+// Array<{ key, resolve, reject, signal, onAbort }>
+const _toolDocQueue = [];
+
+// Bounded concurrency for cold PDF loads (readBytes + pdfjsLib.getDocument).
+let _activeLoads = 0;
+// Array<{ resolve, reject, signal, onAbort }>
+const _loadQueue = [];
+
+function makeAbortError() {
+    return Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+}
+
+function acquireLoadSlot(signal) {
+    if (signal?.aborted) return Promise.reject(makeAbortError());
+    if (_activeLoads < MAX_CONCURRENT_LOADS) {
+        _activeLoads++;
+        return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+        const waiter = { resolve, reject, signal, onAbort: null };
+        if (signal) {
+            waiter.onAbort = () => {
+                const idx = _loadQueue.indexOf(waiter);
+                if (idx >= 0) {
+                    _loadQueue.splice(idx, 1);
+                    reject(makeAbortError());
+                }
+            };
+            signal.addEventListener('abort', waiter.onAbort, { once: true });
+        }
+        _loadQueue.push(waiter);
+    });
+}
+
+function releaseLoadSlot() {
+    _activeLoads = Math.max(0, _activeLoads - 1);
+    while (_activeLoads < MAX_CONCURRENT_LOADS && _loadQueue.length > 0) {
+        const next = _loadQueue.shift();
+        if (next.signal && next.onAbort) {
+            next.signal.removeEventListener('abort', next.onAbort);
+        }
+        if (next.signal?.aborted) {
+            next.reject(makeAbortError());
+            continue;
+        }
+        _activeLoads++;
+        next.resolve();
+    }
+}
+
+function canAdmitToolDocKey(key) {
+    if (_activeToolKeys.has(key)) return true;
+    const cached = _docCache.get(key);
+    if (cached && cached.doc) return true;
+    return _activeToolKeys.size < MAX_CONCURRENT_TOOL_DOCS;
+}
+
+function acquireToolDocSlot(key, signal) {
+    if (signal?.aborted) return Promise.reject(makeAbortError());
+    if (canAdmitToolDocKey(key)) {
+        _activeToolKeys.set(key, (_activeToolKeys.get(key) || 0) + 1);
+        return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+        const waiter = { key, resolve, reject, signal, onAbort: null };
+        if (signal) {
+            waiter.onAbort = () => {
+                const idx = _toolDocQueue.indexOf(waiter);
+                if (idx >= 0) {
+                    _toolDocQueue.splice(idx, 1);
+                    reject(makeAbortError());
+                }
+            };
+            signal.addEventListener('abort', waiter.onAbort, { once: true });
+        }
+        _toolDocQueue.push(waiter);
+    });
+}
+
+function _drainToolDocQueue() {
+    let i = 0;
+    while (i < _toolDocQueue.length) {
+        const waiter = _toolDocQueue[i];
+        if (waiter.signal?.aborted) {
+            _toolDocQueue.splice(i, 1);
+            if (waiter.onAbort) waiter.signal.removeEventListener('abort', waiter.onAbort);
+            waiter.reject(makeAbortError());
+            continue;
+        }
+        if (canAdmitToolDocKey(waiter.key)) {
+            _toolDocQueue.splice(i, 1);
+            if (waiter.signal && waiter.onAbort) {
+                waiter.signal.removeEventListener('abort', waiter.onAbort);
+            }
+            _activeToolKeys.set(waiter.key, (_activeToolKeys.get(waiter.key) || 0) + 1);
+            waiter.resolve();
+            continue;
+        }
+        i++;
+    }
+}
+
+function releaseToolDocSlot(key) {
+    const cur = _activeToolKeys.get(key) || 0;
+    if (cur <= 1) {
+        _activeToolKeys.delete(key);
+    } else {
+        _activeToolKeys.set(key, cur - 1);
+    }
+    _drainToolDocQueue();
+}
 
 async function loadPdfJs() {
     if (_pdfjsPromise) return _pdfjsPromise;
@@ -153,10 +272,12 @@ function destroyEntryIfIdle(entry) {
 }
 
 function clearPdfCache() {
+    _cacheEpoch++;
     for (const entry of _docCache.values()) {
         destroyEntryIfIdle(entry);
     }
     _docCache.clear();
+    _inFlightLoads.clear();
     _textCache.clear();
     _textCacheTotalChars = 0;
 }
@@ -213,12 +334,20 @@ function ensureWorkspaceCacheCurrent() {
     }
 }
 
-// Evict least-recently-used entries that hold NO live references (viewer tabs).
-// Entries with refs > 0 are always kept: they are actively open in the in-tab PDF
-// viewer. If every entry is referenced, the cache is allowed to grow past
-// MAX_CACHED_DOCS until viewer tabs call release().
+function getIdleDocCacheBytes() {
+    let total = 0;
+    for (const entry of _docCache.values()) {
+        if (entry.refs <= 0) total += (entry.size || 0);
+    }
+    return total;
+}
+
+// Evict least-recently-used entries that hold NO live references (viewer tabs
+// or active tool calls). Entries with refs > 0 are always kept. If every entry
+// is referenced, the cache is allowed to grow past MAX_CACHED_DOCS until callers
+// release their refs. Idle docs are bounded by both count and total byte size.
 function evictLruIfNeeded() {
-    while (_docCache.size > MAX_CACHED_DOCS) {
+    while (_docCache.size > MAX_CACHED_DOCS || getIdleDocCacheBytes() > MAX_CACHED_IDLE_BYTES) {
         let candidate = null;
         for (const entry of _docCache.values()) {
             if (entry.refs > 0) continue;
@@ -330,6 +459,7 @@ async function resolveRawFileSource(fp, password) {
         return {
             key,
             size: cachedVal.size,
+            ownedBytes: true,
             readBytes: async () => new Uint8Array(await cachedVal.arrayBuffer())
         };
     }
@@ -356,6 +486,7 @@ async function resolveRawFileSource(fp, password) {
         return {
             key,
             size: approxSize,
+            ownedBytes: true,
             readBytes: async () => dataUrlToBytes(cachedVal)
         };
     }
@@ -383,6 +514,7 @@ async function resolveRawFileSource(fp, password) {
         return {
             key,
             size: metaSize,
+            ownedBytes: true,
             readBytes: async () => {
                 const handle = meta?.handle || await window.getHandleByPath(fp);
                 if (!handle || typeof handle.getFile !== 'function') throw new Error(`ERROR: ${fp} not found`);
@@ -416,33 +548,36 @@ async function resolveRawFileSource(fp, password) {
     return {
         key,
         size: file.size,
+        ownedBytes: true,
         readBytes: async () => new Uint8Array(await file.arrayBuffer())
     };
 }
 
-async function acquirePdfDoc(fp, password, signal, preResolvedSrc = null) {
-    ensureWorkspaceCacheCurrent();
-    if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+function createInFlightLoad(fp, src, password) {
+    const rec = {
+        promise: null,
+        waiters: 0,
+        entry: null,
+        settled: false,
+        epoch: _cacheEpoch,
+        abortCtrl: new AbortController()
+    };
 
-    const src = preResolvedSrc || await resolvePdfSource(fp, password);
-    if (src.error) throw new Error(src.error);
+    rec.promise = (async () => {
+        const loadSignal = rec.abortCtrl.signal;
+        let loadSlotHeld = false;
+        try {
+            await acquireLoadSlot(loadSignal);
+            loadSlotHeld = true;
+            if (loadSignal.aborted || rec.waiters <= 0) throw makeAbortError();
 
-    const existing = _docCache.get(src.key);
-    if (existing && existing.doc) {
-        existing.lastUsed = Date.now();
-        existing.refs++;
-        return existing;
-    }
-
-    let loadPromise = _inFlightLoads.get(src.key);
-    if (!loadPromise) {
-        loadPromise = (async () => {
             let pdfjsLib;
             try {
                 pdfjsLib = await loadPdfJs();
             } catch (err) {
                 throw tagStageError('loadPdfJs', err);
             }
+            if (loadSignal.aborted || rec.waiters <= 0) throw makeAbortError();
 
             let rawBytes;
             try {
@@ -450,14 +585,22 @@ async function acquirePdfDoc(fp, password, signal, preResolvedSrc = null) {
             } catch (err) {
                 throw tagStageError('readBytes', err);
             }
+            if (loadSignal.aborted || rec.waiters <= 0) throw makeAbortError();
             if (!rawBytes || !hasPdfHeader(rawBytes)) {
                 throw new Error(`ERROR: ${fp} is not a valid PDF file (missing %PDF- header).`);
             }
 
-            // Pass a copy because pdf.js transfers/detaches the underlying ArrayBuffer to its worker.
-            const dataCopy = rawBytes.slice();
+            const byteLength = rawBytes.byteLength;
+            // pdf.js transfers/detaches the underlying ArrayBuffer to its worker.
+            // Only copy when the source buffer may be shared (e.g. registry.files or office_host).
+            const isTransferableOwned = src.ownedBytes === true
+                && rawBytes.byteOffset === 0
+                && rawBytes.byteLength === rawBytes.buffer.byteLength;
+            const dataForWorker = isTransferableOwned ? rawBytes : rawBytes.slice();
+            rawBytes = null;
+
             const docOpts = {
-                data: dataCopy,
+                data: dataForWorker,
                 cMapUrl: `${PDFJS_BASE}/cmaps/`,
                 cMapPacked: true,
                 standardFontDataUrl: `${PDFJS_BASE}/standard_fonts/`,
@@ -470,35 +613,144 @@ async function acquirePdfDoc(fp, password, signal, preResolvedSrc = null) {
             let doc;
             try {
                 const loadingTask = pdfjsLib.getDocument(docOpts);
-                doc = await loadingTask.promise;
+                const onLoadAbort = () => {
+                    try { loadingTask.destroy(); } catch (_) {}
+                };
+                if (loadSignal.aborted) {
+                    onLoadAbort();
+                    throw makeAbortError();
+                }
+                loadSignal.addEventListener('abort', onLoadAbort, { once: true });
+                try {
+                    doc = await loadingTask.promise;
+                } finally {
+                    loadSignal.removeEventListener('abort', onLoadAbort);
+                }
             } catch (err) {
+                if (loadSignal.aborted) throw makeAbortError();
                 throw tagStageError('getDocument', err);
+            }
+
+            // Synchronously hand off every active waiter into entry.refs BEFORE inserting into
+            // _docCache and running LRU eviction, so the newly loaded entry can never be
+            // self-evicted or closed during the microtask handoff.
+            rec.settled = true;
+            if (_inFlightLoads.get(src.key) === rec) {
+                _inFlightLoads.delete(src.key);
+            }
+            if (rec.waiters <= 0) {
+                try { Promise.resolve(doc.destroy()).catch(() => {}); } catch (_) {}
+                throw makeAbortError();
             }
 
             const entry = {
                 key: src.key,
                 doc,
-                size: rawBytes.byteLength,
+                size: byteLength,
                 lastUsed: Date.now(),
-                refs: 0,
+                refs: rec.waiters,
                 pendingDestroy: false
             };
-            _docCache.set(src.key, entry);
-            evictLruIfNeeded();
+            rec.entry = entry;
+
+            if (rec.epoch === _cacheEpoch) {
+                _docCache.set(src.key, entry);
+                evictLruIfNeeded();
+                _drainToolDocQueue();
+            } else {
+                // clearPdfCache() ran while loading: don't pollute the fresh cache,
+                // and destroy this doc as soon as its existing waiters release.
+                entry.pendingDestroy = true;
+            }
             return entry;
-        })().finally(() => {
-            _inFlightLoads.delete(src.key);
-        });
-        _inFlightLoads.set(src.key, loadPromise);
+        } catch (err) {
+            rec.settled = true;
+            if (_inFlightLoads.get(src.key) === rec) {
+                _inFlightLoads.delete(src.key);
+            }
+            throw err;
+        } finally {
+            if (loadSlotHeld) releaseLoadSlot();
+        }
+    })();
+
+    // Prevent unhandledRejection warnings if all waiters abort and detach early.
+    rec.promise.catch(() => {});
+    return rec;
+}
+
+function awaitInFlightLoad(rec, key, signal) {
+    if (signal?.aborted) return Promise.reject(makeAbortError());
+    rec.waiters++;
+    return new Promise((resolve, reject) => {
+        let done = false;
+        const onAbort = () => {
+            if (done) return;
+            done = true;
+            if (!rec.settled) {
+                rec.waiters = Math.max(0, rec.waiters - 1);
+                if (rec.waiters === 0) {
+                    if (_inFlightLoads.get(key) === rec) _inFlightLoads.delete(key);
+                    rec.abortCtrl.abort();
+                }
+            } else if (rec.entry) {
+                // rec.promise already settled and converted our waiter into +1 on rec.entry.refs.
+                releasePdfDocEntry(rec.entry);
+            }
+            reject(makeAbortError());
+        };
+        if (signal) {
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+        rec.promise.then(
+            (entry) => {
+                if (done) return;
+                done = true;
+                if (signal) signal.removeEventListener('abort', onAbort);
+                if (signal?.aborted) {
+                    releasePdfDocEntry(entry);
+                    reject(makeAbortError());
+                    return;
+                }
+                entry.lastUsed = Date.now();
+                resolve(entry);
+            },
+            (err) => {
+                if (done) return;
+                done = true;
+                if (signal) signal.removeEventListener('abort', onAbort);
+                reject(err);
+            }
+        );
+    });
+}
+
+async function acquirePdfDoc(fp, password, signal, preResolvedSrc = null) {
+    ensureWorkspaceCacheCurrent();
+    if (signal?.aborted) throw makeAbortError();
+
+    const src = preResolvedSrc || await resolvePdfSource(fp, password);
+    if (src.error) throw new Error(src.error);
+    if (signal?.aborted) throw makeAbortError();
+
+    const existing = _docCache.get(src.key);
+    if (existing && existing.doc) {
+        existing.lastUsed = Date.now();
+        existing.refs++;
+        return existing;
     }
 
-    const entry = await loadPromise;
-    if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
-    if (!entry.doc) {
+    let rec = _inFlightLoads.get(src.key);
+    if (!rec) {
+        rec = createInFlightLoad(fp, src, password);
+        _inFlightLoads.set(src.key, rec);
+    }
+
+    const entry = await awaitInFlightLoad(rec, src.key, signal);
+    if (!entry || !entry.doc) {
+        if (entry) releasePdfDocEntry(entry);
         throw new Error(`ERROR: PDF cache entry was closed while loading ${fp}; retry the call.`);
     }
-    entry.lastUsed = Date.now();
-    entry.refs++;
     return entry;
 }
 
@@ -507,9 +759,18 @@ async function withPdfDoc(rawFp, password, signal, fn) {
     const accessErr = checkPdfPathAccess(fp);
     if (accessErr) return { error: accessErr };
 
+    ensureWorkspaceCacheCurrent();
+    if (signal?.aborted) return { error: 'ERROR: PDF operation was cancelled.' };
+
+    const src = await resolvePdfSource(fp, password);
+    if (src.error) return { error: src.error };
+
+    let slotAcquired = false;
     let entry = null;
     try {
-        entry = await acquirePdfDoc(fp, password, signal);
+        await acquireToolDocSlot(src.key, signal);
+        slotAcquired = true;
+        entry = await acquirePdfDoc(fp, password, signal, src);
         return await fn(entry, fp);
     } catch (err) {
         if (!(err?.name === 'AbortError' && signal?.aborted)) {
@@ -517,12 +778,8 @@ async function withPdfDoc(rawFp, password, signal, fn) {
         }
         return { error: formatPdfError(fp, err, signal) };
     } finally {
-        if (entry) {
-            entry.refs = Math.max(0, entry.refs - 1);
-            if (entry.pendingDestroy && entry.refs === 0) {
-                destroyEntryIfIdle(entry);
-            }
-        }
+        if (entry) releasePdfDocEntry(entry);
+        if (slotAcquired) releaseToolDocSlot(src.key);
     }
 }
 
@@ -775,24 +1032,34 @@ async function pdfText(rawFp, opts = {}, signal = null) {
     const src = await resolvePdfSource(fp, password);
     if (src.error) return { error: src.error };
 
-    // Fast path: serve from extracted-text LRU cache without reopening PDFDocumentProxy or hitting WebDAV.
-    const cachedText = _textCache.get(src.key);
-    if (cachedText) {
+    const tryServeCachedText = () => {
+        const cachedText = _textCache.get(src.key);
+        if (!cachedText) return null;
         const wantAll = rawPages === 'all' || rawPages === undefined || rawPages === null;
         const resolved = resolveTargetPageList(rawPages, cachedText.numPages);
-        if (!resolved.error) {
-            const hasAllNeeded = wantAll
-                ? cachedText.complete
-                : resolved.pages.every(p => cachedText.pagesByNum.has(p));
-            if (hasAllNeeded) {
-                cachedText.lastUsed = Date.now();
-                return buildBudgetedTextResult(cachedText.numPages, resolved.pages, cachedText.pagesByNum, maxChars);
-            }
-        }
-    }
+        if (resolved.error) return null;
+        const hasAllNeeded = wantAll
+            ? cachedText.complete
+            : resolved.pages.every(p => cachedText.pagesByNum.has(p));
+        if (!hasAllNeeded) return null;
+        cachedText.lastUsed = Date.now();
+        return buildBudgetedTextResult(cachedText.numPages, resolved.pages, cachedText.pagesByNum, maxChars);
+    };
 
+    // Fast path: serve from extracted-text LRU cache without reopening PDFDocumentProxy or hitting WebDAV.
+    const fastHit = tryServeCachedText();
+    if (fastHit) return fastHit;
+
+    let slotAcquired = false;
     let entry = null;
     try {
+        await acquireToolDocSlot(src.key, signal);
+        slotAcquired = true;
+
+        // Re-check text cache in case another concurrent call populated it while we waited.
+        const postWaitHit = tryServeCachedText();
+        if (postWaitHit) return postWaitHit;
+
         entry = await acquirePdfDoc(fp, password, signal, src);
         const doc = entry.doc;
         const numPages = doc.numPages;
@@ -807,7 +1074,7 @@ async function pdfText(rawFp, opts = {}, signal = null) {
         const cacheEntry = _textCache.get(src.key);
 
         for (const pageNum of targetPages) {
-            if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+            if (signal?.aborted) throw makeAbortError();
 
             let rec = cacheEntry?.pagesByNum?.get(pageNum) || null;
             if (!rec) {
@@ -866,17 +1133,120 @@ async function pdfText(rawFp, opts = {}, signal = null) {
         }
         return { error: formatPdfError(fp, err, signal) };
     } finally {
-        if (entry) {
-            entry.refs = Math.max(0, entry.refs - 1);
-            if (entry.pendingDestroy && entry.refs === 0) {
-                destroyEntryIfIdle(entry);
-            }
-        }
+        if (entry) releasePdfDocEntry(entry);
+        if (slotAcquired) releaseToolDocSlot(src.key);
     }
 }
 
 function clampVal(v, lo, hi) {
     return Math.min(hi, Math.max(lo, v));
+}
+
+async function renderPageFromEntry(entry, n, { maxMegapixels = null, crop = null, maxSide = MAX_RENDER_SIDE }, signal = null) {
+    const doc = entry.doc;
+    if (n > doc.numPages) {
+        return { error: `ERROR: Page ${n} out of range (document has ${doc.numPages} page${doc.numPages === 1 ? '' : 's'}).` };
+    }
+    if (signal?.aborted) throw makeAbortError();
+    const pageLabel = labelForPage(await getPageLabelsCached(entry), n);
+
+    let page = null;
+    let canvas = null;
+    try {
+        page = await doc.getPage(n);
+        const baseVp = page.getViewport({ scale: 1 });
+        const baseW = Math.max(1, baseVp.width);
+        const baseH = Math.max(1, baseVp.height);
+
+        const hasCrop = !!(crop && ['x', 'y', 'width', 'height'].some(k => typeof crop[k] === 'number' && Number.isFinite(crop[k])));
+        let cx = 0, cy = 0, cw = 1, ch = 1;
+        if (hasCrop) {
+            cx = clampVal(Number.isFinite(crop.x) ? crop.x : 0, 0, 0.999);
+            cy = clampVal(Number.isFinite(crop.y) ? crop.y : 0, 0, 0.999);
+            cw = clampVal(Number.isFinite(crop.width) ? crop.width : (1 - cx), 0.001, 1 - cx);
+            ch = clampVal(Number.isFinite(crop.height) ? crop.height : (1 - cy), 0.001, 1 - cy);
+        }
+
+        const regionW = Math.max(1, baseW * cw);
+        const regionH = Math.max(1, baseH * ch);
+
+        // Compute dynamic scale to hit maxSide (default MAX_RENDER_SIDE) on longest edge, bounded by maxMegapixels.
+        let scale = maxSide / Math.max(regionW, regionH);
+        scale = clampVal(scale, 0.02, 4.0);
+
+        if (maxMegapixels) {
+            const maxPx = maxMegapixels * 1e6;
+            const estArea = (regionW * scale) * (regionH * scale);
+            if (estArea > maxPx) {
+                scale *= Math.sqrt(maxPx / estArea);
+            }
+        }
+
+        const fullVp = page.getViewport({ scale });
+        const fullW = Math.max(1, Math.round(fullVp.width));
+        const fullH = Math.max(1, Math.round(fullVp.height));
+
+        const sx = hasCrop ? Math.min(fullW - 1, Math.max(0, Math.round(cx * fullW))) : 0;
+        const sy = hasCrop ? Math.min(fullH - 1, Math.max(0, Math.round(cy * fullH))) : 0;
+        const outW = hasCrop ? Math.max(1, Math.min(fullW - sx, Math.round(cw * fullW))) : fullW;
+        const outH = hasCrop ? Math.max(1, Math.min(fullH - sy, Math.round(ch * fullH))) : fullH;
+
+        canvas = document.createElement('canvas');
+        canvas.width = outW;
+        canvas.height = outH;
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, outW, outH);
+
+        const renderTask = page.render({
+            canvas,
+            canvasContext: ctx,
+            viewport: fullVp,
+            transform: hasCrop ? [1, 0, 0, 1, -sx, -sy] : null,
+            background: 'rgb(255,255,255)'
+        });
+
+        if (signal) {
+            const onAbort = () => {
+                try { renderTask.cancel(); } catch (_) {}
+            };
+            if (signal.aborted) {
+                onAbort();
+            } else {
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            try {
+                await renderTask.promise;
+            } finally {
+                signal.removeEventListener('abort', onAbort);
+            }
+        } else {
+            await renderTask.promise;
+        }
+
+        if (signal?.aborted) throw makeAbortError();
+
+        const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+        return {
+            page: n,
+            pageLabel,
+            numPages: doc.numPages,
+            dataUrl,
+            width: outW,
+            height: outH,
+            sourceWidth: fullW,
+            sourceHeight: fullH,
+            crop: hasCrop ? { x: sx, y: sy, width: outW, height: outH } : null
+        };
+    } finally {
+        if (page) {
+            try { page.cleanup(); } catch (_) {}
+        }
+        if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
+    }
 }
 
 async function pdfRenderPage(fp, pageNum, opts = {}, signal = null) {
@@ -893,112 +1263,9 @@ async function pdfRenderPage(fp, pageNum, opts = {}, signal = null) {
         ? Math.min(opts.maxSide, MAX_RENDER_SIDE)
         : MAX_RENDER_SIDE;
 
-    return withPdfDoc(fp, password, signal, async (entry) => {
-        const doc = entry.doc;
-        if (n > doc.numPages) {
-            return { error: `ERROR: Page ${n} out of range (document has ${doc.numPages} page${doc.numPages === 1 ? '' : 's'}).` };
-        }
-        if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
-        const pageLabel = labelForPage(await getPageLabelsCached(entry), n);
-
-        let page = null;
-        let canvas = null;
-        try {
-            page = await doc.getPage(n);
-            const baseVp = page.getViewport({ scale: 1 });
-            const baseW = Math.max(1, baseVp.width);
-            const baseH = Math.max(1, baseVp.height);
-
-            const hasCrop = !!(crop && ['x', 'y', 'width', 'height'].some(k => typeof crop[k] === 'number' && Number.isFinite(crop[k])));
-            let cx = 0, cy = 0, cw = 1, ch = 1;
-            if (hasCrop) {
-                cx = clampVal(Number.isFinite(crop.x) ? crop.x : 0, 0, 0.999);
-                cy = clampVal(Number.isFinite(crop.y) ? crop.y : 0, 0, 0.999);
-                cw = clampVal(Number.isFinite(crop.width) ? crop.width : (1 - cx), 0.001, 1 - cx);
-                ch = clampVal(Number.isFinite(crop.height) ? crop.height : (1 - cy), 0.001, 1 - cy);
-            }
-
-            const regionW = Math.max(1, baseW * cw);
-            const regionH = Math.max(1, baseH * ch);
-
-            // Compute dynamic scale to hit maxSide (default MAX_RENDER_SIDE) on longest edge, bounded by maxMegapixels.
-            let scale = maxSide / Math.max(regionW, regionH);
-            scale = clampVal(scale, 0.02, 4.0);
-
-            if (maxMegapixels) {
-                const maxPx = maxMegapixels * 1e6;
-                const estArea = (regionW * scale) * (regionH * scale);
-                if (estArea > maxPx) {
-                    scale *= Math.sqrt(maxPx / estArea);
-                }
-            }
-
-            const fullVp = page.getViewport({ scale });
-            const fullW = Math.max(1, Math.round(fullVp.width));
-            const fullH = Math.max(1, Math.round(fullVp.height));
-
-            const sx = hasCrop ? Math.min(fullW - 1, Math.max(0, Math.round(cx * fullW))) : 0;
-            const sy = hasCrop ? Math.min(fullH - 1, Math.max(0, Math.round(cy * fullH))) : 0;
-            const outW = hasCrop ? Math.max(1, Math.min(fullW - sx, Math.round(cw * fullW))) : fullW;
-            const outH = hasCrop ? Math.max(1, Math.min(fullH - sy, Math.round(ch * fullH))) : fullH;
-
-            canvas = document.createElement('canvas');
-            canvas.width = outW;
-            canvas.height = outH;
-            const ctx = canvas.getContext('2d', { alpha: false });
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, outW, outH);
-
-            const renderTask = page.render({
-                canvas,
-                canvasContext: ctx,
-                viewport: fullVp,
-                transform: hasCrop ? [1, 0, 0, 1, -sx, -sy] : null,
-                background: 'rgb(255,255,255)'
-            });
-
-            if (signal) {
-                const onAbort = () => {
-                    try { renderTask.cancel(); } catch (_) {}
-                };
-                if (signal.aborted) {
-                    onAbort();
-                } else {
-                    signal.addEventListener('abort', onAbort, { once: true });
-                }
-                try {
-                    await renderTask.promise;
-                } finally {
-                    signal.removeEventListener('abort', onAbort);
-                }
-            } else {
-                await renderTask.promise;
-            }
-
-            if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
-
-            const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
-            return {
-                page: n,
-                pageLabel,
-                numPages: doc.numPages,
-                dataUrl,
-                width: outW,
-                height: outH,
-                sourceWidth: fullW,
-                sourceHeight: fullH,
-                crop: hasCrop ? { x: sx, y: sy, width: outW, height: outH } : null
-            };
-        } finally {
-            if (page) {
-                try { page.cleanup(); } catch (_) {}
-            }
-            if (canvas) {
-                canvas.width = 0;
-                canvas.height = 0;
-            }
-        }
-    });
+    return withPdfDoc(fp, password, signal, (entry) =>
+        renderPageFromEntry(entry, n, { maxMegapixels, crop, maxSide }, signal)
+    );
 }
 
 // Renders many pages as small thumbnails and composites them into one labelled
@@ -1018,17 +1285,28 @@ async function pdfContactSheet(fp, pages, opts = {}, signal = null) {
     const format = typeof opts?.format === 'string' ? opts.format : 'jpeg';
     const qRaw = Number(opts?.quality);
     const quality = Number.isFinite(qRaw) ? qRaw : 0.8;
+    const renderMaxSide = clampVal(Math.round(thumb * 1.5), 32, MAX_RENDER_SIDE);
 
-    const entries = [];
-    const aspects = [];
-    const pageLabels = [];
-    let firstError = null;
-    try {
+    // Acquire the PDF once for the entire sheet so concurrent tool calls cannot
+    // evict and force full reloads between tiles, then release before compositing.
+    const rendered = await withPdfDoc(fp, password, signal, async (entry, normFp) => {
+        const entries = [];
+        const aspects = [];
+        const pageLabels = [];
+        let firstError = null;
+        const labels = await getPageLabelsCached(entry);
+
         for (const p of pages) {
-            if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
-            const res = await pdfRenderPage(fp, p, { password, maxSide: Math.round(thumb * 1.5) }, signal);
-            if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
-            const printed = res?.pageLabel || null;
+            if (signal?.aborted) throw makeAbortError();
+            let res;
+            try {
+                res = await renderPageFromEntry(entry, p, { maxSide: renderMaxSide }, signal);
+            } catch (err) {
+                if (signal?.aborted || err?.name === 'AbortError') throw err;
+                res = { error: formatPdfError(normFp, err, signal) };
+            }
+            if (signal?.aborted) throw makeAbortError();
+            const printed = res?.pageLabel || labelForPage(labels, p) || null;
             pageLabels.push(printed);
             // Caption: PDF index, plus the printed label when it differs (e.g. "p. 3 (iii)").
             const label = printed ? `p. ${p} (${printed})` : `p. ${p}`;
@@ -1041,9 +1319,14 @@ async function pdfContactSheet(fp, pages, opts = {}, signal = null) {
             entries.push({ dataUrl: res.dataUrl, label, caption: label });
             if (res.width > 0 && res.height > 0) aspects.push(res.height / res.width);
         }
-    } catch (err) {
-        return { error: formatPdfError(normalizeFp(fp), err, signal) };
+
+        return { entries, aspects, pageLabels, firstError };
+    });
+
+    if (!rendered || rendered.error) {
+        return { error: (rendered && rendered.error) || 'ERROR: no pages could be rendered.' };
     }
+    const { entries, aspects, pageLabels, firstError } = rendered;
     if (!aspects.length) {
         return { error: firstError || 'ERROR: no pages could be rendered.' };
     }
