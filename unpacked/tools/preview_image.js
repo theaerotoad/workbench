@@ -168,6 +168,46 @@ function listPaths(paths, max = 50) {
         : paths.join(', ');
 }
 
+// --- Workspace-root tolerance (mirrors window.normalizeToolPath in js/modules/fs_utils.js) ----
+// bash_run and py_run print the workspace root as /workspace/..., but this tool is keyed
+// workspace-RELATIVE with no leading slash, so a copied path keeps `workspace` as a real path
+// segment: reads 404, searches silently return zero matches, writes create phantom files.
+// Deliberately narrow — the root token is only recognised behind a LEADING SLASH, so ordinary
+// user directories named "workspace"/"workbench" are never touched, and neither is scratch
+// space (/tmp, /home/user). Returns '' for the bare root (there is no valid non-empty reading
+// of it) and records every correction so _pathNote() can tell the model. All copies of this
+// block across the built-in tools are byte-identical on purpose;
+// tests/test_workspace_path_normalization.py asserts it.
+const _strippedPaths = [];
+
+function stripRootPrefix(p) {
+    if (typeof p !== 'string') return p;
+    const s = p.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^(?:\.\/)+/, '').replace(/^(?:\/\.)+(?=\/)/g, '');
+    if (!s.startsWith('/')) return s;
+    const m = /^\/workspace(?:\/([\s\S]*))?$/.exec(s);
+    if (m) {
+        const rest = (m[1] == null ? '' : m[1]).replace(/\/\.$/, '');
+        if (rest === '' || rest === '.') return '';
+        if (rest !== p) _stripNote(p, rest);
+        return rest;
+    }
+    return s === '/' ? '' : s;
+}
+
+function _stripNote(from, to) {
+    if (!_strippedPaths.some(e => e.from === from)) _strippedPaths.push({ from, to });
+}
+
+// Non-fatal notice for the model, in the existing "[note: ...]" idiom. Returns '' when nothing
+// was corrected. Prepend to SUCCESSFUL output only — never to an ERROR return, so a failure
+// stays the first thing the model reads.
+function _pathNote() {
+    if (!_strippedPaths.length) return '';
+    const ex = _strippedPaths.slice(0, 3).map(e => `"${e.from}" -> "${e.to}"`).join(', ');
+    const more = _strippedPaths.length > 3 ? ` (+${_strippedPaths.length - 3} more)` : '';
+    return `[note: corrected ${_strippedPaths.length} bash-style path${_strippedPaths.length === 1 ? '' : 's'} \u2014 these tools take workspace-relative paths like "src/app.js", not the "/workspace/..." paths bash and py_run print. Corrected: ${ex}${more}. Use relative paths in later calls and subagent briefs.]`;
+}
+
 async function handler(args, api) {
     const maxImages = clampNum(await api.getSetting('maxImages'), 1, 64, 8);
     const maxMegapixels = clampNum(await api.getSetting('maxMegapixels'), 0.25, 50, 1.5);
@@ -185,7 +225,10 @@ async function handler(args, api) {
         if (hasTopCrop) return fail(api, (args.files[0] && args.files[0].filepath) || '', 'When using files, put x/y/width/height on each entry, not at top level.');
         for (const e of args.files) {
             if (e && typeof e.filepath === 'string') {
-                const t = { filepath: e.filepath };
+                // Correct each entry's bash-style path before the host resolves it.
+                const cleaned = stripRootPrefix(e.filepath);
+                if (typeof cleaned !== 'string' || !cleaned) continue;   // bare "/workspace" is not an image
+                const t = { filepath: cleaned };
                 ['x', 'y', 'width', 'height'].forEach(k => { if (e[k] !== undefined && e[k] !== null) t[k] = e[k]; });
                 targets.push(t);
             }
@@ -200,7 +243,9 @@ async function handler(args, api) {
                 + ` ${nextStepHint(overflowTargets, requested)}]`;
         }
     } else if (args.filepath) {
-        const t = { filepath: args.filepath };
+        const cleaned = stripRootPrefix(args.filepath);
+        if (typeof cleaned !== 'string' || !cleaned) return { output: 'ERROR: Provide a workspace-relative image path (e.g. "docs/diagram.png"), not the bare "/workspace" root.' };
+        const t = { filepath: cleaned };
         ['x', 'y', 'width', 'height'].forEach(k => { if (args[k] !== undefined && args[k] !== null) t[k] = args[k]; });
         targets.push(t);
     } else {
@@ -245,6 +290,8 @@ async function handler(args, api) {
 
     // This text is what the model reads; the images themselves are passed separately via `images`.
     const lines = [];
+    const pathNote = _pathNote();
+    if (pathNote) lines.push(pathNote);
     if (truncatedNote) lines.push(truncatedNote);
     if (budgetSkipped.length) {
         const skippedTargets = targets.filter(t => budgetSkipped.includes(t.filepath));
@@ -336,9 +383,10 @@ async function handler(args, api) {
 
     await api.showUI(displayHtml);
 
-    // All targets failed: plain error output, no image turn pushed.
+    // All targets failed: plain error output, no image turn pushed. Drop the path note in that
+    // case so the failure stays the first thing the model reads.
     if (!images.length) {
-        return { output, summary: header };
+        return { output: pathNote && output.startsWith(pathNote) ? output.slice(pathNote.length).replace(/^\n+/, '') : output, summary: header };
     }
 
     const ret = { output, summary: header, images, displayHtml };

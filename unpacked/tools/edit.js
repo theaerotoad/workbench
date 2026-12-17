@@ -1023,6 +1023,46 @@ function renderRecordDiffRows(rec, showHeader, remainingBudget) {
     return { html, used, truncated: false };
 }
 
+// --- Workspace-root tolerance (mirrors window.normalizeToolPath in js/modules/fs_utils.js) ----
+// bash_run and py_run print the workspace root as /workspace/..., but this tool is keyed
+// workspace-RELATIVE with no leading slash, so a copied path keeps `workspace` as a real path
+// segment: reads 404, searches silently return zero matches, writes create phantom files.
+// Deliberately narrow — the root token is only recognised behind a LEADING SLASH, so ordinary
+// user directories named "workspace"/"workbench" are never touched, and neither is scratch
+// space (/tmp, /home/user). Returns '' for the bare root (there is no valid non-empty reading
+// of it) and records every correction so _pathNote() can tell the model. All copies of this
+// block across the built-in tools are byte-identical on purpose;
+// tests/test_workspace_path_normalization.py asserts it.
+const _strippedPaths = [];
+
+function stripRootPrefix(p) {
+    if (typeof p !== 'string') return p;
+    const s = p.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^(?:\.\/)+/, '').replace(/^(?:\/\.)+(?=\/)/g, '');
+    if (!s.startsWith('/')) return s;
+    const m = /^\/workspace(?:\/([\s\S]*))?$/.exec(s);
+    if (m) {
+        const rest = (m[1] == null ? '' : m[1]).replace(/\/\.$/, '');
+        if (rest === '' || rest === '.') return '';
+        if (rest !== p) _stripNote(p, rest);
+        return rest;
+    }
+    return s === '/' ? '' : s;
+}
+
+function _stripNote(from, to) {
+    if (!_strippedPaths.some(e => e.from === from)) _strippedPaths.push({ from, to });
+}
+
+// Non-fatal notice for the model, in the existing "[note: ...]" idiom. Returns '' when nothing
+// was corrected. Prepend to SUCCESSFUL output only — never to an ERROR return, so a failure
+// stays the first thing the model reads.
+function _pathNote() {
+    if (!_strippedPaths.length) return '';
+    const ex = _strippedPaths.slice(0, 3).map(e => `"${e.from}" -> "${e.to}"`).join(', ');
+    const more = _strippedPaths.length > 3 ? ` (+${_strippedPaths.length - 3} more)` : '';
+    return `[note: corrected ${_strippedPaths.length} bash-style path${_strippedPaths.length === 1 ? '' : 's'} \u2014 these tools take workspace-relative paths like "src/app.js", not the "/workspace/..." paths bash and py_run print. Corrected: ${ex}${more}. Use relative paths in later calls and subagent briefs.]`;
+}
+
 // --- Handler -----------------------------------------------------------------
 
 async function handler(args, api) {
@@ -1098,6 +1138,17 @@ async function handler(args, api) {
 
     if (api.mode === 'ask') return { output: "ERROR: Ask mode is strictly read-only. File modification is disabled. Switch to Code mode to apply changes." };
     if (api.mode === 'plan') return { output: `ERROR: Plan mode is for planning only. Do not edit source code files. Write the complete plan to ${api.planFile}.` };
+
+    // Correct a bash-style "/workspace/..." path ONCE, here, so every later read of
+    // args.filepath (guards, readFile/writeFile, headers, summaries, error cards) sees the same
+    // target the host will resolve. args is this call's own deserialized object, so mutating it
+    // cannot be observed outside the run.
+    args.filepath = stripRootPrefix(args.filepath);
+    if (!args.filepath || typeof args.filepath !== 'string') {
+        const msg = 'Invalid filepath. Pass a workspace-relative path such as "src/app.js" — the bare workspace root is not a file.';
+        await api.showUI(renderErrorHtml(String(args.filepath || ''), msg));
+        return { output: `ERROR: ${msg}` };
+    }
 
     if (!(await api.fileExists(args.filepath))) {
         const msg = `${args.filepath} not found`;
@@ -1301,7 +1352,8 @@ async function handler(args, api) {
         }
 
         await api.showUI(displayHtml);
-        return { output: resultText, summary };
+        const pathNote = _pathNote();
+        return { output: pathNote ? `${pathNote}\n\n${resultText}` : resultText, summary };
     } catch (e) {
         let hint = e && e.hint ? e.hint : null;
         const batchPrefix = (e && e.isBatch && e.editIndex) ? `edit #${e.editIndex} failed — ` : '';

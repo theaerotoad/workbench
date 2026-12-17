@@ -455,6 +455,16 @@ function buildSubagentSystemPrompt(profile, scope, tools) {
         lines.push('', `Preferred scope boundary: ${String(scope).trim()}`);
     }
 
+    // Path convention, stated once per subagent (not per brief). A brief written by a parent that
+    // just ran bash or py_run tends to quote "/workspace/pkg/file.py", which is that sandbox's
+    // root, not this tool's: file tools are keyed workspace-relative with no leading slash.
+    lines.push(
+        '',
+        'PATHS:',
+        '- Every path argument (read, grep, find, map, changes, view_pdf, preview_image, contact_sheet) is WORKSPACE-RELATIVE with no leading slash, e.g. "src/app.js".',
+        '- If the brief or a parent report gives you "/workspace/foo/bar.py" or another absolute path, drop the leading "/workspace/" (or the absolute root) and use "foo/bar.py". Tools also auto-correct that prefix, so if a read still fails the file genuinely is not there — use find or map instead of retrying the same path.'
+    );
+
     if (toolNames.length) {
         lines.push('', `Available tools: ${toolNames.join(', ')}`);
         lines.push(

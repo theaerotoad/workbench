@@ -2227,20 +2227,66 @@ function buildFileUiRow(fd) {
         </div>`;
 }
 
+// --- Workspace-root tolerance (mirrors window.normalizeToolPath in js/modules/fs_utils.js) ----
+// bash_run and py_run print the workspace root as /workspace/..., but this tool is keyed
+// workspace-RELATIVE with no leading slash, so a copied path keeps `workspace` as a real path
+// segment: reads 404, searches silently return zero matches, writes create phantom files.
+// Deliberately narrow — the root token is only recognised behind a LEADING SLASH, so ordinary
+// user directories named "workspace"/"workbench" are never touched, and neither is scratch
+// space (/tmp, /home/user). Returns '' for the bare root (there is no valid non-empty reading
+// of it) and records every correction so _pathNote() can tell the model. All copies of this
+// block across the built-in tools are byte-identical on purpose;
+// tests/test_workspace_path_normalization.py asserts it.
+const _strippedPaths = [];
+
+function stripRootPrefix(p) {
+    if (typeof p !== 'string') return p;
+    const s = p.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^(?:\.\/)+/, '').replace(/^(?:\/\.)+(?=\/)/g, '');
+    if (!s.startsWith('/')) return s;
+    const m = /^\/workspace(?:\/([\s\S]*))?$/.exec(s);
+    if (m) {
+        const rest = (m[1] == null ? '' : m[1]).replace(/\/\.$/, '');
+        if (rest === '' || rest === '.') return '';
+        if (rest !== p) _stripNote(p, rest);
+        return rest;
+    }
+    return s === '/' ? '' : s;
+}
+
+function _stripNote(from, to) {
+    if (!_strippedPaths.some(e => e.from === from)) _strippedPaths.push({ from, to });
+}
+
+// Non-fatal notice for the model, in the existing "[note: ...]" idiom. Returns '' when nothing
+// was corrected. Prepend to SUCCESSFUL output only — never to an ERROR return, so a failure
+// stays the first thing the model reads.
+function _pathNote() {
+    if (!_strippedPaths.length) return '';
+    const ex = _strippedPaths.slice(0, 3).map(e => `"${e.from}" -> "${e.to}"`).join(', ');
+    const more = _strippedPaths.length > 3 ? ` (+${_strippedPaths.length - 3} more)` : '';
+    return `[note: corrected ${_strippedPaths.length} bash-style path${_strippedPaths.length === 1 ? '' : 's'} \u2014 these tools take workspace-relative paths like "src/app.js", not the "/workspace/..." paths bash and py_run print. Corrected: ${ex}${more}. Use relative paths in later calls and subagent briefs.]`;
+}
+
 // --- Handler ----------------------------------------------------------------
 async function handler(args, api) {
     args = args || {};
     const startedAt = Date.now();
 
-    let targetPath = String(args.path || '')
+    // stripRootPrefix first: the trailing replace() would otherwise drop the leading slash that
+    // distinguishes "/workspace/src" (bash's root) from "workspace/src" (a real folder).
+    let targetPath = String(stripRootPrefix(String(args.path == null ? '' : args.path)))
         .trim()
-        .replace(/\\/g, '/')
-        .replace(/^(\.\/)+/, '')
         .replace(/^\/+|\/+$/g, '');
     if (targetPath === '.') targetPath = '';
 
     const symbolQuery = typeof args.symbol === 'string' ? args.symbol.trim() : '';
     const outFormat = args.format === 'json' ? 'json' : 'text';
+    // Prepends the path-correction note to a text result. Skipped for format="json", which must
+    // stay parseable; the correction itself still applies there.
+    const withPathNote = (s) => {
+        const n = _pathNote();
+        return (n && outFormat !== 'json') ? `${n}\n\n${s}` : s;
+    };
     const rawDetail = typeof args.detail === 'string' ? args.detail.trim().toLowerCase() : 'auto';
     const requestedDetail = ['auto', 'full', 'top', 'summary'].includes(rawDetail) ? rawDetail : 'auto';
     const rawOffset = Number(args.offset);
@@ -2280,12 +2326,12 @@ async function handler(args, api) {
             const out = outFormat === 'json'
                 ? JSON.stringify({ symbol: symbolQuery, matches: [], total_matches: 0, returned: 0, files_scanned: 0, files_parsed: 0, truncated: false, skipped: [] })
                 : `No definitions matching "${symbolQuery}" found in ${targetPath || 'root'} (0 files scanned).`;
-            return { output: out, summary: `Map symbol "${symbolQuery}": 0 matches` };
+            return { output: withPathNote(out), summary: `Map symbol "${symbolQuery}": 0 matches` };
         }
         const out = outFormat === 'json'
             ? JSON.stringify({ files: [], total_files: 0, offset: 0, returned: 0, next_offset: null, detail: requestedDetail === 'auto' ? 'full' : requestedDetail, skipped: [] })
             : `No supported files found in ${targetPath || 'root'}.`;
-        return { output: out, summary: `Map: ${targetPath || 'root'} (0 files)` };
+        return { output: withPathNote(out), summary: `Map: ${targetPath || 'root'} (0 files)` };
     }
 
     // Shared runtime context for parsing
@@ -2506,7 +2552,7 @@ async function handler(args, api) {
             `);
 
             return {
-                output: finalOutput,
+                output: withPathNote(finalOutput),
                 summary: `Map symbol "${symbolQuery}": ${totalMatches} match${totalMatches === 1 ? '' : 'es'}`
             };
         }
@@ -2519,7 +2565,7 @@ async function handler(args, api) {
             const out = outFormat === 'json'
                 ? JSON.stringify({ files: [], total_files: totalFiles, offset, returned: 0, next_offset: null, detail: requestedDetail === 'auto' ? 'full' : requestedDetail, skipped: [] })
                 : msg;
-            return { output: out, summary: `Map: ${targetPath || 'root'} (offset past end)` };
+            return { output: withPathNote(out), summary: `Map: ${targetPath || 'root'} (offset past end)` };
         }
 
         const remainingFiles = candidateFiles.slice(offset);
@@ -2635,7 +2681,7 @@ async function handler(args, api) {
 
         const pageNote = paged.nextOffset !== null ? `, ${offset + 1}-${offset + paged.countCovered}/${totalFiles}` : '';
         return {
-            output: paged.str,
+            output: withPathNote(paged.str),
             summary: `Map: ${targetPath || 'root'} (${mappedInPage.length} files${pageNote})`
         };
     } finally {

@@ -236,10 +236,51 @@ async function fail(api, fp, msg) {
     return { output: `ERROR: ${msg}` };
 }
 
+// --- Workspace-root tolerance (mirrors window.normalizeToolPath in js/modules/fs_utils.js) ----
+// bash_run and py_run print the workspace root as /workspace/..., but this tool is keyed
+// workspace-RELATIVE with no leading slash, so a copied path keeps `workspace` as a real path
+// segment: reads 404, searches silently return zero matches, writes create phantom files.
+// Deliberately narrow — the root token is only recognised behind a LEADING SLASH, so ordinary
+// user directories named "workspace"/"workbench" are never touched, and neither is scratch
+// space (/tmp, /home/user). Returns '' for the bare root (there is no valid non-empty reading
+// of it) and records every correction so _pathNote() can tell the model. All copies of this
+// block across the built-in tools are byte-identical on purpose;
+// tests/test_workspace_path_normalization.py asserts it.
+const _strippedPaths = [];
+
+function stripRootPrefix(p) {
+    if (typeof p !== 'string') return p;
+    const s = p.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^(?:\.\/)+/, '').replace(/^(?:\/\.)+(?=\/)/g, '');
+    if (!s.startsWith('/')) return s;
+    const m = /^\/workspace(?:\/([\s\S]*))?$/.exec(s);
+    if (m) {
+        const rest = (m[1] == null ? '' : m[1]).replace(/\/\.$/, '');
+        if (rest === '' || rest === '.') return '';
+        if (rest !== p) _stripNote(p, rest);
+        return rest;
+    }
+    return s === '/' ? '' : s;
+}
+
+function _stripNote(from, to) {
+    if (!_strippedPaths.some(e => e.from === from)) _strippedPaths.push({ from, to });
+}
+
+// Non-fatal notice for the model, in the existing "[note: ...]" idiom. Returns '' when nothing
+// was corrected. Prepend to SUCCESSFUL output only — never to an ERROR return, so a failure
+// stays the first thing the model reads.
+function _pathNote() {
+    if (!_strippedPaths.length) return '';
+    const ex = _strippedPaths.slice(0, 3).map(e => `"${e.from}" -> "${e.to}"`).join(', ');
+    const more = _strippedPaths.length > 3 ? ` (+${_strippedPaths.length - 3} more)` : '';
+    return `[note: corrected ${_strippedPaths.length} bash-style path${_strippedPaths.length === 1 ? '' : 's'} \u2014 these tools take workspace-relative paths like "src/app.js", not the "/workspace/..." paths bash and py_run print. Corrected: ${ex}${more}. Use relative paths in later calls and subagent briefs.]`;
+}
+
 // --- Handler -----------------------------------------------------------------
 
 async function handler(args, api) {
-    const fp = args.filepath;
+    const fp = stripRootPrefix(args.filepath);
+    if (!fp) return fail(api, String(args.filepath || ''), 'filepath is required (workspace-relative, e.g. "src/app.js" — not the bare "/workspace" root).');
 
     if (await api.isBinary(fp)) {
         if (/\.pdf$/i.test(fp)) {
@@ -279,7 +320,8 @@ async function handler(args, api) {
     const totalReturnedRows = totalReturned;
 
     // Notices go at the top so they are seen before the content.
-    const topNotices = notes.map(n => `[note: ${n}]`);
+    const pathNote = _pathNote();
+    const topNotices = (pathNote ? [pathNote] : []).concat(notes.map(n => `[note: ${n}]`));
     if (truncated) {
         const chunks = chunkRanges(notShown, maxLines);
         const shownChunks = chunks.slice(0, 3).map(([a, b]) => `[${a},${b}]`).join(',');

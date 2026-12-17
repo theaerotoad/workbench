@@ -67,17 +67,61 @@ async function fail(api, src, msg) {
     return { output: `ERROR: ${clean}` };
 }
 
+// --- Workspace-root tolerance (mirrors window.normalizeToolPath in js/modules/fs_utils.js) ----
+// bash_run and py_run print the workspace root as /workspace/..., but this tool is keyed
+// workspace-RELATIVE with no leading slash, so a copied path keeps `workspace` as a real path
+// segment: reads 404, searches silently return zero matches, writes create phantom files.
+// Deliberately narrow — the root token is only recognised behind a LEADING SLASH, so ordinary
+// user directories named "workspace"/"workbench" are never touched, and neither is scratch
+// space (/tmp, /home/user). Returns '' for the bare root (there is no valid non-empty reading
+// of it) and records every correction so _pathNote() can tell the model. All copies of this
+// block across the built-in tools are byte-identical on purpose;
+// tests/test_workspace_path_normalization.py asserts it.
+const _strippedPaths = [];
+
+function stripRootPrefix(p) {
+    if (typeof p !== 'string') return p;
+    const s = p.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^(?:\.\/)+/, '').replace(/^(?:\/\.)+(?=\/)/g, '');
+    if (!s.startsWith('/')) return s;
+    const m = /^\/workspace(?:\/([\s\S]*))?$/.exec(s);
+    if (m) {
+        const rest = (m[1] == null ? '' : m[1]).replace(/\/\.$/, '');
+        if (rest === '' || rest === '.') return '';
+        if (rest !== p) _stripNote(p, rest);
+        return rest;
+    }
+    return s === '/' ? '' : s;
+}
+
+function _stripNote(from, to) {
+    if (!_strippedPaths.some(e => e.from === from)) _strippedPaths.push({ from, to });
+}
+
+// Non-fatal notice for the model, in the existing "[note: ...]" idiom. Returns '' when nothing
+// was corrected. Prepend to SUCCESSFUL output only — never to an ERROR return, so a failure
+// stays the first thing the model reads.
+function _pathNote() {
+    if (!_strippedPaths.length) return '';
+    const ex = _strippedPaths.slice(0, 3).map(e => `"${e.from}" -> "${e.to}"`).join(', ');
+    const more = _strippedPaths.length > 3 ? ` (+${_strippedPaths.length - 3} more)` : '';
+    return `[note: corrected ${_strippedPaths.length} bash-style path${_strippedPaths.length === 1 ? '' : 's'} \u2014 these tools take workspace-relative paths like "src/app.js", not the "/workspace/..." paths bash and py_run print. Corrected: ${ex}${more}. Use relative paths in later calls and subagent briefs.]`;
+}
+
 async function handler(args, api) {
     const all = Array.isArray(args.files) ? args.files : (await api.listFiles()).filter(f => /\.(png|jpe?g|gif|bmp|webp|svg|ico)$/i.test(typeof f === 'string' ? f : f.path));
     const paths = all.map(f => typeof f === 'string' ? f : f.path).filter(Boolean).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    const prefix = String(args.path || '').replace(/^\/+|\/+$/g, '');
+    // stripRootPrefix first (see its comment) so "/workspace/imgs" scopes to imgs/ instead of a
+    // phantom "workspace/imgs", while a real folder named "workspace" still works.
+    const prefix = String(stripRootPrefix(String(args.path == null ? '' : args.path))).replace(/^\/+|\/+$/g, '');
     const filtered = Array.isArray(args.files) ? paths : paths.filter(fp => (!prefix || fp.startsWith(prefix + '/')) && (args.recursive || !fp.slice(prefix ? prefix.length + 1 : 0).includes('/')) && (!args.pattern || contactGlob(args.pattern).test(fp.split('/').pop())));
     const max = Math.min(64, Math.max(4, Number(await api.getSetting('maxTiles')) || 24));
     const offset = Math.max(0, Number(args.offset) || 0);
     const limitGiven = args.limit !== undefined && args.limit !== null && args.limit !== '';
     const limit = Math.min(max, Math.max(1, Number(args.limit) || max));
     const usingFiles = Array.isArray(args.files);
-    const src = usingFiles ? `${filtered.length} listed file(s)` : (args.path || '/');
+    // Echo the resolved scope, not the raw argument, so the card and the retry hint the tool
+    // prints both name the directory that was actually searched.
+    const src = usingFiles ? `${filtered.length} listed file(s)` : (prefix || '/');
     const page = filtered.slice(offset, offset + limit);
     if (!page.length) {
         return fail(api, src, offset && filtered.length
@@ -89,6 +133,8 @@ async function handler(args, api) {
     if (sheet?.error) return fail(api, src, sheet.error);
     if (!sheet?.dataUrl) return fail(api, src, 'contact sheet could not be built.');
     const lines = [];
+    const pathNote = _pathNote();
+    if (pathNote) lines.push(pathNote);
     if (limitGiven && Number(args.limit) > max) lines.push(`[note: limit capped at ${max} (maxTiles setting).]`);
     lines.push(`Contact sheet of ${src} (images ${offset + 1}-${offset + page.length} of ${filtered.length}; tiles ${sheet.tileWidth}px):`);
     if (sheet.tileWidth < 128) lines.push('[note: tiles were shrunk to fit 1568px; use a smaller limit for more detail.]');

@@ -671,7 +671,7 @@ function getToolsForMode(mode, hasVision = currentModelHasVision()) {
                 function: {
                     name: t.name,
                     description: t.name === 'write' && mode === 'plan'
-                        ? `Write the step-by-step implementation plan strictly to ${PLAN_FILE}.`
+                        ? `Write the step-by-step implementation plan strictly to ${PLAN_FILE} — this exact workspace-relative name, not "/workspace/${PLAN_FILE}".`
                         : t.description,
                     parameters: params
                 }

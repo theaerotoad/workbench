@@ -444,11 +444,51 @@ async function handleThumbnails(ctx) {
     };
 }
 
+// --- Workspace-root tolerance (mirrors window.normalizeToolPath in js/modules/fs_utils.js) ----
+// bash_run and py_run print the workspace root as /workspace/..., but this tool is keyed
+// workspace-RELATIVE with no leading slash, so a copied path keeps `workspace` as a real path
+// segment: reads 404, searches silently return zero matches, writes create phantom files.
+// Deliberately narrow — the root token is only recognised behind a LEADING SLASH, so ordinary
+// user directories named "workspace"/"workbench" are never touched, and neither is scratch
+// space (/tmp, /home/user). Returns '' for the bare root (there is no valid non-empty reading
+// of it) and records every correction so _pathNote() can tell the model. All copies of this
+// block across the built-in tools are byte-identical on purpose;
+// tests/test_workspace_path_normalization.py asserts it.
+const _strippedPaths = [];
+
+function stripRootPrefix(p) {
+    if (typeof p !== 'string') return p;
+    const s = p.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^(?:\.\/)+/, '').replace(/^(?:\/\.)+(?=\/)/g, '');
+    if (!s.startsWith('/')) return s;
+    const m = /^\/workspace(?:\/([\s\S]*))?$/.exec(s);
+    if (m) {
+        const rest = (m[1] == null ? '' : m[1]).replace(/\/\.$/, '');
+        if (rest === '' || rest === '.') return '';
+        if (rest !== p) _stripNote(p, rest);
+        return rest;
+    }
+    return s === '/' ? '' : s;
+}
+
+function _stripNote(from, to) {
+    if (!_strippedPaths.some(e => e.from === from)) _strippedPaths.push({ from, to });
+}
+
+// Non-fatal notice for the model, in the existing "[note: ...]" idiom. Returns '' when nothing
+// was corrected. Prepend to SUCCESSFUL output only — never to an ERROR return, so a failure
+// stays the first thing the model reads.
+function _pathNote() {
+    if (!_strippedPaths.length) return '';
+    const ex = _strippedPaths.slice(0, 3).map(e => `"${e.from}" -> "${e.to}"`).join(', ');
+    const more = _strippedPaths.length > 3 ? ` (+${_strippedPaths.length - 3} more)` : '';
+    return `[note: corrected ${_strippedPaths.length} bash-style path${_strippedPaths.length === 1 ? '' : 's'} \u2014 these tools take workspace-relative paths like "src/app.js", not the "/workspace/..." paths bash and py_run print. Corrected: ${ex}${more}. Use relative paths in later calls and subagent briefs.]`;
+}
+
 // --- Handler -----------------------------------------------------------------
 
 async function handler(args, api) {
-    const fp = String(args.filepath || '').trim();
-    if (!fp) return fail(api, '', 'filepath is required.');
+    const fp = String(stripRootPrefix(args.filepath) || '').trim();
+    if (!fp) return fail(api, String(args.filepath || ''), 'filepath is required (workspace-relative, e.g. "docs/spec.pdf" — not the bare "/workspace" root).');
 
     const requestedMode = args.mode === undefined || args.mode === null || args.mode === ''
         ? 'text'
@@ -488,7 +528,12 @@ async function handler(args, api) {
         return fail(api, fp, 'Crop coordinates cannot be used with mode="thumbnails"; use mode="image" on a single page.');
     }
 
+    // The path was already normalized above, so the correction ledger is populated here. Feeding
+    // it through topNotices covers every mode: text/image/both join them into `output`, and
+    // thumbnails mode copies them into its own `notices` list.
     const topNotices = [];
+    const pathNote = _pathNote();
+    if (pathNote) topNotices.push(pathNote);
     let effectiveMode = requestedMode;
     if ((requestedMode === 'image' || requestedMode === 'both' || requestedMode === 'thumbnails') && !api.hasVision) {
         effectiveMode = 'text';
@@ -510,7 +555,7 @@ async function handler(args, api) {
     const numPages = info.numPages || 0;
     if (numPages === 0) {
         await api.showUI(`<div class="tool-ui-wrap"><div class="tool-ui-empty">${esc(fp)} has 0 pages.</div></div>`);
-        return { output: `PDF: ${fp} (0 pages)`, summary: `${fp} (0 pages)` };
+        return { output: (pathNote ? pathNote + '\n\n' : '') + `PDF: ${fp} (0 pages)`, summary: `${fp} (0 pages)` };
     }
 
     const isOverview = args.pages === undefined || args.pages === null || String(args.pages).trim() === '';

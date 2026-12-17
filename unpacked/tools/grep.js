@@ -88,9 +88,13 @@ const TOOL_META = {
 // --- Pure helpers ------------------------------------------------------------
 
 // Same normalization as find.normalizePathPrefix (tools cannot import from each other).
+// stripRootPrefix MUST run first: the trailing replace() drops the leading slash that is the
+// only thing telling "/workspace/pkg" (bash's root) apart from "workspace/pkg" (a real folder).
 function normalizePathPrefix(raw) {
     if (!raw || typeof raw !== 'string') return '';
-    return raw.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+|\/+$/g, '');
+    const rooted = stripRootPrefix(raw);
+    if (rooted === '') return '';                       // the bare root: search everything
+    return rooted.replace(/^\/+|\/+$/g, '');
 }
 
 function escapeRegex(s) {
@@ -218,6 +222,46 @@ function highlight(text, re) {
         + esc(t.slice(b));
 }
 
+// --- Workspace-root tolerance (mirrors window.normalizeToolPath in js/modules/fs_utils.js) ----
+// bash_run and py_run print the workspace root as /workspace/..., but this tool is keyed
+// workspace-RELATIVE with no leading slash, so a copied path keeps `workspace` as a real path
+// segment: reads 404, searches silently return zero matches, writes create phantom files.
+// Deliberately narrow — the root token is only recognised behind a LEADING SLASH, so ordinary
+// user directories named "workspace"/"workbench" are never touched, and neither is scratch
+// space (/tmp, /home/user). Returns '' for the bare root (there is no valid non-empty reading
+// of it) and records every correction so _pathNote() can tell the model. All copies of this
+// block across the built-in tools are byte-identical on purpose;
+// tests/test_workspace_path_normalization.py asserts it.
+const _strippedPaths = [];
+
+function stripRootPrefix(p) {
+    if (typeof p !== 'string') return p;
+    const s = p.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^(?:\.\/)+/, '').replace(/^(?:\/\.)+(?=\/)/g, '');
+    if (!s.startsWith('/')) return s;
+    const m = /^\/workspace(?:\/([\s\S]*))?$/.exec(s);
+    if (m) {
+        const rest = (m[1] == null ? '' : m[1]).replace(/\/\.$/, '');
+        if (rest === '' || rest === '.') return '';
+        if (rest !== p) _stripNote(p, rest);
+        return rest;
+    }
+    return s === '/' ? '' : s;
+}
+
+function _stripNote(from, to) {
+    if (!_strippedPaths.some(e => e.from === from)) _strippedPaths.push({ from, to });
+}
+
+// Non-fatal notice for the model, in the existing "[note: ...]" idiom. Returns '' when nothing
+// was corrected. Prepend to SUCCESSFUL output only — never to an ERROR return, so a failure
+// stays the first thing the model reads.
+function _pathNote() {
+    if (!_strippedPaths.length) return '';
+    const ex = _strippedPaths.slice(0, 3).map(e => `"${e.from}" -> "${e.to}"`).join(', ');
+    const more = _strippedPaths.length > 3 ? ` (+${_strippedPaths.length - 3} more)` : '';
+    return `[note: corrected ${_strippedPaths.length} bash-style path${_strippedPaths.length === 1 ? '' : 's'} \u2014 these tools take workspace-relative paths like "src/app.js", not the "/workspace/..." paths bash and py_run print. Corrected: ${ex}${more}. Use relative paths in later calls and subagent briefs.]`;
+}
+
 // --- Handler -----------------------------------------------------------------
 
 async function handler(args, api) {
@@ -286,7 +330,7 @@ async function handler(args, api) {
     if (pathFilter && !allFiles.some(underPrefix)) {
         const substringHits = allFiles.filter(fp => fp.includes(pathFilter));
         if (substringHits.length > 0) {
-            pathHint = `(no files under "${args.path}"; path is a folder/file prefix from the workspace root. "${args.path}" appears inside ${substringHits.length} other path(s), e.g. ${substringHits[0]})`;
+            pathHint = `(no files under "${pathFilter}"; path is a folder/file prefix from the workspace root. "${pathFilter}" appears inside ${substringHits.length} other path(s), e.g. ${substringHits[0]})`;
         }
     }
 
@@ -533,8 +577,10 @@ async function handler(args, api) {
 
     if (pathHint) rawOutput = pathHint;
 
-    // Notices go first: regex fallback, PDF notes, truncation, then results.
+    // Notices go first: path correction, regex fallback, PDF notes, truncation, then results.
     const topNotices = [];
+    const pathNote = _pathNote();
+    if (pathNote) topNotices.push(pathNote);
     if (regexFallbackNote) topNotices.push(regexFallbackNote);
     if (skippedPdfsDisabled > 0 && pathFilter && GREP_PDF_EXT.test(pathFilter)) {
         topNotices.push(`[note: PDF searching is disabled in grep settings (searchPdfs=false); enable it or use view_pdf(filepath="${pathFilter}").]`);

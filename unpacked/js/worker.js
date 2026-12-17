@@ -114,6 +114,13 @@ async function runTool(runId, toolMeta, args) {
         console.log("--- DEBUG: TOOL CODE ABOUT TO COMPILE ---");
         console.log(toolMeta.code);
         console.log("-----------------------------------------");
+        // The tool body is re-evaluated inside a NEW Function on every call (never cached), so any
+        // file-level const declared by a tool — e.g. the _strippedPaths ledger behind its
+        // "[note: corrected …]" line — is fresh per run and safe under parallel calls. If this ever
+        // becomes a cached precompiled module, that per-call state would leak between runs.
+        // WARNING: this entire body is the TOOL_WORKER_SOURCE template literal. Comments inside it
+        // must never contain a backtick or a dollar-brace: the backtick ends the literal and the
+        // dollar-brace opens an interpolation, so a "comment" can break the file, not just itself.
         const factory = new Function('args', 'api',
             toolMeta.code + '\\nreturn (typeof handler === "function") ? handler(args, api) : (() => { throw new Error("Tool file does not define an async function handler(args, api)."); })();'
         );
@@ -153,6 +160,22 @@ async function runTool(runId, toolMeta, args) {
     }
 }
 `;
+
+// Custom/MCP-tool safety net for bash-style paths. The built-in file tools correct a leading
+// "/workspace/" themselves and print their own "[note: corrected …]" line, so for them
+// entry._strippedPaths is normally empty and this adds nothing. It fires for tools that pass
+// such a path straight to api.readFile()/api.writeFile() without normalizing it — which is what
+// a hand-written or MCP tool does, since it cannot import the shared helper.
+function maybeNoteStrippedPaths(entry, output, failed) {
+    const stripped = entry && Array.isArray(entry._strippedPaths) ? entry._strippedPaths : [];
+    if (!stripped.length || failed) return output;
+    const text = output === undefined ? '(no output)' : String(output);
+    if (text.includes('[note: corrected')) return output;   // the tool already said it
+    const ex = stripped.slice(0, 3).map(s => `"${s.from}" -> "${s.to}"`).join(', ');
+    const more = stripped.length > 3 ? ` (+${stripped.length - 3} more)` : '';
+    const note = `[note: corrected ${stripped.length} bash-style path${stripped.length === 1 ? '' : 's'} in this call's arguments — these tools take workspace-relative paths like "src/app.js", not the "/workspace/..." paths bash and py_run print. Corrected: ${ex}${more}.]`;
+    return (text === '(no output)') ? note : `${note}\n\n${text}`;
+}
 
 function _hasPendingRunsInPool(poolKey) {
     const key = poolKey || 'main';
@@ -327,7 +350,7 @@ function handleToolWorkerMessage(msg, poolKey = 'main', sourcePool = null) {
             const failed = outputStr.startsWith('ERROR:');
             const suppressDisplay = entry.headless && !entry.captureDisplayHtml;
             entry.resolve({
-                output: msg.output,
+                output: maybeNoteStrippedPaths(entry, msg.output, failed),
                 displayHtml: suppressDisplay ? null : (msg.displayHtml || entry.displayHtml || null),
                 summary: msg.summary || (failed ? null : entry.headerMsg) || null,
                 image: msg.image || null,

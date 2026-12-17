@@ -1870,6 +1870,65 @@ const TOOL_API_METHODS = {
     }
 };
 
+// --- Workspace-root tolerance for api.* path arguments ------------------------
+// Which positional args of each api method are workspace paths. 'contactSheet' takes an array;
+// 'renameFile' has two. Methods whose "path" is an HTTP path (callModel) or which take no path
+// (listFiles, getSetting, gitStore, …) are deliberately absent.
+//
+// tests/test_workspace_path_normalization.py parses TOOL_API_METHODS and fails if a new
+// path-taking method appears here without an entry below.
+const TOOL_PATH_ARG_SLOTS = {
+    readFile: [0], writeFile: [0], mkdir: [0], readImage: [0], readFileBytes: [0],
+    pdfInfo: [0], pdfText: [0], pdfRenderPage: [0], pdfContactSheet: [0],
+    fileExists: [0], statFile: [0], isBinary: [0], isSensitiveFile: [0],
+    deleteFile: [0], getSessionChanges: [0], contactSheet: [0],
+    renameFile: [0, 1]
+};
+
+// Records one correction on the pending tool-run entry so worker.js can tell the model what
+// happened. Best-effort by design: it must never be able to break a tool call.
+function _recordToolPathStrip(runEntry, from, to) {
+    try {
+        if (!runEntry || typeof runEntry !== 'object') return;
+        const log = runEntry._strippedPaths || (runEntry._strippedPaths = []);
+        if (!log.some(e => e.from === from)) log.push({ from, to });
+    } catch (_) { /* never fatal */ }
+}
+
+// Safety net for tools that hand a bash/Pyodide path straight to api.* without normalizing it
+// first — i.e. custom and MCP tools, since the built-ins correct their own arguments tool-side.
+// Resolved at CALL time: this file has no imports, and modules/fs_utils.js (which defines the
+// helper) is evaluated later in the load order.
+(function stripWorkspaceRootInToolApi() {
+    for (const [name, slots] of Object.entries(TOOL_PATH_ARG_SLOTS)) {
+        const orig = TOOL_API_METHODS[name];
+        if (typeof orig !== 'function') continue;
+        TOOL_API_METHODS[name] = async (toolName, args, ...rest) => {
+            const runEntry = rest[1];
+            const a = Array.isArray(args) ? args.slice() : [];
+            for (const i of slots) {
+                if (typeof a[i] === 'string') {
+                    const r = (typeof window.normalizeToolPath === 'function') ? window.normalizeToolPath(a[i]) : null;
+                    if (r && r.stripped && r.path) {
+                        _recordToolPathStrip(runEntry, a[i], r.path);
+                        a[i] = r.path;
+                    }
+                } else if (Array.isArray(a[i])) {          // contactSheet paths
+                    a[i] = a[i].map(p => {
+                        const r = (typeof window.normalizeToolPath === 'function') ? window.normalizeToolPath(p) : null;
+                        if (r && r.stripped && r.path) {
+                            _recordToolPathStrip(runEntry, p, r.path);
+                            return r.path;
+                        }
+                        return p;
+                    });
+                }
+            }
+            return orig(toolName, a, ...rest);
+        };
+    }
+})();
+
 const TOOL_IO_READ_ONLY = new Set(['read', 'grep', 'find', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'changes', 'subagent']);
 const TOOL_IO_WRITE = new Set(['edit', 'write', 'rename', 'delete']);
 
@@ -2021,6 +2080,10 @@ window.nextTheme = nextTheme;
 window.normalizeTheme = normalizeTheme;
 window.TOAST_ICONS = TOAST_ICONS;
 window.TOOL_API_METHODS = TOOL_API_METHODS;
+// Both are read by ui_chat.js's outer wrapper (a module, so it cannot see these consts
+// directly) and by tests/test_workspace_path_normalization.py.
+window.TOOL_PATH_ARG_SLOTS = TOOL_PATH_ARG_SLOTS;
+window.recordToolPathStrip = _recordToolPathStrip;
 window.TOOL_IO_READ_ONLY = TOOL_IO_READ_ONLY;
 window.TOOL_IO_WRITE = TOOL_IO_WRITE;
 window.SUBAGENT_TOOL_DENYLIST = SUBAGENT_TOOL_DENYLIST;

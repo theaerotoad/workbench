@@ -674,6 +674,46 @@ function normalizeSaveAsPath(raw) {
 window.normalizeSaveAsPath = normalizeSaveAsPath;
 // --- AST_EXPORTS_END ---
 
+// --- normalizeToolPath.js ---
+// bash_run and py_run expose the workspace root as /workspace/..., but every file tool (and
+// the registry that backs it) is keyed workspace-RELATIVE with no leading slash. A path copied
+// out of bash or Pyodide output therefore keeps `workspace` as a real path segment: reads 404,
+// searches silently return zero matches, and a write creates a phantom nested file.
+//
+// Stripping the root makes both vocabularies resolve to the same file. Deliberately narrow:
+//   - `/workspace` -> ''  (the bare root names a directory, which is not a valid tool path)
+//   - any other leading-slash path -> ''  (not our root; the host rejects it anyway)
+//   - anything WITHOUT a leading slash -> unchanged
+// The last rule is what makes this safe: `workspace/x` and `workbench/x` are perfectly ordinary
+// user directories inside a workspace and must never be touched, so the root token is only ever
+// recognised behind its leading slash. Scratch paths (/tmp, /home/user) are not workspace paths
+// and pass through too.
+//
+// Returns { path, bareRoot }. `bareRoot` is true for /workspace and / alone, where there is no
+// safe non-empty interpretation; callers must keep the original and let the existing not-found
+// path run rather than retarget it. `path` is '' when the result is the empty root.
+//
+// Every owner of a path argument runs this BEFORE its own slash-trimming (which is what creates
+// the phantom `workspace` segment in the first place), and each keeps its own byte-identical
+// copy of the rule: tools are compiled with `new Function` in a worker and cannot import.
+function normalizeToolPath(raw) {
+    if (typeof raw !== 'string') return { path: raw, stripped: false, bareRoot: false };
+    const s = raw.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^(?:\.\/)+/, '').replace(/^(?:\/\.)+(?=\/)/g, '');
+    if (!s.startsWith('/')) return { path: s, stripped: false, bareRoot: false };
+    const m = /^\/workspace(?:\/([\s\S]*))?$/.exec(s);
+    if (m) {
+        const rest = (m[1] == null ? '' : m[1]).replace(/\/\.$/, '');
+        if (rest === '' || rest === '.') return { path: '', stripped: false, bareRoot: true };
+        return { path: rest, stripped: rest !== raw, bareRoot: false };
+    }
+    if (s === '/') return { path: '', stripped: false, bareRoot: true };
+    return { path: s, stripped: false, bareRoot: false };
+}
+
+// --- AST_EXPORTS_START ---
+window.normalizeToolPath = normalizeToolPath;
+// --- AST_EXPORTS_END ---
+
 // --- parseGitignoreContent.js ---
 function parseGitignoreContent(text) {
     return String(text || '')

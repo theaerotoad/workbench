@@ -190,7 +190,14 @@ async function executeTool(name, args, sessionId, runningBox) {
     const curMode = window.state && window.state.mode;
     if (name === 'write' && curMode !== 'plan' && curMode !== 'ask' && args && args.overwrite !== true && typeof args.filepath === 'string') {
         try {
-            const normPath = (p) => String(p || '').trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+            // The same root-normalization rule the tool itself applies (see fs_utils.normalizeToolPath),
+            // so this pre-flight check tests the file write() will actually touch rather than a
+            // phantom nested "workspace/…" copy of it.
+            const normPath = (p) => {
+                const r = typeof window.normalizeToolPath === 'function' ? window.normalizeToolPath(p) : null;
+                const s = String((r && r.path) || p || '').trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+                return r && r.bareRoot ? String(p || '') : s;
+            };
             const fp = args.filepath;
             const isPlanFile = normPath(fp) === normPath(window.PLAN_FILE);
             const existsFn = window.TOOL_API_METHODS && window.TOOL_API_METHODS.fileExists;

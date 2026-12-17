@@ -966,6 +966,23 @@ window.addEventListener('beforeunload', (e) => {
         const force = MUTATING_TOOL_APIS.has(name);
         TOOL_API_METHODS[name] = async (toolName, args, ...rest) => {
             const a = args || [];
+            // This wrapper is the OUTER one, so it must correct a bash-style "/workspace/..."
+            // path before refreshPathMeta() (and before the strip wrapper in constants.js
+            // underneath) ever sees it — otherwise meta is refreshed for a phantom nested file.
+            // It also records the correction on the run entry (rest[1]): the inner wrapper gets
+            // an already-clean path and would otherwise note nothing.
+            const slots = window.TOOL_PATH_ARG_SLOTS ? window.TOOL_PATH_ARG_SLOTS[name] : null;
+            if (slots && typeof window.normalizeToolPath === 'function') {
+                for (const i of slots) {
+                    if (typeof a[i] !== 'string') continue;
+                    const r = window.normalizeToolPath(a[i]);
+                    if (r && r.stripped && r.path) {
+                        const from = a[i];
+                        a[i] = r.path;
+                        if (typeof window.recordToolPathStrip === 'function') window.recordToolPathStrip(rest[1], from, r.path);
+                    }
+                }
+            }
             await refreshPathMeta(a[0], { force });
             if (name === 'renameFile' && a[1]) {
                 const resolved = typeof resolveRenamePaths === 'function' ? resolveRenamePaths(a[0], a[1]) : null;

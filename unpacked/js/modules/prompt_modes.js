@@ -415,6 +415,7 @@ COMMUNICATION
         plan: `PLAN MODE: investigate and write a concrete, step-by-step implementation plan to '{{planFile}}'.
 
 - write works ONLY for '{{planFile}}'. edit, rename, delete and py_run are unavailable here, so you cannot run code. Base the plan on the source.
+- Write to '{{planFile}}' exactly — never '/workspace/{{planFile}}'. A leading "/workspace/" is the bash/py_run root, not a tool path; write corrects it, but the canonical name has no slash and no directory.
 - "/execute-plan" later sends the plan file's text as the Code-mode task, possibly in a fresh context. Make it self-contained; don't refer to anything that exists only in this conversation.
 - Investigate structurally: map the affected packages to get exact symbols and line ranges for the plan. grep for every usage of anything that will change. Read only the ranges you need to understand behaviour. Check existing tests, conventions and indentation style.
 - Ask the user only about ambiguities that change the design. Otherwise state your assumption in the plan.

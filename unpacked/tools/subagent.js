@@ -22,7 +22,7 @@ const TOOL_META = {
             },
             "task": {
                 "type": "string",
-                "description": "Self-contained brief for the subagent (it has no access to the parent chat history). Include specific questions, file paths, or hypotheses."
+                "description": "Self-contained brief for the subagent (it has no access to the parent chat history). Include specific questions, file paths, or hypotheses. Cite files WORKSPACE-RELATIVE (\"src/app.js\") — the subagent's file tools are keyed that way, so a \"/workspace/...\" path copied from bash or py_run output is not what it wants."
             },
             "rationale": {
                 "type": "string",
@@ -30,7 +30,7 @@ const TOOL_META = {
             },
             "scope": {
                 "type": "string",
-                "description": "Optional directory prefix or source boundary hint (e.g. 'unpacked/js/modules/')."
+                "description": "Optional directory prefix or source boundary hint, workspace-relative with no leading slash (e.g. 'unpacked/js/modules/', not '/workspace/unpacked/js/modules/')."
             },
             "tools": {
                 "type": "array",
