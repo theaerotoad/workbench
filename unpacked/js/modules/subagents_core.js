@@ -669,7 +669,10 @@ function formatSubagentReport(sa) {
     // never read like a finished one.
     if (sa.incomplete) meta += ' | INCOMPLETE: budget exhausted without final synthesis — treat as partial notes';
     if (sa._lengthContinues) meta += ` | reassembled after ${sa._lengthContinues} token-limit truncation${sa._lengthContinues === 1 ? '' : 's'}`;
-    if (sa._finalTruncated) meta += ' | TRUNCATED: report ends mid-way, the model hit its output limit';
+    // Deliberately not folded into `incomplete`: that word means budget exhaustion, and this
+    // run may have finished with turns to spare. It still needs the same imperative — a
+    // truncated report quoted verbatim reads as complete unless told otherwise.
+    if (sa._finalTruncated) meta += ' | TRUNCATED: report ends mid-way — the model hit its output limit; treat as partial notes';
     if (sa._pressureElided) meta += ` | ${sa._pressureElided} stale tool result${sa._pressureElided === 1 ? '' : 's'} elided to fit context`;
     // The parent model quotes this line verbatim, so it must say when a figure is a guess.
     // Skipped when nothing was billed AND when no model call ever ran (label says "— tok").
