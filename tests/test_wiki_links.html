@@ -63,6 +63,7 @@ window.registry.meta = {
     'notes.txt':            { kind: 'file', isBinary: false },
     'docs':                 { kind: 'directory', isBinary: false },
     'ghost.md':             { kind: 'file', isBinary: false, virtual: true },
+    'concepts/Skill_Acquisition_vs_Productivity.md': { kind: 'file', isBinary: false },
 };
 
 // ---- Stub the navigation APIs the delegated listener calls ----
@@ -139,6 +140,14 @@ check('resolver: other-folder match with spaces in the name', () => {
 });
 check('resolver: explicit relative ../ path (no fuzzy search)', () => {
     assertEqual(window.resolveWikiLinkTarget('../README', 'docs/guide.md'), { path: 'README.md', spec: '' });
+});
+check('resolver: partial path [[folder/Name]] resolves with inferred .md (regression)', () => {
+    // Bug fix: the explicit-path branch used to look up the unresolved ref only,
+    // so [[concepts/Note]] from any base file never matched concepts/Note.md.
+    assertEqual(window.resolveWikiLinkTarget('concepts/Skill_Acquisition_vs_Productivity', 'index.md'),
+        { path: 'concepts/Skill_Acquisition_vs_Productivity.md', spec: '' });
+    assertEqual(window.resolveWikiLinkTarget('concepts/Skill_Acquisition_vs_Productivity', 'docs/guide.md'),
+        { path: 'concepts/Skill_Acquisition_vs_Productivity.md', spec: '' });
 });
 check('resolver: explicit ./ path', () => {
     assertEqual(window.resolveWikiLinkTarget('./notes', 'docs/guide.md'), { path: 'docs/notes.md', spec: '' });

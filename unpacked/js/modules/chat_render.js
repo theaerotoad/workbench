@@ -916,11 +916,20 @@ function resolveWikiLinkTarget(rawTarget, basePath) {
     const explicitPath = /^[./]/.test(ref) || ref.includes('/');
 
     if (explicitPath) {
+        // Look the candidate paths up in the registry; try the ref as written
+        // first, then the resolved path when it differs (e.g. [[./x]], [[/x]],
+        // or [[../folder/file]] from a nested file).
         const resolved = resolveRelativePath(String(basePath || ''), ref, { alreadyCleaned: true });
-        if (!resolved || resolved.startsWith('../') || resolved === '..') return null;
-        for (const cand of candidates) {
+        const lookupOrder = [];
+        const seenLookup = new Set();
+        for (const cand of [...candidates, ...(resolved && resolved !== ref ? candidates.map(c => resolveRelativePath(String(basePath || ''), c, { alreadyCleaned: true })) : [])]) {
+            if (!cand || seenLookup.has(cand) || cand.startsWith('../') || cand === '..') continue;
+            seenLookup.add(cand);
+            lookupOrder.push(cand);
+        }
+        for (const cand of lookupOrder) {
             const entry = registryMeta[cand];
-            if (entry && entry.kind === 'file' && _WIKI_MARKDOWN_SUFFIX_RE.test(cand)) {
+            if (entry && entry.kind === 'file' && !entry.virtual && _WIKI_MARKDOWN_SUFFIX_RE.test(cand)) {
                 return { path: cand, spec: ds.spec };
             }
         }
