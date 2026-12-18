@@ -128,6 +128,9 @@ function applyConfigToUI() {
     const saMaxConcurrentRow = document.getElementById('settings-subagent-max-concurrent-row');
     const saMaxTurnsEl = document.getElementById('settings-subagent-max-turns');
     const saTimeoutSecEl = document.getElementById('settings-subagent-timeout-sec');
+    const saBudgetNudgeEl = document.getElementById('settings-subagent-budget-nudge');
+    const saContextGuardEl = document.getElementById('settings-subagent-context-guard');
+    const saReportPreviewEl = document.getElementById('settings-subagent-report-preview-chars');
     // 'ask' is the default (switch on); 'auto' turns subagent prompts off.
     setDuoSwitch(document.getElementById('settings-subagent-perm-mode'),
         AppConfig.get('subagent-perm-mode', 'ask') !== 'auto');
@@ -175,6 +178,38 @@ function applyConfigToUI() {
                 const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 60), 1800) : 600;
                 saTimeoutSecEl.value = String(clamped);
                 AppConfig.set('subagent-timeout-sec', String(clamped));
+            });
+        }
+    }
+    // Selects need no clamping: the option list is the whole valid range. 'full' adds
+    // context-pressure buckets, so it stays opt-in rather than the default.
+    if (saBudgetNudgeEl) {
+        saBudgetNudgeEl.value = AppConfig.get('subagent-budget-nudge', 'turns');
+        if (!saBudgetNudgeEl._hasConfigListener) {
+            saBudgetNudgeEl._hasConfigListener = true;
+            saBudgetNudgeEl.addEventListener('change', () => {
+                AppConfig.set('subagent-budget-nudge', saBudgetNudgeEl.value);
+            });
+        }
+    }
+    if (saContextGuardEl) {
+        saContextGuardEl.value = AppConfig.get('subagent-context-guard', 'on');
+        if (!saContextGuardEl._hasConfigListener) {
+            saContextGuardEl._hasConfigListener = true;
+            saContextGuardEl.addEventListener('change', () => {
+                AppConfig.set('subagent-context-guard', saContextGuardEl.value);
+            });
+        }
+    }
+    if (saReportPreviewEl) {
+        saReportPreviewEl.value = AppConfig.get('subagent-report-preview-chars', '6000');
+        if (!saReportPreviewEl._hasConfigListener) {
+            saReportPreviewEl._hasConfigListener = true;
+            saReportPreviewEl.addEventListener('change', () => {
+                const parsed = parseInt(saReportPreviewEl.value, 10);
+                const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 600), 20000) : 6000;
+                saReportPreviewEl.value = String(clamped);
+                AppConfig.set('subagent-report-preview-chars', String(clamped));
             });
         }
     }

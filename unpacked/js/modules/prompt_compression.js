@@ -436,6 +436,22 @@ window.renderCompressionRunningBox = renderCompressionRunningBox;
 // --- AST_EXPORTS_END ---
 
 // --- serializeMessagesForCompression.js ---
+
+// Subagent reports are the one tool result whose END carries the caveats the parent needs
+// ("gaps", "dead ends ruled out", "what remains unknown"), so a head-only clip deletes
+// exactly the decision-relevant half. Reports observed in practice run 5.5k-7k chars.
+// The cap counts the serialized form, including the `TOOL RESULT (subagent):\n` prefix.
+const SUBAGENT_REPORT_COMPRESSION_CAP = 12000;
+
+function _clipHeadTail(text, cap) {
+    if (text.length <= cap) return text;
+    const marker = '\n\n…[middle of subagent report elided]…\n\n';
+    const head = Math.floor((cap - marker.length) * 0.6);
+    const tail = cap - marker.length - head;
+    if (head <= 0 || tail <= 0) return text.slice(0, cap) + '…[truncated]';
+    return text.slice(0, head) + marker + text.slice(text.length - tail);
+}
+
 function serializeMessagesForCompression(msgs) {
     const parts = [];
     for (const m of msgs) {
@@ -460,8 +476,10 @@ function serializeMessagesForCompression(msgs) {
             parts.push(line);
         } else if (m.role === 'tool') {
             const isSubagentReport = m.name === 'subagent' || content.startsWith('[SUBAGENT REPORT:') || content.includes('[SUBAGENT REPORT:');
-            const cap = isSubagentReport ? 4000 : 800;
-            const trimmed = content.length > cap ? content.slice(0, cap) + '…[truncated]' : content;
+            const cap = isSubagentReport ? SUBAGENT_REPORT_COMPRESSION_CAP : 800;
+            const trimmed = isSubagentReport
+                ? _clipHeadTail(content, cap)
+                : (content.length > cap ? content.slice(0, cap) + '…[truncated]' : content);
             parts.push(`TOOL RESULT (${m.name || '?'}):\n${trimmed}`);
         } else if (m.role === 'system') {
             parts.push(`SYSTEM:\n${content}`);
@@ -472,6 +490,9 @@ function serializeMessagesForCompression(msgs) {
 
 // --- AST_EXPORTS_START ---
 window.serializeMessagesForCompression = serializeMessagesForCompression;
+// Exposed for tests/test_subagent_report_harness.html — the head/tail clip is the invariant.
+window._clipHeadTail = _clipHeadTail;
+window.SUBAGENT_REPORT_COMPRESSION_CAP = SUBAGENT_REPORT_COMPRESSION_CAP;
 // --- AST_EXPORTS_END ---
 
 // --- startCompressionRunningTick.js ---

@@ -54,6 +54,29 @@ const SUBAGENT_MAX_IMAGES_PER_CALL = 4;
 const SUBAGENT_MAX_IMAGES_IN_CONTEXT = 6;
 const SUBAGENT_PERM_TIMEOUT_MS = 90000;
 
+// A 'length' finish is a cut-off sentence, not a report. Two continuations is enough for
+// one stitched-on tail; beyond that the provider is truncating every reply and more calls
+// only burn the run.
+const SUBAGENT_LENGTH_CONTINUES_MAX = 2;
+// A model that calls a tool on the tool-less final turn is stalling, not synthesizing.
+// Grant exactly one extra synthesis-only turn, then report honestly as incomplete.
+const SUBAGENT_WRAPUP_GRACE = 1;
+
+// Context-pressure guard. Deletion would orphan a tool_calls/tool_call_id pair, so the
+// guard only ever replaces the CONTENT of a stale tool result with a short stub.
+const SUBAGENT_CONTEXT_GUARD_TRIGGER = 0.85;   // act above 85% projected pressure
+const SUBAGENT_CONTEXT_GUARD_TARGET = 0.70;    // elide down to 70%
+// The reactive path has stronger evidence than a projection — the provider actually rejected
+// the body — and the next turn re-sends the transcript plus a new tool round. Stopping at the
+// proactive 0.70 target can clear the projection and still re-trigger one turn later, burning
+// the run's two retries on a trim that was never deep enough.
+const SUBAGENT_CONTEXT_GUARD_RETRY_TARGET = 0.45;
+const SUBAGENT_CONTEXT_KEEP_RECENT_TOOLS = 6;  // newest tool results always intact
+const SUBAGENT_CONTEXT_MIN_ELIDE_CHARS = 1200; // stubbing a small result would cost more than it saves
+const SUBAGENT_CONTEXT_HEAD_PREVIEW = 240;     // enough of the original start to stay oriented
+const SUBAGENT_CONTEXT_PRESSURE_RETRIES = 2;   // trim-and-retry attempts per run, on an overflow 400
+const SUBAGENT_CONTEXT_OVERFLOW_RE = /request too large|context[_ ]length|maximum context|too many tokens|prompt is too long|413|input length/i;
+
 const _subagents = new Map();                  // id -> SubagentRecord
 const _pendingCompletionsBySession = new Map(); // sessionId -> string[] (sa.id)
 const _wakeInFlightBySession = new Set();       // sessionId
@@ -166,6 +189,25 @@ function getConfiguredTimeoutMs() {
 
 function getPermissionMode() {
     return window.AppConfig?.get('subagent-perm-mode', 'ask') === 'auto' ? 'auto' : 'ask';
+}
+
+// How much of a finished report the parent chat card renders. Applies to the real card and
+// the fallback card alike, so the two can never disagree about how much is visible.
+function getReportPreviewChars() {
+    const raw = parseInt(window.AppConfig?.get('subagent-report-preview-chars', '6000') || '6000', 10);
+    if (!Number.isFinite(raw)) return 6000;
+    return Math.min(Math.max(raw, 600), 20000);
+}
+
+// 'off' | 'turns' | 'full' — 'full' adds context buckets, which risk premature wrap-up
+// on models that read pressure as an instruction to stop early.
+function getBudgetNudgeMode() {
+    const v = window.AppConfig?.get('subagent-budget-nudge', 'turns');
+    return (v === 'off' || v === 'full') ? v : 'turns';
+}
+
+function getSubagentContextGuard() {
+    return window.AppConfig?.get('subagent-context-guard', 'on') === 'off' ? 'off' : 'on';
 }
 
 // Workspace-level curated grants for a profile, from .agent/tools.json. Missing or
@@ -415,7 +457,7 @@ function collectSubagentToolBundles(toolSchemas) {
     return out;
 }
 
-function buildSubagentSystemPrompt(profile, scope, tools) {
+function buildSubagentSystemPrompt(profile, scope, tools, maxTurns = null) {
     const toolNames = tools.map(t => t?.function?.name).filter(Boolean);
     const hasWebTools = toolNames.some(n => SUBAGENT_WEB_TOOL_NAMES.has(n));
     const hasLoadSkill = toolNames.includes('load_skill');
@@ -453,6 +495,18 @@ function buildSubagentSystemPrompt(profile, scope, tools) {
 
     if (scope && String(scope).trim()) {
         lines.push('', `Preferred scope boundary: ${String(scope).trim()}`);
+    }
+
+    // Stated once, statically: the budget is frozen per record, so this costs nothing after
+    // turn 1 and replaces the old single nudge at maxTurns-1 as the only budget signal a
+    // subagent ever sees.
+    if (Number.isFinite(maxTurns) && maxTurns > 0) {
+        lines.push(
+            '',
+            'BUDGET:',
+            `- You have ${maxTurns} turns for this task. Tool results may carry a trailing [budget: …] line — it is harness telemetry, not tool output.`,
+            '- Your final message must be the complete report: confirmed findings with path:line citations, dead ends ruled out, and what remains unknown. A partial answer is only acceptable if you run out of turns.'
+        );
     }
 
     // Path convention, stated once per subagent (not per brief). A brief written by a parent that
@@ -611,6 +665,12 @@ function formatSubagentReport(sa) {
     // and refused names must not be silently swallowed.
     if (sa.extraTools?.length) meta += ` | Run-granted: ${sa.extraTools.join(', ')}`;
     if (sa.rejectedExtraTools?.length) meta += ` | Requested but not grantable: ${sa.rejectedExtraTools.join(', ')}`;
+    // Loud by design: the parent quotes the meta line verbatim, and a partial answer must
+    // never read like a finished one.
+    if (sa.incomplete) meta += ' | INCOMPLETE: budget exhausted without final synthesis — treat as partial notes';
+    if (sa._lengthContinues) meta += ` | reassembled after ${sa._lengthContinues} token-limit truncation${sa._lengthContinues === 1 ? '' : 's'}`;
+    if (sa._finalTruncated) meta += ' | TRUNCATED: report ends mid-way, the model hit its output limit';
+    if (sa._pressureElided) meta += ` | ${sa._pressureElided} stale tool result${sa._pressureElided === 1 ? '' : 's'} elided to fit context`;
     // The parent model quotes this line verbatim, so it must say when a figure is a guess.
     // Skipped when nothing was billed AND when no model call ever ran (label says "— tok").
     const _src = sa.usageSrc || {};
@@ -634,7 +694,9 @@ function _removePendingCompletion(sessionId, id) {
 
 function _enqueuePendingCompletion(sa) {
     if (!sa || sa.deliveredToParent) return;
-    if (sa.status !== 'done' && sa.status !== 'error' && sa.status !== 'timeout') return;
+    // A cancel normally means "I don't want this" — stay silent. An explicit cancel from the
+    // parent agent opts in (deliverPartial) precisely because it wants the findings.
+    if (!_isDeliverableStatus(sa)) return;
     const sid = sa.parentSessionId;
     if (!sid) return;
     let arr = _pendingCompletionsBySession.get(sid);
@@ -802,7 +864,10 @@ function _buildFallbackParentCardHtml(sa) {
     const headline = sa.rationale || sa.task || '';
     const shortHeadline = headline.length > 140 ? headline.slice(0, 137) + '…' : headline;
     const summaryText = sa.summary || sa.error || '';
-    const preview = summaryText.length > 600 ? summaryText.slice(0, 600) + '…' : summaryText;
+    // Same accessor as subagents_ui.buildParentCardHtml, so the degraded card and the real
+    // card cannot disagree about how much of the report is visible.
+    const previewCap = typeof getReportPreviewChars === 'function' ? getReportPreviewChars() : 6000;
+    const preview = summaryText.length > previewCap ? summaryText.slice(0, previewCap - 1) + '…' : summaryText;
     return `
         <div class="tool-ui-wrap subagent-parent-card" data-subagent-id="${_escHtml(sa.id)}">
             <div class="tool-ui-bar">
@@ -819,7 +884,7 @@ function _buildFallbackParentCardHtml(sa) {
             </div>
             <div class="tool-ui-box" style="padding:8px 10px;">
                 <div style="font-size:12px; color:var(--fg); margin-bottom:${preview ? '6px' : '0'};">${_escHtml(shortHeadline)}</div>
-                ${preview ? `<div style="font-size:11.5px; color:var(--dim); white-space:pre-wrap; max-height:180px; overflow:auto; border-top:1px solid var(--border); padding-top:6px;">${_escHtml(preview)}</div>` : ''}
+                ${preview ? `<div style="font-size:11.5px; color:var(--dim); white-space:pre-wrap; max-height:420px; overflow:auto; border-top:1px solid var(--border); padding-top:6px;">${_escHtml(preview)}</div>` : ''}
             </div>
         </div>
     `;
@@ -910,6 +975,20 @@ function createSubagentRecord({ parentSessionId, profile, task, rationale, scope
         rejectedChars: 0,          // text those rejected calls sent back (NOT a 'read')
         errorResultCount: 0,       // ran, but returned an ERROR: result or threw
         _turnUsageSnapshot: null,  // last usage seen this turn, so an abort still bills it
+        _lengthContinues: 0,      // bounded continuations after a finish_reason='length' cut
+        _reportParts: [],         // prose segments kept across those cuts, joined into the report
+        _finalTruncated: false,   // ended on a 'length' cut that could not be continued
+        _pressureElided: 0,       // stale tool results stubbed out by the context guard
+        _pressureRetries: 0,      // trim-and-retry attempts after a provider overflow
+        _turnDispatched: false,   // anything appended this turn? replay is no longer safe
+        cancelReason: null,       // set by cancelSubagent so the loop can report WHY
+        deliverPartial: false,    // an explicit cancel wants salvaged findings delivered upstream
+        // A cancel sets a provisional one-line summary; the loop may overwrite it with the
+        // partial findings it finds in the transcript.
+        _isDefaultSummary: false,
+        // Set when the run ended without the normal final-report exit; surfaces as
+        // 'INCOMPLETE:' in the report meta rather than a clean Status: done.
+        incomplete: false,
         messages: [],
         toolLog: [],
         lastAssistantText: '',
@@ -1134,6 +1213,402 @@ function _absorbTurnUsage(sa, streamRes, estPromptTokens) {
     sa._liveTurnUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
 }
 
+// --- context-pressure guard -------------------------------------------------------------
+// Two pressure axes, combined exactly the way the parent's own meter does
+// (prompt_compression.js updateTokenStatus: meterPct = max(pct, charPct)) — for this
+// harness the real ceiling is often llm_client.js's character cap, not the token window.
+
+function _charLimitFor(sa) {
+    return typeof window.getRequestCharLimit === 'function'
+        ? (Number(window.getRequestCharLimit(sa.modelEntry?.providerName, sa.modelEntry?.model)) || 0)
+        : 0;
+}
+
+// Current serialized footprint of the transcript that is about to be sent. Unlike
+// peakRequestChars (a historical max), this shrinks as results are elided, which is what
+// lets the guard stop trimming once it has hit its target.
+function _liveRequestChars(sa) {
+    let total = 0;
+    for (const m of (sa.messages || [])) {
+        if (!m) continue;
+        if (typeof m.content === 'string') total += m.content.length;
+        else if (Array.isArray(m.content)) {
+            for (const p of m.content) {
+                if (p && typeof p.text === 'string') total += p.text.length;
+                else if (p && p.image_url?.url) total += String(p.image_url.url).length;
+            }
+        }
+        if (Array.isArray(m.tool_calls)) {
+            for (const tc of m.tool_calls) total += String(tc?.function?.arguments || '').length;
+        }
+    }
+    return total;
+}
+
+function _pressureFromChars(sa, chars) {
+    const cw = Number(sa.modelEntry?.contextWindow) || 0;
+    const tokPct = cw > 0 ? (Math.round(chars / 4) / cw) : 0;
+    const charLimit = _charLimitFor(sa);
+    const charPct = charLimit > 0 ? (chars / charLimit) : 0;
+    return Math.max(tokPct, charPct);
+}
+
+// Pressure RIGHT NOW, measured off the transcript that would be sent next. Deliberately not
+// the peak: a peak never comes down, so a run that had just elided its way back under the
+// window would keep being told 'critical' and wrap up early for no reason. Peak figures stay
+// where they belong — the billed/tooltip summary in _usageSummary.
+function _contextPressure(sa) {
+    return _pressureFromChars(sa, _liveRequestChars(sa));
+}
+
+// Shrink stale tool payloads IN PLACE. Nothing is ever removed from sa.messages, so a
+// tool_calls entry can never lose its matching tool result and repairToolBlocks /
+// sanitizeMessages never have to synthesize one mid-run. The initial brief, every
+// assistant message, and the newest N tool results are never touched; a short head
+// preview plus a re-run hint survives so the model knows what it dropped and how to
+// get it back.
+function _applyContextGuard(sa, keepRecent = SUBAGENT_CONTEXT_KEEP_RECENT_TOOLS,
+                           projectedChars = 0, target = SUBAGENT_CONTEXT_GUARD_TARGET) {
+    const toolIdxs = [];
+    (sa.messages || []).forEach((m, i) => { if (m && m.role === 'tool') toolIdxs.push(i); });
+    if (toolIdxs.length <= keepRecent) return 0;
+    const eligible = toolIdxs.slice(0, toolIdxs.length - keepRecent);
+
+    // The proactive caller passes its own token estimate (×4) so the trigger and the stop
+    // target are judged on the same scale — the estimator carries per-message overhead that a
+    // raw character walk does not. Taking the max keeps the basis monotone as we elide.
+    let live = Math.max(_liveRequestChars(sa), Number(projectedChars) || 0);
+    let elided = 0;
+    for (const i of eligible) {
+        // Tested BEFORE eliding, and against the live transcript rather than a peak: peaks
+        // never come down, so a post-hoc test on a peak would trim every eligible result,
+        // and a post-hoc test on the live size costs one needless stub on every later call.
+        if (_pressureFromChars(sa, Math.max(0, live)) < target) break;
+        const m = sa.messages[i];
+        const text = typeof m.content === 'string' ? m.content : '';
+        if (text.length < SUBAGENT_CONTEXT_MIN_ELIDE_CHARS || text.startsWith('[elided')) continue;
+        const head = text.slice(0, SUBAGENT_CONTEXT_HEAD_PREVIEW).replace(/\s+/g, ' ').trim();
+        const stub = `[elided ~${_fmtChars(text.length)} from ${m.name || 'tool'}: results trimmed to fit context. ` +
+                     `Start was: "${head}…" — re-run the tool if you still need this.]`;
+        live -= (text.length - stub.length);
+        m.content = stub;
+        elided++;
+    }
+    if (elided) sa._pressureElided = (sa._pressureElided || 0) + elided;
+    return elided;
+}
+
+// --- budget telemetry -------------------------------------------------------------------
+// Coarse buckets, not percentages: the repo's own provenance discipline (_usageSummary,
+// and the report caveat) refuses to present a chars/4 guess as a measurement.
+function _contextBucket(sa) {
+    const p = _contextPressure(sa);
+    return p >= 0.85 ? 'critical' : p >= 0.65 ? 'high' : p >= 0.40 ? 'moderate' : 'low';
+}
+
+// Deliberately excludes usage.total_tokens: that figure is cumulative BILLED tokens summed
+// across every turn (each of which re-sends most of the same content), so it says nothing
+// about headroom and regularly exceeds the model's context window.
+function _budgetLine(sa, turn, mode) {
+    if (mode === 'off') return '';
+    if (turn < Math.ceil(sa.maxTurns * 0.5) && mode === 'turns') return '';
+    const parts = [`turn ${turn}/${sa.maxTurns}`];
+    if (mode === 'full') {
+        const b = _contextBucket(sa);
+        parts.push(`context ${b}`);
+        if (b === 'high' || b === 'critical') parts.push('converge: confirm your main findings and start writing');
+    } else if (turn >= sa.maxTurns - 3) {
+        parts.push('start converging');
+    }
+    return `\n\n[budget: ${parts.join(' · ')}]`;
+}
+
+// The timeout fallback asserts a timeout happened, so error/cancel paths cannot quote it
+// verbatim. This is the same salvage with neutral wording: real prose first, then whatever
+// tool activity was recorded, then nothing — in that order, never inventing more.
+function _salvageNotes(sa) {
+    const prose = (sa.lastAssistantText || '').trim();
+    if (prose) return prose;
+    if (sa.toolLog && sa.toolLog.length) {
+        const recent = sa.toolLog.slice(-12)
+            .map(it => `- ${it.tool}: ${it.desc}${it.error ? ' (error)' : ''}`).join('\n');
+        return `No synthesis was produced. Recent tool activity:\n${recent}`;
+    }
+    return '';
+}
+
+// A cancelled run's provisional one-line reason is never the interesting part; upgrade it
+// with whatever the transcript actually holds.
+function _salvageCancelSummary(sa) {
+    const reason = sa.cancelReason || 'Cancelled';
+    if (sa.summary && !sa._isDefaultSummary) return sa.summary;
+    const notes = _salvageNotes(sa);
+    if (!notes) return `[${reason}] No findings were collected before the run ended.`;
+    return `[${reason}] Salvaged partial findings below.\n\n${notes}`;
+}
+
+// A deliverable terminal state. 'cancelled' only counts when the caller opted in, so bulk
+// aborts (parent stop, workspace close) stay as silent as they always were.
+function _isDeliverableStatus(sa) {
+    return sa.status === 'done' || sa.status === 'error' || sa.status === 'timeout'
+        || (sa.status === 'cancelled' && sa.deliverPartial === true);
+}
+
+// True when a provider rejection reads as a context/character overflow rather than a real
+// fault. These arrive as non-retryable 400s (see llm_client.js LLM_RETRYABLE_STATUSES), so
+// without them the whole run is lost to a message that a trim would have cured.
+function _contextOverflowish(err) {
+    if (Number(err?.status) === 413) return true;
+    return SUBAGENT_CONTEXT_OVERFLOW_RE.test(String(err?.message || err || ''));
+}
+
+// Trim and give the same turn one more chance. Previously an overflow was terminal: the
+// request never entered llm_client.js's retry set, so a long exploration ended as
+// 'Subagent request too large' with fourteen turns of findings thrown away.
+function _recoverContextOverflow(sa, err) {
+    if (getSubagentContextGuard() === 'off') return false;
+    if (sa.abortCtrl.signal.aborted || sa._timedOut) return false;
+    // Only a failed REQUEST is recoverable. Once the assistant message (or any tool result)
+    // has landed, replaying the turn would duplicate it and orphan a tool_call_id.
+    if (sa._turnDispatched) return false;
+    if ((sa._pressureRetries || 0) >= SUBAGENT_CONTEXT_PRESSURE_RETRIES) return false;
+    if (!_contextOverflowish(err)) return false;
+    sa._pressureRetries = (sa._pressureRetries || 0) + 1;
+    const keep = Math.max(2, SUBAGENT_CONTEXT_KEEP_RECENT_TOOLS - sa._pressureRetries * 2);
+    const n = _applyContextGuard(sa, keep, 0, SUBAGENT_CONTEXT_GUARD_RETRY_TARGET);
+    if (n <= 0) return false;
+    sa.lastActivity = `Context overflow — elided ${n} result(s), retrying turn (${sa._pressureRetries}/${SUBAGENT_CONTEXT_PRESSURE_RETRIES})`;
+    sa.messages.push({
+        role: 'user',
+        content: 'Context was trimmed to fit the model window: older tool results were replaced with short stubs. Re-derive anything you still need, then continue. Prioritize finishing your report.'
+    });
+    return true;
+}
+
+// One model turn: project the outgoing transcript, stream, bill it, record the assistant
+// message, then dispatch tools. Returns an instruction for the driver loop:
+//   'done'     — final report captured on sa.summary; nothing further to run
+//   'continue' — go on to the next turn
+//   'grace'    — the wrap-up turn stalled; driver grants one synthesis-only turn
+//   'break'    — leave the loop and fall through to the terminal-state block
+// Throws propagate to the loop's catch, which owns terminal states (and overflow retries).
+async function _runSubagentTurn(sa, turn, ctx) {
+    const { availableTools, allowedToolMap, systemPrompt, emitProgress, graceTurns } = ctx;
+
+    sa.turn = turn;
+    // The wrap-up turn is the last turn the model sees, which with grace is maxTurns+graceTurns.
+    const isWrapUpTurn = (turn === sa.maxTurns + graceTurns);
+    sa.lastActivity = isWrapUpTurn
+        ? `Turn ${turn}/${sa.maxTurns + graceTurns}: synthesizing final report…`
+        : `Turn ${turn}/${sa.maxTurns + graceTurns}: thinking…`;
+    sa._liveTurnUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    sa._turnUsageSnapshot = null;
+    // Set the moment anything is appended for this turn. The overflow retry in the driver
+    // replays the turn number, which is only sound while nothing has been appended.
+    sa._turnDispatched = false;
+
+    const turnUi = window.subagentsUI?.onSubagentTurnStart?.(sa, turn) || null;
+    _notifySubagentState(sa);
+    emitProgress(`${sa.profile} #${sa.seq}: turn ${turn}/${sa.maxTurns + graceTurns} (${sa.toolCallCount} tools)`);
+
+    const projectOutgoing = () => {
+        if (sa.modelEntry.hasVision && typeof window.limitImagesInMessages === 'function') {
+            return window.limitImagesInMessages(sa.messages, SUBAGENT_MAX_IMAGES_IN_CONTEXT, { exact: true });
+        }
+        if (!sa.modelEntry.hasVision && typeof window.stripImagesFromMessages === 'function') {
+            return window.stripImagesFromMessages(sa.messages);
+        }
+        return sa.messages;
+    };
+    const estimatePrompt = (msgs) => {
+        if (typeof window.estimateMessagesTokens !== 'function') return 0;
+        return window.estimateMessagesTokens(msgs) + (typeof window.estimateStringTokens === 'function'
+            ? window.estimateStringTokens(systemPrompt)
+            : Math.round(String(systemPrompt).length / 4));
+    };
+
+    let outgoing = projectOutgoing();
+    // Fallback prompt estimate, computed from the exact array about to be sent.
+    // Only used if the provider reports no usage for this turn; it also leads
+    // peakPromptTokens by one turn, which is what makes the guard below proactive.
+    let estPromptTokens = estimatePrompt(outgoing);
+
+    if (getSubagentContextGuard() !== 'off' && estPromptTokens > 0) {
+        const cw = Number(sa.modelEntry?.contextWindow) || 0;
+        const charLimit = _charLimitFor(sa);
+        const projected = Math.max(
+            cw > 0 ? estPromptTokens / cw : 0,
+            charLimit > 0 ? ((estPromptTokens * 4) / charLimit) : 0
+        );
+        if (projected >= SUBAGENT_CONTEXT_GUARD_TRIGGER) {
+            const n = _applyContextGuard(sa, SUBAGENT_CONTEXT_KEEP_RECENT_TOOLS, estPromptTokens * 4);
+            if (n > 0) {
+                sa.lastActivity = `Context pressure high — elided ${n} stale tool result${n === 1 ? '' : 's'}`;
+                outgoing = projectOutgoing();
+                estPromptTokens = estimatePrompt(outgoing);
+            }
+        }
+    }
+
+    const streamRes = await window.streamChatCompletion({
+        entry: sa.modelEntry,
+        messages: [{ role: 'system', content: systemPrompt }, ...outgoing],
+        tools: isWrapUpTurn ? [] : availableTools,
+        signal: sa.abortCtrl.signal,
+        idleTimeoutMs: 90000,
+        maxRetries: 3,
+        onReasoningDelta: (_chunk, fullReasoning) => {
+            window.subagentsUI?.onSubagentReasoning?.(sa, turnUi, fullReasoning);
+        },
+        onContentDelta: (_chunk, fullContent) => {
+            if (fullContent && fullContent.trim()) sa.lastAssistantText = fullContent;
+            window.subagentsUI?.onSubagentContent?.(sa, turnUi, fullContent);
+        },
+        onToolCallsDelta: (toolBuf) => {
+            const names = Object.values(toolBuf).map(t => t.name).filter(Boolean).join(', ');
+            if (names) sa.lastActivity = `Preparing tool: ${names}`;
+        },
+        onUsage: (u) => {
+            sa._liveTurnUsage = u;
+            // Keep a snapshot too: if the stream dies mid-turn the provider's
+            // figures would otherwise be lost and the run would under-report.
+            sa._turnUsageSnapshot = u;
+            window.subagentsUI?.onSubagentStatus?.(sa);
+        },
+        onRetry: ({ attempt, maxRetries, reason }) => {
+            sa.lastActivity = `Retrying (${attempt}/${maxRetries}): ${reason}`;
+            window.subagentsUI?.onSubagentStatus?.(sa);
+            emitProgress(`${sa.profile} #${sa.seq}: retrying (${attempt}/${maxRetries})…`);
+        }
+    });
+
+    _absorbTurnUsage(sa, streamRes, estPromptTokens);
+
+    window.subagentsUI?.onSubagentTurnStreamEnd?.(sa, turnUi, streamRes);
+
+    const assistantText = (streamRes.content || '').trim();
+    if (assistantText) sa.lastAssistantText = assistantText;
+    const toolCalls = Array.isArray(streamRes.toolCalls) ? streamRes.toolCalls : [];
+
+    sa._turnDispatched = true;
+    sa.messages.push({
+        role: 'assistant',
+        content: streamRes.content || null,
+        ...(toolCalls.length ? { tool_calls: toolCalls } : {})
+    });
+
+    // A 'length' cut is not a finished report. The parent loop recovers this the same way
+    // (task_runner.js); without it a mid-sentence fragment is delivered as a complete report.
+    // Bounded by SUBAGENT_LENGTH_CONTINUES_MAX so a provider that always truncates cannot
+    // consume the whole run on continuations.
+    if (streamRes.finishReason === 'length' && !toolCalls.length
+        && sa._lengthContinues < SUBAGENT_LENGTH_CONTINUES_MAX && turn < sa.maxTurns) {
+        sa._lengthContinues++;
+        // Keep the fragment. `assistantText` on the next turn holds ONLY that turn's output,
+        // so without this the finished report would be the continuation alone — the second
+        // half of a document, with the first half silently dropped.
+        if (assistantText) (sa._reportParts = sa._reportParts || []).push(assistantText);
+        sa.lastActivity = `Report truncated at token limit — continuing (${sa._lengthContinues}/${SUBAGENT_LENGTH_CONTINUES_MAX})`;
+        sa.messages.push({
+            role: 'user',
+            content: 'Your previous response was cut off at the token limit. Continue your report exactly from where it stopped. Do not repeat what you already wrote; do not call any more tools.'
+        });
+        return { action: 'continue' };
+    }
+
+    if (toolCalls.length === 0) {
+        sa.status = 'done';
+        // Join with nothing: the continuation prompt asks the model to resume mid-sentence, so
+        // the segments are one document, not paragraphs to be spaced.
+        const parts = (sa._reportParts || []).concat([assistantText]).filter(Boolean);
+        const body = parts.join('') || '(Subagent completed without a text report.)';
+        let tail = '';
+        if (sa._lengthContinues) {
+            tail += `\n\n(note: report was reassembled after ${sa._lengthContinues} token-limit truncation${sa._lengthContinues === 1 ? '' : 's'})`;
+        }
+        // Cut off on a turn where no continuation is available (out of turns, or the bound
+        // already spent). Say so — a half sentence must not read as a finished report.
+        if (streamRes.finishReason === 'length') {
+            sa._finalTruncated = true;
+            tail += '\n\n(warning: this report is cut off mid-way — the model hit its output limit and could not continue.)';
+        }
+        sa.summary = body + tail;
+        sa.lastActivity = 'Completed';
+        return { action: 'done' };
+    }
+
+    // The final turn ships no tools, so any tool call here is the model stalling. Executing
+    // it (old behaviour) spent the turn on a "not in your granted toolset" error and then
+    // fell through to a fragment of earlier chatter. Answer every call (pairing preserved),
+    // grant one synthesis-only turn, and demand prose.
+    if (isWrapUpTurn && toolCalls.length) {
+        for (const call of toolCalls) {
+            sa.messages.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                name: call.function?.name,
+                content: 'ERROR: Tools are unavailable on the final turn. Your exploration budget is exhausted. Write your complete report now as plain text.'
+            });
+        }
+        if (graceTurns < SUBAGENT_WRAPUP_GRACE) {
+            sa.lastActivity = `Turn ${turn}: tools withheld — granting one synthesis-only turn`;
+            return { action: 'grace' };
+        }
+        sa.incomplete = true;
+        return { action: 'break' };
+    }
+
+    const turnGroupEl = window.subagentsUI?.onSubagentToolGroupStart?.(sa, turnUi, toolCalls.length) || null;
+    emitProgress(`${sa.profile} #${sa.seq}: turn ${turn}/${sa.maxTurns + graceTurns} — running ${toolCalls.length} tool${toolCalls.length === 1 ? '' : 's'}…`);
+
+    const outcomes = await Promise.all(
+        toolCalls.map(call => _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl))
+    );
+
+    // One budget line per turn, on the LAST result only: the model reads it as harness
+    // telemetry rather than as part of the tool's output, and one line costs ~8 tokens.
+    const nudgeMode = getBudgetNudgeMode();
+    const pendingImageParts = [];
+    for (let i = 0; i < outcomes.length; i++) {
+        const outcome = outcomes[i];
+        let content = outcome.output;
+        if (nudgeMode !== 'off' && i === outcomes.length - 1) content += _budgetLine(sa, turn, nudgeMode);
+        sa.messages.push({
+            role: 'tool',
+            tool_call_id: outcome.call.id,
+            name: outcome.call.function.name,
+            content
+        });
+        if (sa.modelEntry.hasVision && Array.isArray(outcome.images) && outcome.images.length) {
+            const name = outcome.call.function.name;
+            pendingImageParts.push({
+                type: 'text',
+                text: `(${outcome.images.length} image result${outcome.images.length === 1 ? '' : 's'} from ${name})`
+            });
+            for (const im of outcome.images) {
+                pendingImageParts.push({ type: 'image_url', image_url: { url: im.url } });
+            }
+        }
+    }
+
+    if (pendingImageParts.length) {
+        sa.messages.push({ role: 'user', content: pendingImageParts });
+    }
+
+    if (sa.abortCtrl.signal.aborted) return { action: 'break' };
+
+    // Keyed to the ORIGINAL budget's penultimate turn, so it fires exactly once whether or
+    // not a grace turn was granted.
+    if (turn === sa.maxTurns - 1) {
+        sa.messages.push({
+            role: 'user',
+            content: 'You have reached your turn budget. Do not call any more tools; synthesize everything you have learned so far into your final report.'
+        });
+    }
+
+    return { action: 'continue' };
+}
+
 async function _runSubagentLoop(sa, onProgress = null) {
     const emitProgress = (hdr) => {
         if (typeof onProgress === 'function') {
@@ -1172,133 +1647,40 @@ async function _runSubagentLoop(sa, onProgress = null) {
             if (t?.function?.name) allowedToolMap.set(t.function.name, t);
         }
 
-        const systemPrompt = buildSubagentSystemPrompt(sa.profile, sa.scope, availableTools);
+        // maxTurns is frozen per record (createSubagentRecord), so stating it once here is
+        // stable for the whole run and costs nothing after turn 1.
+        const systemPrompt = buildSubagentSystemPrompt(sa.profile, sa.scope, availableTools, sa.maxTurns);
         const userParts = [`Task:\n${sa.task}`];
         if (sa.scope) userParts.push(`Scope:\n${sa.scope}`);
         if (sa.rationale) userParts.push(`Context / Rationale:\n${sa.rationale}`);
         sa.messages.push({ role: 'user', content: userParts.join('\n\n') });
 
-        for (let turn = 1; turn <= sa.maxTurns; turn++) {
+        // The turn budget is not a hard stop. A run that reaches maxTurns still owes the
+        // parent a report, so a withheld-tools turn buys one grace turn of pure prose
+        // (SUBAGENT_WRAPUP_GRACE) before the fall-through below labels the result incomplete.
+        let turn = 0;
+        let graceTurns = 0;
+        while (turn < sa.maxTurns + graceTurns) {
             if (sa.abortCtrl.signal.aborted) break;
-
-            sa.turn = turn;
-            const isWrapUpTurn = (turn === sa.maxTurns);
-            sa.lastActivity = isWrapUpTurn ? `Turn ${turn}/${sa.maxTurns}: synthesizing final report…` : `Turn ${turn}/${sa.maxTurns}: thinking…`;
-            sa._liveTurnUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
-            sa._turnUsageSnapshot = null;
-
-            const turnUi = window.subagentsUI?.onSubagentTurnStart?.(sa, turn) || null;
-            _notifySubagentState(sa);
-            emitProgress(`${sa.profile} #${sa.seq}: turn ${turn}/${sa.maxTurns} (${sa.toolCallCount} tools)`);
-
-            let outgoing = sa.messages;
-            if (sa.modelEntry.hasVision && typeof window.limitImagesInMessages === 'function') {
-                outgoing = window.limitImagesInMessages(sa.messages, SUBAGENT_MAX_IMAGES_IN_CONTEXT, { exact: true });
-            } else if (!sa.modelEntry.hasVision && typeof window.stripImagesFromMessages === 'function') {
-                outgoing = window.stripImagesFromMessages(sa.messages);
-            }
-
-            // Fallback prompt estimate, computed from the exact array about to be sent.
-            // Only used if the provider reports no usage for this turn.
-            let estPromptTokens = 0;
-            if (typeof window.estimateMessagesTokens === 'function') {
-                estPromptTokens = window.estimateMessagesTokens(outgoing);
-                estPromptTokens += typeof window.estimateStringTokens === 'function'
-                    ? window.estimateStringTokens(systemPrompt)
-                    : Math.round(String(systemPrompt).length / 4);
-            }
-
-            const streamRes = await window.streamChatCompletion({
-                entry: sa.modelEntry,
-                messages: [{ role: 'system', content: systemPrompt }, ...outgoing],
-                tools: isWrapUpTurn ? [] : availableTools,
-                signal: sa.abortCtrl.signal,
-                idleTimeoutMs: 90000,
-                maxRetries: 3,
-                onReasoningDelta: (_chunk, fullReasoning) => {
-                    window.subagentsUI?.onSubagentReasoning?.(sa, turnUi, fullReasoning);
-                },
-                onContentDelta: (_chunk, fullContent) => {
-                    if (fullContent && fullContent.trim()) sa.lastAssistantText = fullContent;
-                    window.subagentsUI?.onSubagentContent?.(sa, turnUi, fullContent);
-                },
-                onToolCallsDelta: (toolBuf) => {
-                    const names = Object.values(toolBuf).map(t => t.name).filter(Boolean).join(', ');
-                    if (names) sa.lastActivity = `Preparing tool: ${names}`;
-                },
-                onUsage: (u) => {
-                    sa._liveTurnUsage = u;
-                    // Keep a snapshot too: if the stream dies mid-turn the provider's
-                    // figures would otherwise be lost and the run would under-report.
-                    sa._turnUsageSnapshot = u;
-                    window.subagentsUI?.onSubagentStatus?.(sa);
-                },
-                onRetry: ({ attempt, maxRetries, reason }) => {
-                    sa.lastActivity = `Retrying (${attempt}/${maxRetries}): ${reason}`;
-                    window.subagentsUI?.onSubagentStatus?.(sa);
-                    emitProgress(`${sa.profile} #${sa.seq}: retrying (${attempt}/${maxRetries})…`);
-                }
-            });
-
-            _absorbTurnUsage(sa, streamRes, estPromptTokens);
-
-            window.subagentsUI?.onSubagentTurnStreamEnd?.(sa, turnUi, streamRes);
-
-            const assistantText = (streamRes.content || '').trim();
-            if (assistantText) sa.lastAssistantText = assistantText;
-            const toolCalls = Array.isArray(streamRes.toolCalls) ? streamRes.toolCalls : [];
-
-            sa.messages.push({
-                role: 'assistant',
-                content: streamRes.content || null,
-                ...(toolCalls.length ? { tool_calls: toolCalls } : {})
-            });
-
-            if (toolCalls.length === 0) {
-                sa.status = 'done';
-                sa.summary = assistantText || '(Subagent completed without a text report.)';
-                sa.lastActivity = 'Completed';
-                return sa;
-            }
-
-            const turnGroupEl = window.subagentsUI?.onSubagentToolGroupStart?.(sa, turnUi, toolCalls.length) || null;
-            emitProgress(`${sa.profile} #${sa.seq}: turn ${turn}/${sa.maxTurns} — running ${toolCalls.length} tool${toolCalls.length === 1 ? '' : 's'}…`);
-
-            const outcomes = await Promise.all(
-                toolCalls.map(call => _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl))
-            );
-
-            const pendingImageParts = [];
-            for (const outcome of outcomes) {
-                sa.messages.push({
-                    role: 'tool',
-                    tool_call_id: outcome.call.id,
-                    name: outcome.call.function.name,
-                    content: outcome.output
+            turn++;
+            try {
+                const r = await _runSubagentTurn(sa, turn, {
+                    availableTools, allowedToolMap, systemPrompt, emitProgress, graceTurns
                 });
-                if (sa.modelEntry.hasVision && Array.isArray(outcome.images) && outcome.images.length) {
-                    const name = outcome.call.function.name;
-                    pendingImageParts.push({
-                        type: 'text',
-                        text: `(${outcome.images.length} image result${outcome.images.length === 1 ? '' : 's'} from ${name})`
-                    });
-                    for (const im of outcome.images) {
-                        pendingImageParts.push({ type: 'image_url', image_url: { url: im.url } });
-                    }
+                if (r.action === 'done') return sa;
+                if (r.action === 'grace') { graceTurns++; continue; }
+                if (r.action === 'break') break;
+            } catch (err) {
+                // An overflow is the one provider error a trim can cure mid-run; everything
+                // else (and every repeat overflow) goes to the terminal handling below.
+                // Nothing was appended to sa.messages before the request went out, so the
+                // transcript is exactly as it was at the top of this turn: decrementing reuses
+                // the turn number and sa.turn stays truthful in the report meta.
+                if (_recoverContextOverflow(sa, err)) {
+                    turn--;
+                    continue;
                 }
-            }
-
-            if (pendingImageParts.length) {
-                sa.messages.push({ role: 'user', content: pendingImageParts });
-            }
-
-            if (sa.abortCtrl.signal.aborted) break;
-
-            if (turn === sa.maxTurns - 1) {
-                sa.messages.push({
-                    role: 'user',
-                    content: 'You have reached your turn budget. Do not call any more tools; synthesize everything you have learned so far into your final report.'
-                });
+                throw err;
             }
         }
 
@@ -1310,11 +1692,16 @@ async function _runSubagentLoop(sa, onProgress = null) {
         } else if (sa.abortCtrl.signal.aborted) {
             sa.status = 'cancelled';
             sa.lastActivity = 'Cancelled';
-            sa.summary = sa.summary || 'Subagent was cancelled.';
+            // Timeout salvages; cancel used to throw the same transcript away.
+            sa.summary = _salvageCancelSummary(sa);
         } else if (sa.status !== 'done') {
             sa.status = 'done';
             sa.lastActivity = 'Completed';
-            sa.summary = sa.lastAssistantText || _buildTimeoutFallbackSummary(sa);
+            // lastAssistantText may be mid-exploration prose, not a report. Keep status
+            // 'done' (the queue and delivery gates branch on it) but say so out loud.
+            sa.incomplete = true;
+            sa.summary = sa.lastAssistantText || _salvageNotes(sa)
+                || '(No report was produced — the turn budget ran out before any synthesis.)';
         }
         return sa;
     } catch (err) {
@@ -1332,12 +1719,16 @@ async function _runSubagentLoop(sa, onProgress = null) {
         } else if ((err && err.name === 'AbortError') || sa.abortCtrl.signal.aborted) {
             sa.status = 'cancelled';
             sa.lastActivity = 'Cancelled';
-            sa.summary = sa.summary || 'Subagent was cancelled.';
+            sa.summary = _salvageCancelSummary(sa);
         } else {
             sa.status = 'error';
             sa.error = err?.message || String(err);
             sa.lastActivity = `Error: ${sa.error}`;
-            sa.summary = `Subagent failed: ${sa.error}`;
+            // A bare error string destroyed whatever the run had learned. Lead with the
+            // failure, then hand over the partial findings.
+            const notes = _salvageNotes(sa);
+            sa.summary = `[Subagent failed: ${sa.error}]` +
+                (notes ? `\n\nSalvaged partial findings:\n${notes}` : '\n\nNo findings were collected before the failure.');
         }
         return sa;
     } finally {
@@ -1358,9 +1749,18 @@ function cancelSubagent(id, reason = 'Cancelled by user', opts = {}) {
     const sa = _subagents.get(id);
     if (!sa) return false;
     if (!isSubagentActiveStatus(sa.status)) return false;
+    sa.cancelReason = reason;
+    // Provisional: the loop's cancel branch upgrades this with whatever the transcript holds.
     sa.summary = reason;
-    sa.deliveredToParent = true;
-    _removePendingCompletion(sa.parentSessionId, sa.id);
+    sa._isDefaultSummary = true;
+    if (opts.deliverPartial) {
+        // The parent cancelled deliberately and wants the findings, so let the cancelled
+        // record through the completion gate instead of discarding it.
+        sa.deliverPartial = true;
+    } else {
+        sa.deliveredToParent = true;
+        _removePendingCompletion(sa.parentSessionId, sa.id);
+    }
     try { sa.abortCtrl.abort(); } catch (_) {}
     window.cancelPendingPermissionsForSubagent?.(sa.id, reason);
     window.terminateWorkerPool?.(`subagent:${sa.id}`, { reason, aborted: true });
@@ -1613,7 +2013,9 @@ function _handleCancelAction(args, sid) {
             summary: `${sa.id} already ${sa.status}`
         };
     }
-    cancelSubagent(sa.id, 'Cancelled by parent agent');
+    // The only caller that opts into partial delivery: an explicit cancel by the parent
+    // agent means "stop, but tell me what you found". Bulk aborts stay silent.
+    cancelSubagent(sa.id, 'Cancelled by parent agent', { deliverPartial: true });
     return {
         output: `Cancelled subagent ${sa.id} (${sa.profile} #${sa.seq}).`,
         displayHtml: buildParentCardHtml(sa),
@@ -1700,7 +2102,7 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
 
         // Fire-and-forget execution; completion enters pending queue and triggers wake when ready.
         _runSubagentLoop(sa).then(() => {
-            if (!sa.deliveredToParent && (sa.status === 'done' || sa.status === 'error' || sa.status === 'timeout')) {
+            if (!sa.deliveredToParent && _isDeliverableStatus(sa)) {
                 _enqueuePendingCompletion(sa);
                 _maybeTriggerAutoWake(sa.parentSessionId);
             }
@@ -1770,13 +2172,12 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
     const elapsed = _formatElapsed((sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now()));
     const summaryLabel = `${sa.profile} #${sa.seq} · ${sa.status} · ${sa.turn}t · ${u.label} · ${elapsed}`;
 
-    if (sa.status === 'error') {
-        const out = `ERROR: Subagent ${sa.id} (${sa.profile}) failed: ${sa.error || 'unknown error'}`;
-        return { output: out, displayHtml: cardHtml, summary: summaryLabel };
-    }
-    if (sa.status === 'cancelled') {
-        const out = `ERROR: Subagent ${sa.id} (${sa.profile}) was cancelled.`;
-        return { output: out, displayHtml: cardHtml, summary: summaryLabel };
+    // Errors and cancels get the same full report as a clean finish. formatSubagentReport
+    // already prints 'Status: error|cancelled' in its meta line, so nothing is hidden — the
+    // old bare 'ERROR:' string was strictly less informative and was the single biggest
+    // source of "the subagent died silently", discarding any salvaged findings.
+    if (sa.status === 'error' || sa.status === 'cancelled') {
+        return { output: formatSubagentReport(sa), displayHtml: cardHtml, summary: summaryLabel };
     }
 
     return {
@@ -1802,6 +2203,9 @@ const subagentsCore = {
     resetProfileGrants,
     resolveRequestedExtraTools,
     getPermissionMode,
+    getReportPreviewChars,
+    getBudgetNudgeMode,
+    getSubagentContextGuard,
     buildSubagentSystemPrompt,
     getSubagent,
     getAllSubagents,
@@ -1819,7 +2223,17 @@ const subagentsCore = {
     abortAllSubagents,
     clearSubagentsForSession,
     clearAllSubagents,
-    executeSubagentTool
+    executeSubagentTool,
+    // Context guard + telemetry internals, exposed for tests
+    // (tests/test_subagent_report_harness.html) and the thread tab.
+    _applyContextGuard,
+    _contextPressure,
+    _contextBucket,
+    _budgetLine,
+    _salvageNotes,
+    _salvageCancelSummary,
+    _isDeliverableStatus,
+    _contextOverflowish
 };
 
 // --- AST_EXPORTS_START ---

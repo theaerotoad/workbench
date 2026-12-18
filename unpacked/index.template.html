@@ -602,6 +602,28 @@
                                     <label for="settings-subagent-timeout-sec">Subagent timeout (seconds, 60-1800):</label>
                                     <input type="number" id="settings-subagent-timeout-sec" value="600" min="60" max="1800">
                                 </div>
+                                <div class="settings-field-row">
+                                    <label for="settings-subagent-budget-nudge">Budget nudges for subagents:</label>
+                                    <select id="settings-subagent-budget-nudge">
+                                        <option value="off">Off</option>
+                                        <option value="turns">Turn count only</option>
+                                        <option value="full">Turns + context pressure</option>
+                                    </select>
+                                    <div class="dim" style="font-size: 11px;">Appends a one-line <code>[budget: turn 7/15]</code> note to the last tool result each turn, and states the turn budget in the subagent's system prompt. <b>Turns + context pressure</b> also adds a coarse context bucket (moderate / high / critical) — some models read that as a cue to stop early.</div>
+                                </div>
+                                <div class="settings-field-row">
+                                    <label for="settings-subagent-context-guard">Context overflow guard:</label>
+                                    <select id="settings-subagent-context-guard">
+                                        <option value="on">Trim stale tool results (recommended)</option>
+                                        <option value="off">Off (fail fast)</option>
+                                    </select>
+                                    <div class="dim" style="font-size: 11px;">When a long exploration approaches the model's window, older tool results are replaced with short stubs (the newest six stay intact) instead of the run dying with <code>request too large</code>. The report then notes how many results were elided.</div>
+                                </div>
+                                <div class="settings-field-row">
+                                    <label for="settings-subagent-report-preview-chars">Report preview in chat card (600-20000 chars):</label>
+                                    <input type="number" id="settings-subagent-report-preview-chars" value="6000" min="600" max="20000" step="500">
+                                    <div class="dim" style="font-size: 11px;">How much of a finished subagent report the chat card renders. This text is saved with the session's chat HTML, so lower it if session sync size becomes a problem. The model always receives the full report.</div>
+                                </div>
                             </div>
                         </div>
 

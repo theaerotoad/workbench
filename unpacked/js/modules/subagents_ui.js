@@ -557,8 +557,22 @@ function buildParentCardHtml(sa) {
     const headline = sa.rationale || sa.task || '';
     const shortHeadline = headline.length > 160 ? headline.slice(0, 157) + '…' : headline;
     const summaryText = sa.summary || sa.error || '';
-    const previewText = summaryText.length > 1200 ? summaryText.slice(0, 1200) + '…' : summaryText;
+    // The report IS the deliverable; clipping it at 1200 chars meant everything past that
+    // never reached the human eye. Cap is settings-driven and shared with the fallback card
+    // in subagents_core.js. The `|| 6000` fallback keeps the raised cap even if module load
+    // order means subagentsCore is not assigned yet.
+    const previewCap = window.subagentsCore?.getReportPreviewChars?.() || 6000;
+    const previewText = summaryText.length > previewCap
+        ? summaryText.slice(0, previewCap - 1) + '…'
+        : summaryText;
     const isActive = _isActiveStatus(sa.status);
+    // Render as markdown like the thread tab does (:351); the escaped-plaintext path stays
+    // as the fallback so the card still shows the report if the markdown helpers are absent.
+    const hasMarkdown = typeof window.formatMarkdownSnippet === 'function'
+        && typeof window.normalizeBlockHTML === 'function';
+    const reportBody = hasMarkdown
+        ? window.normalizeBlockHTML(window.formatMarkdownSnippet(previewText))
+        : _esc(previewText);
 
     return `
         <div class="tool-ui-wrap subagent-parent-card" data-subagent-id="${_esc(sa.id)}">
@@ -583,9 +597,9 @@ function buildParentCardHtml(sa) {
                 <div class="subagent-card-headline">${_esc(shortHeadline)}</div>
                 ${isActive && sa.lastActivity ? `<div class="dim" style="font-size:11px; margin-top:4px;">${_esc(sa.lastActivity)}</div>` : ''}
                 ${!isActive && previewText ? `
-                    <details class="subagent-card-preview">
-                        <summary>Summary preview</summary>
-                        <div class="subagent-card-preview-body">${_esc(previewText)}</div>
+                    <details class="subagent-card-preview" open>
+                        <summary>Report (${summaryText.length.toLocaleString()} chars${previewText.length < summaryText.length ? ', preview truncated' : ''})</summary>
+                        <div class="subagent-card-preview-body${hasMarkdown ? ' md-content' : ''}">${reportBody}</div>
                     </details>
                 ` : ''}
             </div>

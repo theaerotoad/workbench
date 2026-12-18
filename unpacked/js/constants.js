@@ -66,6 +66,12 @@ const CONFIG_DEFAULTS = {
     'subagent-max-turns': '15',
     'subagent-timeout-sec': '600',
     'subagent-perm-mode': 'ask',
+    // 'off' | 'turns' | 'full' — how much budget telemetry a subagent sees mid-run.
+    'subagent-budget-nudge': 'turns',
+    // 'on' | 'off' — elide stale tool results instead of dying on a context overflow.
+    'subagent-context-guard': 'on',
+    // How much of a finished report the parent chat card renders (600-20000 chars).
+    'subagent-report-preview-chars': '6000',
     'office-viewer-enabled': 'false'
     };
 

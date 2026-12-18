@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Ion Subagent Report Integrity Harness</title>
+<style>
+  :root {
+    --bg: #111318; --panel: #191d26; --border: #2a3140;
+    --fg: #e6ebf5; --dim: #8b95a8;
+    --green: #4ade80; --red: #f87171; --yellow: #fbbf24; --blue: #60a5fa;
+  }
+  body { margin: 0; padding: 20px; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); }
+  h1 { margin: 0 0 6px 0; font-size: 18px; }
+  .note { font-size: 12px; color: var(--dim); margin-bottom: 14px; max-width: 900px; line-height: 1.5; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; padding: 12px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+  button { background: #263148; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 7px 12px; cursor: pointer; font-size: 13px; }
+  button:hover { background: #334261; }
+  button.primary { background: #2563eb; border-color: #3b82f6; }
+  .summary { margin-left: auto; font-size: 13px; color: var(--dim); }
+  .suite { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px; overflow: hidden; }
+  .suite-hdr { padding: 10px 14px; font-weight: 600; font-size: 13px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; }
+  .case { padding: 7px 14px; border-bottom: 1px solid #202533; font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .case:last-child { border-bottom: none; }
+  .pass { color: var(--green); } .fail { color: var(--red); } .warn { color: var(--yellow); }
+  pre { margin: 6px 0 0 0; padding: 8px; background: #0d1016; border: 1px solid #222838; border-radius: 4px; white-space: pre-wrap; max-height: 240px; overflow: auto; color: var(--dim); font-size: 11.5px; }
+  .missing { padding: 14px; border: 1px solid var(--red); border-radius: 8px; color: var(--red); font-size: 13px; }
+</style>
+</head>
+<body>
+  <h1>Subagent report integrity &amp; budget telemetry — runtime harness</h1>
+  <div class="note">
+    Exercises the real functions imported straight from <code>unpacked/js</code>: the context guard
+    (elide-never-delete, keep-recent, no thrash), head/tail report clipping, preview/report caps,
+    salvage on error &amp; cancel, the deliverability rule, and the report card. No model endpoint
+    is needed. Companion to <code>tests/test_subagent_report_integrity.py</code>, which asserts the
+    source structure; this asserts the behaviour.
+  </div>
+  <div class="bar">
+    <button id="btn-run-all" class="primary">Run All</button>
+    <span class="summary" id="summary">not run</span>
+  </div>
+  <div id="results"></div>
+  <div id="boot-error"></div>
+
+<script type="module">
+// Same relative order ui_chat.js uses, so the helpers the card depends on exist.
+import '../unpacked/js/constants.js';
+import '../unpacked/js/modules/prompt_compression.js';
+import '../unpacked/js/modules/chat_render.js';
+import '../unpacked/js/modules/subagents_core.js';
+import '../unpacked/js/modules/subagents_ui.js';
+
+const CORE = window.subagentsCore;
+const UI = window.subagentsUI;
+const resultsEl = document.getElementById('results');
+const summaryEl = document.getElementById('summary');
+
+// The checks are registered while this module evaluates, so a run happens exactly once per
+// page load; 'Run All' reloads. Anything that must hold is checked at load, never skipped.
+if (!CORE || !UI) {
+    document.getElementById('boot-error').innerHTML =
+        `<div class="missing">Could not load subagents_core / subagents_ui as ES modules from this
+         file's location. Serve the repo (e.g. <code>python3 server.py</code>) and open this page
+         from <code>tests/</code> so the relative imports resolve.</div>`;
+}
+
+const pending = [];
+let passCount = 0, failCount = 0;
+
+function suite(name) {
+    const el = document.createElement('div');
+    el.className = 'suite';
+    el.innerHTML = `<div class="suite-hdr"><span>${name}</span><span class="cnt" style="color:var(--dim);font-weight:400;"></span></div>`;
+    resultsEl.appendChild(el);
+    return { el, tally: () => el.querySelector('.cnt') };
+}
+
+function check(s, label, fn) {
+    pending.push({ s, label, fn });
+}
+
+function report() {
+    const div = document.createElement('div');
+    div.className = 'case';
+    return div;
+}
+
+function runAll() {
+    resultsEl.querySelectorAll('.case').forEach(n => n.remove());
+    passCount = 0; failCount = 0;
+    // Hermetic: pin the char axis off so every bucket/pressure assertion below is decided by
+    // the 128k token window alone. A learned per-model char cap in this browser's localStorage
+    // would otherwise change every number here. Pure in-memory swap, nothing persisted.
+    const realCharLimit = window.getRequestCharLimit;
+    window.getRequestCharLimit = () => 0;
+    try { runPending(); }
+    finally { window.getRequestCharLimit = realCharLimit; }
+}
+
+function runPending() {
+    const per = new Map();
+    for (const { s, label, fn } of pending) {
+        const div = report();
+        let detail;
+        try {
+            detail = fn();
+            if (detail && detail.ok === false) throw new Error(detail.msg || 'failed');
+            passCount++;
+            div.innerHTML = `<span class="pass">PASS</span> ${label}` +
+                (detail && detail.note ? `<pre>${String(detail.note).replace(/</g, '&lt;')}</pre>` : '');
+        } catch (e) {
+            failCount++;
+            div.innerHTML = `<span class="fail">FAIL</span> ${label}<pre>${String((e && e.message) || e).replace(/</g, '&lt;')}</pre>`;
+        }
+        s.el.appendChild(div);
+        per.set(s.el, (per.get(s.el) || 0) + 1);
+    }
+    for (const [el, n] of per) el.querySelector('.cnt').textContent = `${n} checks`;
+    summaryEl.textContent = `${passCount} pass · ${failCount} fail · ${pending.length} checks`;
+    summaryEl.style.color = failCount ? 'var(--red)' : 'var(--green)';
+}
+
+function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed'); }
+
+// Build a synthetic record without touching the live registry.
+function fakeSA(over = {}) {
+    return Object.assign({
+        id: 'sa_t', seq: 1, profile: 'explore', status: 'running',
+        turn: 5, maxTurns: 15, toolCallCount: 9,
+        modelEntry: { displayName: 'Test Model', name: 'test', providerName: 'test', model: 'test', contextWindow: 128000, hasVision: false },
+        usage: { total_tokens: 400000 }, usageSrc: { reportedTurns: 5, estimatedTurns: 0 },
+        peakPromptTokens: 0, peakRequestChars: 0, readChars: 0, modelChars: 0, estimatedTokens: 0,
+        rejectedCallCount: 0, rejectedChars: 0, errorResultCount: 0,
+        messages: [], toolLog: [], lastAssistantText: '', summary: '', error: null,
+        _lengthContinues: 0, _finalTruncated: false, _pressureElided: 0, _pressureRetries: 0,
+        cancelReason: null, deliverPartial: false, _isDefaultSummary: false, incomplete: false,
+        extraTools: [], rejectedExtraTools: [], deliveredToParent: false
+    }, over);
+}
+
+// A transcript of n tool results of `size` chars each, each preceded by its assistant turn.
+function transcript(n, size) {
+    const msgs = [{ role: 'user', content: 'Task: explore the repo' }];
+    for (let i = 0; i < n; i++) {
+        msgs.push({ role: 'assistant', content: null, tool_calls: [{ id: `c${i}`, type: 'function', function: { name: 'read', arguments: '{}' } }] });
+        msgs.push({ role: 'tool', tool_call_id: `c${i}`, name: 'read', content: `RESULT ${i} ` + 'x'.repeat(size) });
+    }
+    return msgs;
+}
+
+function pairingOk(msgs) {
+    const ids = new Set();
+    for (const m of msgs) if (Array.isArray(m.tool_calls)) m.tool_calls.forEach(tc => ids.add(tc.id));
+    for (const m of msgs) if (m.role === 'tool' && !ids.has(m.tool_call_id)) return false;
+    for (const m of msgs) {
+        if (Array.isArray(m.tool_calls)) {
+            for (const tc of m.tool_calls) {
+                if (!msgs.some(x => x.role === 'tool' && x.tool_call_id === tc.id)) return false;
+            }
+        }
+    }
+    return true;
+}
+
+const CW = 128000;
+const bigSA = (n, size, cw) => fakeSA({
+    messages: transcript(n, size),
+    modelEntry: { displayName: 'Test Model', name: 'test', providerName: 'test', model: 'test', contextWindow: cw || CW, hasVision: false }
+});
+
+// AppConfig.set() persists to localStorage and rewrites .agent/config.json, so a test must
+// NOT use it. Stub get() for the duration and put the real one back.
+function withCfg(k, v, fn) {
+    const realGet = window.AppConfig.get;
+    window.AppConfig.get = function (key, fallback) {
+        return key === k ? v : realGet.call(this, key, fallback);
+    };
+    try { return fn(); } finally { window.AppConfig.get = realGet; }
+}
+
+// ---------------------------------------------------------------- Fix 6: guard
+{
+    const s = suite('Fix 6 — context guard elides, never deletes');
+
+    check(s, 'huge transcript is trimmed below the 0.70 target', () => {
+        const sa = bigSA(20, 25000);
+        const before = sa.messages.length;
+        const n = CORE._applyContextGuard(sa);
+        assert(n > 0, 'guard elided nothing on a 500k-char transcript');
+        assert(sa.messages.length === before, `message count changed ${before} -> ${sa.messages.length}`);
+        assert(CORE._contextPressure(sa) < 0.70, `pressure still ${(CORE._contextPressure(sa) * 100).toFixed(0)}%`);
+        assert(sa._pressureElided === n, `_pressureElided ${sa._pressureElided} != elided ${n}`);
+        return { note: `elided ${n}, pressure now ${(CORE._contextPressure(sa) * 100).toFixed(0)}%, messages ${sa.messages.length}` };
+    });
+
+    check(s, 'every tool_call still has its tool result (pairing by construction)', () => {
+        const sa = bigSA(20, 25000);
+        CORE._applyContextGuard(sa);
+        assert(pairingOk(sa.messages), 'orphaned tool_calls after eliding');
+        const tools = sa.messages.filter(m => m.role === 'tool');
+        assert(tools.length === 20, `tool messages ${tools.length} != 20`);
+    });
+
+    check(s, 'the newest 6 tool results stay intact', () => {
+        const sa = bigSA(20, 25000);
+        CORE._applyContextGuard(sa);
+        const tools = sa.messages.filter(m => m.role === 'tool');
+        const intact = tools.slice(-6).filter(m => m.content.length > 20000).length;
+        assert(intact === 6, `only ${intact}/6 newest results intact`);
+    });
+
+    check(s, 'the brief and all assistant prose are never touched', () => {
+        const sa = bigSA(20, 25000);
+        sa.messages.push({ role: 'assistant', content: 'Y'.repeat(30000) });
+        const brief = sa.messages[0].content;
+        CORE._applyContextGuard(sa);
+        assert(sa.messages[0].content === brief, 'the initial brief was modified');
+        const asst = sa.messages.filter(m => m.role === 'assistant' && typeof m.content === 'string' && m.content.length > 1000);
+        assert(asst.length === 1 && asst[0].content.length === 30000, 'assistant prose was elided');
+    });
+
+    check(s, 'no thrash: a second call elides nothing', () => {
+        const sa = bigSA(20, 25000);
+        CORE._applyContextGuard(sa);
+        const n2 = CORE._applyContextGuard(sa);
+        assert(n2 === 0, `second call elided ${n2} more (stop-test runs after the cut)`);
+    });
+
+    check(s, 'nothing eligible when <= keepRecent tool results exist', () => {
+        const sa = bigSA(5, 40000);
+        const n = CORE._applyContextGuard(sa);
+        assert(n === 0, `elided ${n} with only 5 tool results (keep-recent is 6)`);
+    });
+
+    check(s, 'small results are never stubbed, even under pressure', () => {
+        // Pressure driven by a huge NON-tool payload, so the only way to relieve it would be
+        // stubbing 400-char results — which costs more than it saves and loses the content.
+        const sa = bigSA(14, 400);
+        sa.messages.unshift({ role: 'user', content: 'p'.repeat(400000) });
+        const n = CORE._applyContextGuard(sa);
+        assert(n === 0, `stubbed ${n} sub-threshold results`);
+        assert(sa.messages.filter(m => m.role === 'tool').every(m => m.content.startsWith('RESULT')), 'a tool result was rewritten');
+    });
+
+    check(s, 'stub names the size, the tool, and says how to recover', () => {
+        const sa = bigSA(20, 25000);
+        CORE._applyContextGuard(sa);
+        const stub = sa.messages.filter(m => m.role === 'tool').find(m => m.content.startsWith('[elided'));
+        assert(stub, 'no stub produced');
+        assert(/~[\d.]+kc from read/.test(stub.content), `no size/tool in stub: ${stub.content.slice(0, 80)}`);
+        assert(/Start was: "RESULT 0/.test(stub.content), 'head preview missing — model loses orientation');
+        assert(/re-run the tool/i.test(stub.content), 'no recovery hint');
+        assert(stub.content.length < 420, `stub is ${stub.content.length} chars, defeating the point`);
+    });
+
+    check(s, 'pressure reflects the CURRENT transcript, not a stale peak', () => {
+        const sa = bigSA(20, 25000);
+        const before = CORE._contextBucket(sa);
+        // A peak never comes down. If pressure read the peak, a run that had just elided its
+        // way back under the window would keep being told 'critical' and wrap up early.
+        sa.peakPromptTokens = 126000;
+        sa.peakRequestChars = 9000000;
+        CORE._applyContextGuard(sa);
+        const after = CORE._contextBucket(sa);
+        assert(before === 'critical', `expected critical before eliding, got ${before}`);
+        assert(after !== 'critical', `bucket still ${after} after eliding — peak-based pressure`);
+        return { note: `${before} -> ${after} (peaks kept for billing, not for budget)` };
+    });
+}
+
+// ------------------------------------------------------- Fix 2: compression clip
+{
+    const s = suite('Fix 2 — compaction keeps head AND tail');
+    const clip = window._clipHeadTail;
+    const CAP = window.SUBAGENT_REPORT_COMPRESSION_CAP;
+
+    check(s, 'the report cap is raised past the old 4000', () => {
+        assert(typeof CAP === 'number' && CAP > 4000, `cap is ${CAP}`);
+        return { note: `SUBAGENT_REPORT_COMPRESSION_CAP = ${CAP}` };
+    });
+
+    check(s, 'a 7k report survives whole (observed real report size)', () => {
+        const rep = '[SUBAGENT REPORT: sa_1 (explore)]\nModel: m | Status: done\n\n' + 'body words. '.repeat(600);
+        assert(rep.length > 5000, `fixture too small: ${rep.length}`);
+        assert(clip(rep, CAP) === rep, 'a 7k report was clipped at all');
+    });
+
+    check(s, 'a huge report keeps its header line AND its final caveat section', () => {
+        const rep = '[SUBAGENT REPORT: sa_9 (research)]\nModel: m | Status: done\n\n'
+            + 'filler. '.repeat(4000)
+            + '\n\n## Gaps\nDead ends ruled out: A, B, C. Still unknown: the timeout anomaly.';
+        const out = clip(rep, CAP);
+        assert(out.length <= CAP, `output ${out.length} exceeds cap ${CAP}`);
+        assert(out.startsWith('[SUBAGENT REPORT:'), 'header lost');
+        assert(out.endsWith('the timeout anomaly.'), 'tail lost — the caveats are the point');
+        assert(out.includes('[middle of subagent report elided]'), 'elision not marked');
+        return { note: `in ${rep.length} -> out ${out.length}\nhead: ${out.slice(0, 46)}\ntail: …${out.slice(-52)}` };
+    });
+
+    check(s, 'ordinary tool results keep the 800-char head-only cap', () => {
+        const msgs = [{ role: 'tool', name: 'grep', content: 'g'.repeat(5000) }];
+        const out = window.serializeMessagesForCompression(msgs);
+        assert(out.includes('[truncated]'), 'grep result was not head-clipped');
+        assert(out.length < 1200, `grep result kept ${out.length} chars`);
+    });
+
+    check(s, 'a subagent report inside another tool result is still head+tail', () => {
+        const inner = '[SUBAGENT REPORT: sa_2 (explore)]\n' + 'x'.repeat(20000) + '\nGAPS: Z';
+        const out = window.serializeMessagesForCompression([{ role: 'tool', name: 'subagent', content: inner }]);
+        assert(out.endsWith('GAPS: Z'), 'nested report tail lost');
+    });
+}
+
+// ------------------------------------------------------- Fix 1: card + caps
+{
+    const s = suite('Fix 1 — the report reaches the human whole');
+
+    check(s, 'getReportPreviewChars default is the raised 6000', () => {
+        const v = CORE.getReportPreviewChars();
+        assert(v === 6000, `default is ${v}`);
+    });
+
+    check(s, 'preview cap clamps into [600, 20000]', () => {
+        const lo = withCfg('subagent-report-preview-chars', '1', CORE.getReportPreviewChars);
+        const hi = withCfg('subagent-report-preview-chars', '999999', CORE.getReportPreviewChars);
+        const junk = withCfg('subagent-report-preview-chars', 'banana', CORE.getReportPreviewChars);
+        assert(lo === 600, `low clamp -> ${lo}`);
+        assert(hi === 20000, `high clamp -> ${hi}`);
+        assert(junk === 6000, `junk -> ${junk}`);
+    });
+
+    check(s, 'card renders >1200 chars of report (the old hard cap)', () => {
+        const body = 'Finding paragraph with **bold** and a path `src/a.js:12`. '.repeat(60);
+        const html = UI.buildParentCardHtml(fakeSA({ status: 'done', summary: body }));
+        assert(html.length > 1200, `card is only ${html.length} chars for a ${body.length}-char report`);
+        assert(html.includes('<details class="subagent-card-preview" open>'), '<details> not open by default');
+        assert(html.includes('chars'), 'summary does not state the char count');
+        assert(/md-content/.test(html), 'markdown class missing');
+    });
+
+    check(s, 'card renders markdown, not escaped plaintext', () => {
+        const html = UI.buildParentCardHtml(fakeSA({
+            status: 'done',
+            summary: '# Findings\n\n- **confirmed** thing\n\n```\ncode block\n```'
+        }));
+        assert(/<h1/i.test(html) || /<strong/i.test(html),
+            'markdown was not rendered — literal ** still showing');
+        assert(!/&lt;strong&gt;/.test(html), 'markdown was double-escaped');
+    });
+
+    check(s, 'card truncation is announced, not silent', () => {
+        const huge = 'y'.repeat(30000);
+        const html = UI.buildParentCardHtml(fakeSA({ status: 'done', summary: huge }));
+        assert(/preview truncated/.test(html), 'truncation not disclosed to the reader');
+        assert(html.includes('30,000 chars') || html.includes('30000 chars'), 'char count missing');
+    });
+
+    check(s, 'fallback card agrees with the real card on the cap', () => {
+        // buildParentCardHtml delegates to subagentsUI when present; force the core fallback.
+        const body = 'F'.repeat(9000);
+        const html = CORE.buildParentCardHtml(fakeSA({ status: 'done', summary: body }));
+        assert(html.length > 6000, `fallback/real card clipped a 9000-char report to ${html.length}`);
+    });
+}
+
+// --------------------------------------- Fix 5: salvage on error and cancel
+{
+    const s = suite('Fix 5 — no loop exit is silent');
+
+    check(s, 'error salvage keeps real prose', () => {
+        const sa = fakeSA({ lastAssistantText: 'Confirmed: report builder at subagents_core.js:605.' });
+        const notes = CORE._salvageNotes(sa);
+        assert(notes.includes('subagents_core.js:605'), `prose lost: ${notes}`);
+    });
+
+    check(s, 'error salvage keeps the tool log when there is no prose', () => {
+        const sa = fakeSA({ lastAssistantText: '', toolLog: [{ tool: 'grep', desc: 'grep formatSubagentReport', error: false }] });
+        const notes = CORE._salvageNotes(sa);
+        assert(notes.includes('grep formatSubagentReport'), `tool log lost: ${notes}`);
+        assert(!/timed out/i.test(notes), 'error-path salvage claims a timeout');
+    });
+
+    check(s, 'empty run says nothing was collected, inventing nothing', () => {
+        assert(CORE._salvageNotes(fakeSA()) === '', 'invented content for an empty run');
+        const t = fakeSA({ cancelReason: 'Cancelled by parent agent' });
+        assert(/No findings were collected/.test(CORE._salvageCancelSummary(t)), 'cancel with nothing to show');
+    });
+
+    check(s, 'cancel upgrades the provisional reason with partials', () => {
+        const sa = fakeSA({ cancelReason: 'Cancelled by parent agent', _isDefaultSummary: true, summary: 'Cancelled by parent agent', toolLog: [{ tool: 'read', desc: 'read subagents_core.js', error: false }] });
+        const out = CORE._salvageCancelSummary(sa);
+        assert(out.includes('Cancelled by parent agent'), 'reason dropped');
+        assert(out.includes('Salvaged partial findings'), 'partials not attached');
+        assert(out.includes('read subagents_core.js'), 'the actual finding is missing');
+        return { note: out.replace(/\n/g, ' ⏎ ').slice(0, 200) };
+    });
+
+    check(s, 'a genuine summary set by the run is never overwritten', () => {
+        const sa = fakeSA({ summary: 'THE REAL REPORT', _isDefaultSummary: false, cancelReason: 'Cancelled' });
+        assert(CORE._salvageCancelSummary(sa) === 'THE REAL REPORT', 'cancel clobbered a real report');
+    });
+
+    check(s, 'cancelled delivers only when the caller opted in', () => {
+        assert(CORE._isDeliverableStatus(fakeSA({ status: 'cancelled' })) === false,
+            'a plain cancel is deliverable — bulk aborts would start talking');
+        assert(CORE._isDeliverableStatus(fakeSA({ status: 'cancelled', deliverPartial: true })) === true,
+            'an opted-in cancel is not deliverable');
+        for (const st of ['done', 'error', 'timeout']) {
+            assert(CORE._isDeliverableStatus(fakeSA({ status: st })) === true, `${st} must be deliverable`);
+        }
+        for (const st of ['running', 'queued']) {
+            assert(CORE._isDeliverableStatus(fakeSA({ status: st })) === false, `${st} must not be deliverable`);
+        }
+    });
+
+    check(s, 'overflow detection recognises the real provider messages', () => {
+        const yes = ['Subagent request too large: 12,345,678 characters exceeds the limit',
+                     'context_length_exceeded', 'maximum context length is 128k',
+                     'too many tokens in prompt', 'prompt is too long', 'input length and max_tokens exceed',
+                     'HTTP 413 Payload Too Large'];
+        for (const m of yes) assert(CORE._contextOverflowish(new Error(m)), `missed: ${m}`);
+        for (const m of ['invalid api key', 'rate limit exceeded', 'model not found', 'connection reset']) {
+            assert(!CORE._contextOverflowish(new Error(m)), `false positive on: ${m}`);
+        }
+    });
+}
+
+// -------------------------------------------------- Fix 7: budget telemetry
+{
+    const s = suite('Fix 7 — budget nudges inform without lying');
+
+    check(s, 'turns mode stays silent until half the budget', () => {
+        const sa = fakeSA({ maxTurns: 15 });
+        assert(CORE._budgetLine(sa, 3, 'turns') === '', 'nudged at turn 3/15');
+        const l = CORE._budgetLine(sa, 8, 'turns');
+        assert(l.includes('[budget: turn 8/15]'), `bad line: ${l}`);
+        assert(!/context/.test(l), 'turns mode leaked a context bucket');
+    });
+
+    check(s, 'off mode is silent at the last turn', () => {
+        assert(CORE._budgetLine(fakeSA({ maxTurns: 15 }), 15, 'off') === '', 'off still nudges');
+    });
+
+    check(s, 'full mode adds a coarse bucket, never a percentage', () => {
+        const sa = bigSA(14, 25000);        // ~350k chars against a 128k window -> high
+        sa.maxTurns = 15;
+        assert(CORE._contextBucket(sa) === 'high', `fixture is ${CORE._contextBucket(sa)}, not high`);
+        const l = CORE._budgetLine(sa, 8, 'full');
+        assert(l.includes('context high'), `no high bucket in: ${l}`);
+        assert(l.includes('converge:'), 'high pressure does not tell it to converge');
+        assert(!/%/.test(l), 'percentage of a chars/4 guess presented as measured');
+        assert(!/400000|billed/.test(l), 'cumulative billed tokens leaked as budget');
+        return { note: l.trim() };
+    });
+
+    check(s, 'the converge prompt tracks the bucket exactly', () => {
+        // Consistency, not a fixed fixture: after eliding, the advice must match the CURRENT
+        // bucket — a run that got back to moderate must not still be told to converge.
+        const sa = bigSA(20, 25000);
+        sa.maxTurns = 15;
+        const at = () => {
+            const b = CORE._contextBucket(sa);
+            const l = CORE._budgetLine(sa, 8, 'full');
+            return { b, wantsConverge: /converge:/.test(l) };
+        };
+        const before = at();
+        assert(before.wantsConverge === (before.b === 'high' || before.b === 'critical'),
+            `advice contradicts bucket '${before.b}' before any eliding`);
+        CORE._applyContextGuard(sa);
+        const after = at();
+        assert(after.wantsConverge === (after.b === 'high' || after.b === 'critical'),
+            `advice contradicts bucket '${after.b}' after eliding`);
+        assert(before.b === 'critical' && after.b !== 'critical',
+            `eliding moved nothing: ${before.b} -> ${after.b}`);
+        return { note: `${before.b} (converge ${before.wantsConverge}) -> ${after.b} (converge ${after.wantsConverge})` };
+    });
+
+    check(s, 'billed total_tokens is never used as headroom', () => {
+        // The exact failure seen in practice: 466k "tokens" reported against a 128k window,
+        // because usage.total_tokens sums every turn's prompt.
+        const sa = bigSA(14, 25000);
+        sa.maxTurns = 15;
+        sa.usage = { prompt_tokens: 400000, completion_tokens: 66000, total_tokens: 466000 };
+        const l = CORE._budgetLine(sa, 12, 'full');
+        assert(!l.includes('466000'), 'cumulative billed tokens shown as context');
+        assert(!l.includes('400000'), 'cumulative prompt tokens shown as context');
+        assert(/context (low|moderate|high|critical)/.test(l), `no bucket: ${l}`);
+    });
+
+    check(s, 'context buckets are monotone in pressure', () => {
+        // n tool results sized so the transcript totals about tok*4 chars, vs a 128k window
+        const at = (tok) => CORE._contextBucket(bigSA(8, Math.max(0, Math.round((tok * 4 - 200) / 8))));
+        const order = ['low', 'moderate', 'high', 'critical'];
+        const seq = [at(10000), at(60000), at(90000), at(126000)];
+        for (let i = 1; i < seq.length; i++) {
+            assert(order.indexOf(seq[i]) >= order.indexOf(seq[i - 1]), `buckets not monotone: ${seq.join(',')}`);
+        }
+        return { note: seq.join(' -> ') };
+    });
+
+    check(s, 'nudges do not inflate "Read: …c" accounting', () => {
+        const report = CORE.formatSubagentReport(fakeSA({ status: 'done', readChars: 12345, summary: 'ok', maxTurns: 15 }));
+        assert(report.includes('Read: 12.3kc'), `read figure wrong: ${report.split('\n')[0]}`);
+    });
+}
+
+// ------------------------------------------------ Fix 3/4: report meta flags
+{
+    const s = suite('Fix 3/4 — meta line tells the truth');
+
+    check(s, 'clean report carries no scary flags', () => {
+        const meta = CORE.formatSubagentReport(fakeSA({ status: 'done', summary: 'all good' }));
+        assert(!/INCOMPLETE/.test(meta), 'clean run labelled incomplete');
+        assert(!/elided/.test(meta), 'clean run claims elision');
+        assert(/Status: done/.test(meta), 'status missing');
+    });
+
+    check(s, 'incomplete run is loud', () => {
+        const meta = CORE.formatSubagentReport(fakeSA({ status: 'done', incomplete: true, summary: 'chatter' }));
+        assert(/INCOMPLETE: budget exhausted/.test(meta), 'no INCOMPLETE marker');
+    });
+
+    check(s, 'reassembled and elided runs are disclosed', () => {
+        const m1 = CORE.formatSubagentReport(fakeSA({ status: 'done', summary: 'x', _lengthContinues: 1 }));
+        const m2 = CORE.formatSubagentReport(fakeSA({ status: 'done', summary: 'x', _pressureElided: 3 }));
+        assert(/reassembled after 1 token-limit truncation\b/.test(m1), `bad: ${m1}`);
+        assert(!/truncations/.test(m1), 'plural on a singular count');
+        assert(/3 stale tool results elided to fit context/.test(m2), `bad: ${m2}`);
+    });
+
+    check(s, 'a report cut with no continuation left is flagged', () => {
+        const meta = CORE.formatSubagentReport(fakeSA({ status: 'done', summary: 'and then the', _finalTruncated: true }));
+        assert(/TRUNCATED: report ends mid-way/.test(meta), 'a half-sentence report shipped clean');
+    });
+
+    check(s, 'error report leads with the failure but keeps the body', () => {
+        const sa = fakeSA({ status: 'error', error: 'Subagent request too large: 11,000,000 characters', readChars: 500000, lastAssistantText: 'Found the loop at :1619.', summary: '[Subagent failed: too large]\n\nSalvaged partial findings:\nFound the loop at :1619.' });
+        const out = CORE.formatSubagentReport(sa);
+        assert(/Status: error/.test(out), 'status not error');
+        assert(out.includes('Found the loop at :1619.'), 'salvaged body lost');
+    });
+}
+
+// ------------------------------------------------------------ Fix 7c: prompt
+{
+    const s = suite('Fix 7c — budget stated in the system prompt');
+    const tools = [{ function: { name: 'read', description: 'd', parameters: {} } }];
+
+    check(s, 'BUDGET section states maxTurns', () => {
+        const p = CORE.buildSubagentSystemPrompt('explore', '', tools, 15);
+        assert(p.includes('BUDGET:'), 'no BUDGET section');
+        assert(p.includes('You have 15 turns'), 'turn count not stated');
+        assert(p.includes('harness telemetry'), 'tool-result nudges not explained');
+    });
+
+    check(s, 'omitting maxTurns omits the section (no "undefined turns")', () => {
+        const p = CORE.buildSubagentSystemPrompt('explore', '', tools);
+        assert(!/undefined turns/.test(p), 'printed "undefined turns"');
+        assert(!p.includes('BUDGET:'), 'empty section emitted');
+    });
+
+    check(s, 'report contract demands dead ends and unknowns', () => {
+        const p = CORE.buildSubagentSystemPrompt('research', '', tools, 9);
+        assert(/dead ends ruled out/.test(p), 'dead-ends requirement missing');
+        assert(/what remains unknown/.test(p), 'unknowns requirement missing');
+    });
+}
+
+document.getElementById('btn-run-all').addEventListener('click', () => location.reload());
+if (CORE && UI) runAll();
+</script>
+</body>
+</html>
