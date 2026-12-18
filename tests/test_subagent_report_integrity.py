@@ -94,6 +94,16 @@ class TestReportReachesTheHuman(unittest.TestCase):
                       "the report <details> must default to open")
         self.assertIn("chars", UI_CARD, "the summary must state the report's char count")
 
+    def test_card_degrades_if_the_markdown_helpers_throw(self):
+        # formatMarkdownSnippet() calls a bare escapeHTML(), which lives in ui_dialogs.js and
+        # is only reachable as a global. A load-order slip therefore makes rendering throw,
+        # and a report is the one thing in this UI that must never be lost to a throw.
+        self.assertIn("try {\n            reportBody = window.normalizeBlockHTML", UI_CARD,
+                      "markdown rendering must be guarded — a throw would blank the report")
+        self.assertIn("if (!hasMarkdown) reportBody = _esc(previewText);", UI_CARD,
+                      "escaped plaintext must remain the fallback")
+        self.assertIn("_esc(previewText)", UI_CARD, "and must actually be used")
+
     def test_preview_cap_is_one_accessor_shared_by_both_cards(self):
         self.assertIn("function getReportPreviewChars()", CORE,
                       "a single accessor must define the preview cap")

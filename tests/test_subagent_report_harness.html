@@ -43,9 +43,12 @@
   <div id="boot-error"></div>
 
 <script type="module">
-// Same relative order ui_chat.js uses, so the helpers the card depends on exist.
+// Same modules, same relative order, as ui_chat.js loads them. ui_dialogs.js MUST come before
+// chat_render.js: formatMarkdownSnippet() calls a bare escapeHTML(), which ui_dialogs.js
+// declares and publishes to window. Skipping it makes the markdown path throw.
 import '../unpacked/js/constants.js';
 import '../unpacked/js/modules/prompt_compression.js';
+import '../unpacked/js/modules/ui_dialogs.js';
 import '../unpacked/js/modules/chat_render.js';
 import '../unpacked/js/modules/subagents_core.js';
 import '../unpacked/js/modules/subagents_ui.js';
@@ -353,6 +356,24 @@ function withCfg(k, v, fn) {
         const html = UI.buildParentCardHtml(fakeSA({ status: 'done', summary: huge }));
         assert(/preview truncated/.test(html), 'truncation not disclosed to the reader');
         assert(html.includes('30,000 chars') || html.includes('30000 chars'), 'char count missing');
+    });
+
+    check(s, 'a throwing markdown renderer still shows the report', () => {
+        // escapeHTML lives in ui_dialogs.js and is only reachable as a global; a load-order
+        // slip makes formatMarkdownSnippet throw. The card must degrade to escaped text,
+        // never blank out — this is the report, not decoration.
+        const real = window.formatMarkdownSnippet;
+        const body = 'CRITICAL FINDING: the loop exits at subagents_core.js:1653.';
+        try {
+            window.formatMarkdownSnippet = () => { throw new ReferenceError('escapeHTML is not defined'); };
+            const html = UI.buildParentCardHtml(fakeSA({ status: 'done', summary: body }));
+            assert(html.includes('CRITICAL FINDING'), 'card went blank when the renderer threw');
+            assert(!/md-content/.test(html), 'claimed markdown markup it did not produce');
+        } finally {
+            window.formatMarkdownSnippet = real;
+        }
+        const good = UI.buildParentCardHtml(fakeSA({ status: 'done', summary: '# CRITICAL FINDING' }));
+        assert(/md-content/.test(good), 'recovery did not restore the markdown path');
     });
 
     check(s, 'fallback card agrees with the real card on the cap', () => {

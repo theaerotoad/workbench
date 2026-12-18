@@ -566,13 +566,23 @@ function buildParentCardHtml(sa) {
         ? summaryText.slice(0, previewCap - 1) + '…'
         : summaryText;
     const isActive = _isActiveStatus(sa.status);
-    // Render as markdown like the thread tab does (:351); the escaped-plaintext path stays
-    // as the fallback so the card still shows the report if the markdown helpers are absent.
-    const hasMarkdown = typeof window.formatMarkdownSnippet === 'function'
-        && typeof window.normalizeBlockHTML === 'function';
-    const reportBody = hasMarkdown
-        ? window.normalizeBlockHTML(window.formatMarkdownSnippet(previewText))
-        : _esc(previewText);
+    // Render as markdown like the thread tab does (:351). The markdown helpers resolve late
+    // and reach globals that may not be loaded yet (formatMarkdownSnippet calls a bare
+    // escapeHTML, which ui_dialogs.js publishes to window), so any throw must fall back to
+    // escaped text rather than blank the card: showing the report unreadable beats not
+    // showing it at all.
+    let reportBody = null;
+    let hasMarkdown = false;
+    if (typeof window.formatMarkdownSnippet === 'function'
+        && typeof window.normalizeBlockHTML === 'function') {
+        try {
+            reportBody = window.normalizeBlockHTML(window.formatMarkdownSnippet(previewText));
+            hasMarkdown = typeof reportBody === 'string' && reportBody.length > 0;
+        } catch (_) {
+            reportBody = null;
+        }
+    }
+    if (!hasMarkdown) reportBody = _esc(previewText);
 
     return `
         <div class="tool-ui-wrap subagent-parent-card" data-subagent-id="${_esc(sa.id)}">
