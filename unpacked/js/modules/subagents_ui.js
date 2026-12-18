@@ -2,6 +2,8 @@
 // parent chat summary card builder, and prioritized statusbar pill.
 
 const _elapsedTimers = new Map(); // id -> intervalId
+let _subagentPopoverSessionId = null;
+let _subagentPopoverBound = false;
 
 function _esc(s) {
     return typeof window.escapeHTML === 'function'
@@ -626,6 +628,7 @@ function updateStatusBarPill() {
         ? window.getPendingBackgroundPermissions()
         : [];
     if (bgPerms.length > 0) {
+        hideSubagentPopover();
         const first = bgPerms[0];
         pill.className = 'statusbar-subagents-pill is-alert';
         pill.innerHTML = `<span class="icon">notifications_active</span><span>Approval needed (${bgPerms.length}) · Switch session</span>`;
@@ -633,6 +636,8 @@ function updateStatusBarPill() {
         pill.dataset.pillAction = 'switch-session';
         pill.dataset.targetSessionId = first.sessionId;
         delete pill.dataset.targetSubagentId;
+        pill.setAttribute('aria-expanded', 'false');
+        pill.removeAttribute('aria-haspopup');
         pill.style.display = 'inline-flex';
         return;
     }
@@ -640,34 +645,219 @@ function updateStatusBarPill() {
     // Priority 2: Active subagents for the current session.
     const activeSid = window.state?.activeSessionId;
     const sessionSubs = window.subagentsCore?.getAllSubagents?.(activeSid) || [];
-    const activeSubs = sessionSubs.filter(sa => _isActiveStatus(sa.status));
+    const activeSubs = _getActiveSessionSubagents(activeSid);
     const pendingUndelivered = sessionSubs.filter(sa => !sa.deliveredToParent && !_isActiveStatus(sa.status));
 
     if (activeSubs.length > 0) {
-        const latest = activeSubs[activeSubs.length - 1];
+        if (_isSubagentPopoverOpen() && _subagentPopoverSessionId !== activeSid) {
+            hideSubagentPopover();
+        }
         const totalBatch = activeSubs.length + pendingUndelivered.length;
         const label = pendingUndelivered.length > 0
             ? `Subagents: ${pendingUndelivered.length}/${totalBatch} done`
             : `Subagents: ${activeSubs.length} running`;
         pill.className = 'statusbar-subagents-pill is-active';
-        pill.innerHTML = `<span class="icon">account_tree</span><span>${_esc(label)}</span>`;
-        pill.title = `Click to view ${latest.profile} #${latest.seq} thread`;
-        pill.dataset.pillAction = 'open-subagent';
-        pill.dataset.targetSubagentId = latest.id;
+        pill.innerHTML = `<span class="icon">account_tree</span><span>${_esc(label)}</span><span class="icon subagent-pill-caret">expand_less</span>`;
+        pill.title = `View ${activeSubs.length} active chat agent${activeSubs.length === 1 ? '' : 's'}`;
+        pill.dataset.pillAction = 'show-subagents';
+        delete pill.dataset.targetSubagentId;
         delete pill.dataset.targetSessionId;
+        pill.setAttribute('aria-haspopup', 'dialog');
         pill.style.display = 'inline-flex';
+        if (_isSubagentPopoverOpen()) renderSubagentPopover();
         return;
     }
 
+    hideSubagentPopover();
     pill.style.display = 'none';
     delete pill.dataset.pillAction;
     delete pill.dataset.targetSessionId;
     delete pill.dataset.targetSubagentId;
 }
 
+function _getActiveSessionSubagents(sessionId) {
+    if (!sessionId) return [];
+    const records = window.subagentsCore?.getAllSubagents?.(sessionId) || [];
+    return records.filter(sa => _isActiveStatus(sa.status));
+}
+
+function _isSubagentPopoverOpen() {
+    const overlay = document.getElementById('subagents-popover-overlay');
+    return !!overlay && overlay.style.display === 'block';
+}
+
+function hideSubagentPopover(options = {}) {
+    const overlay = document.getElementById('subagents-popover-overlay');
+    const popover = document.getElementById('subagents-popover');
+    const pill = document.getElementById('statusbar-subagents-pill');
+    if (overlay) overlay.style.display = 'none';
+    if (popover) popover.style.display = 'none';
+    if (pill) pill.setAttribute('aria-expanded', 'false');
+    if (popover?.contains(document.activeElement)) {
+        if (options.restoreFocus && pill) pill.focus();
+        else document.activeElement?.blur?.();
+    }
+    _subagentPopoverSessionId = null;
+}
+
+function _positionSubagentPopover() {
+    const pill = document.getElementById('statusbar-subagents-pill');
+    const popover = document.getElementById('subagents-popover');
+    if (!pill || !popover) return;
+
+    const margin = 8;
+    const gap = 6;
+    const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 800;
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 600;
+    const rect = pill.getBoundingClientRect();
+    const width = popover.offsetWidth || Math.min(380, viewportWidth - margin * 2);
+    const height = popover.offsetHeight || Math.min(240, viewportHeight - margin * 2);
+    const left = Math.max(margin, Math.min(rect.left, viewportWidth - width - margin));
+    const above = rect.top - height - gap;
+    const top = above >= margin
+        ? above
+        : Math.max(margin, Math.min(rect.bottom + gap, viewportHeight - height - margin));
+
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
+}
+
+function renderSubagentPopover() {
+    const overlay = document.getElementById('subagents-popover-overlay');
+    const popover = document.getElementById('subagents-popover');
+    const list = document.getElementById('subagents-popover-list');
+    const count = document.getElementById('subagents-popover-count');
+    if (!overlay || !popover || !list) return;
+
+    const sessionId = _subagentPopoverSessionId || window.state?.activeSessionId;
+    if (!sessionId) {
+        hideSubagentPopover();
+        return;
+    }
+
+    const focusedRow = popover.contains(document.activeElement)
+        ? document.activeElement.closest('[data-subagent-id]')
+        : null;
+    const focusedId = focusedRow?.dataset.subagentId || null;
+    const activeSubs = _getActiveSessionSubagents(sessionId).slice().reverse();
+    if (count) count.textContent = `${activeSubs.length} active`;
+    if (!activeSubs.length) {
+        list.innerHTML = '<div class="subagent-popover-empty">No active chat agents</div>';
+        hideSubagentPopover();
+        return;
+    }
+
+    list.innerHTML = activeSubs.map(sa => {
+        const profileIcon = sa.profile === 'research' ? 'travel_explore' : 'account_tree';
+        const preview = String(sa.rationale || sa.task || 'No task description').slice(0, 180);
+        const title = `${sa.profile || 'agent'} #${sa.seq}: ${preview}`;
+        return `
+            <button type="button" class="subagent-popover-row" data-subagent-id="${_esc(sa.id)}" title="${_esc(title)}">
+                <span class="subagent-badge profile-${_esc(sa.profile)}">
+                    <span class="icon" style="font-size:12px;">${profileIcon}</span>
+                    <span>${_esc(sa.profile)} #${_esc(sa.seq)}</span>
+                </span>
+                <span class="subagent-status-pill status-${_esc(sa.status)}">${_esc(sa.status)}</span>
+                <span class="subagent-popover-row-main">
+                    <span class="subagent-popover-row-preview">${_esc(preview)}</span>
+                </span>
+                <span class="icon subagent-popover-row-open" aria-hidden="true">open_in_new</span>
+            </button>
+        `;
+    }).join('');
+
+    if (focusedId) {
+        const rows = Array.from(list.querySelectorAll('[data-subagent-id]'));
+        const nextRow = rows.find(row => row.dataset.subagentId === focusedId) || rows[0];
+        nextRow?.focus();
+    }
+
+    overlay.style.display = 'block';
+    popover.style.display = 'flex';
+    document.getElementById('statusbar-subagents-pill')?.setAttribute('aria-expanded', 'true');
+    _positionSubagentPopover();
+}
+
+function showSubagentPopover() {
+    const pill = document.getElementById('statusbar-subagents-pill');
+    if (!pill || pill.style.display === 'none') return;
+    if (_isSubagentPopoverOpen()) {
+        hideSubagentPopover({ restoreFocus: true });
+        return;
+    }
+
+    const sessionId = window.state?.activeSessionId;
+    const activeSubs = sessionId ? _getActiveSessionSubagents(sessionId) : [];
+    if (!activeSubs.length) return;
+
+    _ensureSubagentPopoverBound();
+    if (typeof window.hideSessionPopover === 'function') window.hideSessionPopover();
+    if (typeof window.hideWorkspacePopover === 'function') window.hideWorkspacePopover();
+    _subagentPopoverSessionId = sessionId;
+    renderSubagentPopover();
+    document.getElementById('subagents-popover-list')?.querySelector('.subagent-popover-row')?.focus();
+}
+
+function _ensureSubagentPopoverBound() {
+    if (_subagentPopoverBound) return;
+
+    const overlay = document.getElementById('subagents-popover-overlay');
+    const popover = document.getElementById('subagents-popover');
+    const pill = document.getElementById('statusbar-subagents-pill');
+    if (!overlay || !popover || !pill) return;
+    _subagentPopoverBound = true;
+
+    document.addEventListener('click', (e) => {
+        if (!_isSubagentPopoverOpen()) return;
+        const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+        const inside = path.includes(popover) || (pill && path.includes(pill)) ||
+            popover.contains(e.target) || (pill && pill.contains(e.target));
+        if (!inside) hideSubagentPopover({ restoreFocus: true });
+    }, true);
+
+    popover.addEventListener('click', (e) => {
+        const row = e.target.closest('[data-subagent-id]');
+        if (!row || !popover.contains(row)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const id = row.dataset.subagentId;
+        hideSubagentPopover();
+        openSubagentTab(id);
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (!_isSubagentPopoverOpen()) return;
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            hideSubagentPopover({ restoreFocus: true });
+            return;
+        }
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        const rows = Array.from(popover.querySelectorAll('.subagent-popover-row'));
+        if (!rows.length) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const current = rows.indexOf(document.activeElement);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const next = current < 0 ? 0 : (current + delta + rows.length) % rows.length;
+        rows[next].focus();
+    }, true);
+
+    window.addEventListener('resize', () => {
+        if (!_isSubagentPopoverOpen()) return;
+        if (_subagentPopoverSessionId !== window.state?.activeSessionId) {
+            updateStatusBarPill();
+            return;
+        }
+        _positionSubagentPopover();
+    });
+}
+
 function _bindStatusBarPill() {
     const pill = document.getElementById('statusbar-subagents-pill');
     if (!pill || pill._subagentPillBound) return;
+    _ensureSubagentPopoverBound();
     pill._subagentPillBound = true;
     pill.addEventListener('click', (e) => {
         e.preventDefault();
@@ -675,14 +865,14 @@ function _bindStatusBarPill() {
         const action = pill.dataset.pillAction;
         if (action === 'switch-session' && pill.dataset.targetSessionId) {
             window.switchSession?.(pill.dataset.targetSessionId);
-        } else if (action === 'open-subagent' && pill.dataset.targetSubagentId) {
-            openSubagentTab(pill.dataset.targetSubagentId);
+        } else if (action === 'show-subagents') {
+            showSubagentPopover();
         }
     });
 }
 
 if (typeof document !== 'undefined') {
-    if (document.readyState === 'loading') {
+    if (document.readyState === 'loading' && !document.getElementById('statusbar-subagents-pill')) {
         document.addEventListener('DOMContentLoaded', _bindStatusBarPill);
     } else {
         _bindStatusBarPill();
@@ -706,7 +896,10 @@ const subagentsUI = {
     disposeSubagentView,
     openSubagentTab,
     buildParentCardHtml,
-    updateStatusBarPill
+    updateStatusBarPill,
+    renderSubagentPopover,
+    showSubagentPopover,
+    hideSubagentPopover
 };
 
 // --- AST_EXPORTS_START ---

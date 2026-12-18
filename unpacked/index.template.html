@@ -115,6 +115,17 @@
         </div>
     </div>
 
+    <div id="subagents-popover-overlay" style="display:none;">
+        <div id="subagents-popover" role="dialog" aria-labelledby="subagents-popover-title" aria-modal="false">
+            <div id="subagents-popover-header">
+                <span class="icon">account_tree</span>
+                <span id="subagents-popover-title">Active chat agents</span>
+                <span id="subagents-popover-count"></span>
+            </div>
+            <div id="subagents-popover-list"></div>
+        </div>
+    </div>
+
     <div id="toast-container"></div>
 
     <div id="yesno-modal-overlay">
@@ -1681,7 +1692,7 @@
                                 </button>
                             </div>
                             <span id="status-info" class="dim" style="font-size:11px; margin-left:4px;"></span>
-                            <button type="button" id="statusbar-subagents-pill" class="statusbar-subagents-pill" style="display:none;"></button>
+                            <button type="button" id="statusbar-subagents-pill" class="statusbar-subagents-pill" style="display:none;" aria-haspopup="dialog" aria-controls="subagents-popover" aria-expanded="false"></button>
                         </div>
                         <div id="model-group">
                             <span id="status-model" class="dim" style="display:none !important;" title=""></span>
