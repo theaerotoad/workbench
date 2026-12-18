@@ -555,7 +555,7 @@ window.resolveRelativePath = resolveRelativePath;
 // --- AST_EXPORTS_END ---
 
 // --- formatMarkdownSnippet.js ---
-function formatMarkdownSnippet(text, basePath = "") {
+function formatMarkdownSnippet(text, basePath = "", opts = {}) {
     if (!text) return "";
     const cleanText = String(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     let html = escapeHTML(cleanText);
@@ -690,11 +690,11 @@ function formatMarkdownSnippet(text, basePath = "") {
                 j++;
             }
             let tableHTML = '<table class="md-table"><thead><tr>';
-            headerCells.forEach((c, ci) => { tableHTML += `<th${aligns[ci] ? ` style="text-align:${aligns[ci]}"` : ''}>${inlineMarkdown(c, basePath)}</th>`; });
+            headerCells.forEach((c, ci) => { tableHTML += `<th${aligns[ci] ? ` style="text-align:${aligns[ci]}"` : ''}>${inlineMarkdown(c, basePath, opts)}</th>`; });
             tableHTML += '</tr></thead><tbody>';
             rows.forEach(r => {
                 tableHTML += '<tr>';
-                r.forEach((c, ci) => { tableHTML += `<td${aligns[ci] ? ` style="text-align:${aligns[ci]}"` : ''}>${inlineMarkdown(c, basePath)}</td>`; });
+                r.forEach((c, ci) => { tableHTML += `<td${aligns[ci] ? ` style="text-align:${aligns[ci]}"` : ''}>${inlineMarkdown(c, basePath, opts)}</td>`; });
                 tableHTML += '</tr>';
             });
             tableHTML += '</tbody></table>';
@@ -713,7 +713,7 @@ function formatMarkdownSnippet(text, basePath = "") {
         if (headingMatch) {
             flushParagraph(); closeLists(); closeBlockquote();
             const level = headingMatch[1].length;
-            out.push(`<h${level} class="md-heading">${inlineMarkdown(headingMatch[2], basePath)}</h${level}>`);
+            out.push(`<h${level} class="md-heading">${inlineMarkdown(headingMatch[2], basePath, opts)}</h${level}>`);
             continue;
         }
 
@@ -721,7 +721,7 @@ function formatMarkdownSnippet(text, basePath = "") {
         if (bqMatch) {
             flushParagraph(); closeLists();
             if (!inBlockquote) { out.push('<blockquote>'); inBlockquote = true; }
-            out.push(`<div>${inlineMarkdown(bqMatch[1], basePath)}</div>`);
+            out.push(`<div>${inlineMarkdown(bqMatch[1], basePath, opts)}</div>`);
             continue;
         } else {
             closeBlockquote();
@@ -749,7 +749,7 @@ function formatMarkdownSnippet(text, basePath = "") {
             } else {
                 if (listStack[listStack.length - 1].liOpen) out.push('</li>');
             }
-            out.push(`<li>${inlineMarkdown(content, basePath)}`);
+            out.push(`<li>${inlineMarkdown(content, basePath, opts)}`);
             listStack[listStack.length - 1].liOpen = true;
             continue;
         } else {
@@ -767,7 +767,7 @@ function formatMarkdownSnippet(text, basePath = "") {
             continue;
         }
 
-        paragraphBuf.push(inlineMarkdown(line, basePath));
+        paragraphBuf.push(inlineMarkdown(line, basePath, opts));
     }
     flushParagraph();
     closeLists();
@@ -837,6 +837,125 @@ function extractFileLinkTarget(url) {
 
 window.extractFileLinkTarget = extractFileLinkTarget;
 
+// --- resolveWikiLinkTarget.js ---
+// Synchronous [[target]] resolver for Markdown previews. Returns
+// { path, spec } for the single best workspace Markdown match, or null when the
+// reference is empty/external/escaping-the-root, has no match, or ties at the
+// best rank. Never does async I/O: resolution reads the workspace index in
+// window.registry.meta so streaming re-renders stay stable.
+const _WIKI_MARKDOWN_SUFFIX_RE = /\.(md|markdown|mdown|mkd)$/i;
+const _WIKI_MD_SUFFIXES = ['md', 'markdown', 'mdown', 'mkd'];
+
+function _wikiIsExternalRef(ref) {
+    return /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref);
+}
+
+function _wikiCandidatePaths(ref) {
+    const out = [];
+    const seen = new Set();
+    const add = (p) => {
+        if (p && !seen.has(p)) { seen.add(p); out.push(p); }
+    };
+    add(ref);
+    const hasMarkdownSuffix = _WIKI_MARKDOWN_SUFFIX_RE.test(ref);
+    if (!hasMarkdownSuffix) {
+        add(ref + '.md');
+        for (const ext of _WIKI_MD_SUFFIXES) add(`${ref}.${ext}`);
+    }
+    return out;
+}
+
+// Rank for a bare-name match. Ties at the best rank make the reference literal
+// instead of silently opening an arbitrary file.
+function _wikiBareRank(candDir, baseDir) {
+    if (candDir === baseDir) return { tier: 0, dist: 0, depth: 0, path: '' };
+    const baseParts = baseDir ? baseDir.split('/').filter(Boolean) : [];
+    const candParts = candDir ? candDir.split('/').filter(Boolean) : [];
+    if (candParts.length < baseParts.length
+        && baseParts.every((seg, i) => seg === candParts[i])) {
+        // Ancestor of the current folder: nearest first.
+        return { tier: 1, dist: baseParts.length - candParts.length, depth: candParts.length, path: '' };
+    }
+    if (candParts.length > baseParts.length
+        && candParts.every((seg, i) => seg === baseParts[i])) {
+        // Descendant of the current folder: shallowest first.
+        return { tier: 2, dist: candParts.length - baseParts.length, depth: candParts.length, path: '' };
+    }
+    let common = 0;
+    while (common < baseParts.length && common < candParts.length
+        && baseParts[common] === candParts[common]) common++;
+    return { tier: 3, dist: (baseParts.length - common) + (candParts.length - common), depth: candParts.length, path: '' };
+}
+
+function _wikiRankLess(a, b) {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.dist !== b.dist) return a.dist - b.dist;
+    if (a.depth !== b.depth) return a.depth - b.depth;
+    return a.path < b.path ? -1 : (a.path > b.path ? 1 : 0);
+}
+
+function resolveWikiLinkTarget(rawTarget, basePath) {
+    if (typeof rawTarget !== 'string') return null;
+    const decoded = unescapeHTML(rawTarget).trim();
+    if (!decoded || _wikiIsExternalRef(decoded)) return null;
+
+    const ds = extractFileLinkTarget(decoded);
+    const ref = (ds.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!ref || _wikiIsExternalRef(ref)) return null;
+
+    const registryMeta = (typeof window !== 'undefined' && window.registry && window.registry.meta) || null;
+    if (!registryMeta) return null;
+
+    const baseDir = (() => {
+        const parts = String(basePath || '').split('/').filter(Boolean);
+        parts.pop();
+        return parts.join('/');
+    })();
+
+    const candidates = _wikiCandidatePaths(ref);
+    const explicitPath = /^[./]/.test(ref) || ref.includes('/');
+
+    if (explicitPath) {
+        const resolved = resolveRelativePath(String(basePath || ''), ref, { alreadyCleaned: true });
+        if (!resolved || resolved.startsWith('../') || resolved === '..') return null;
+        for (const cand of candidates) {
+            const entry = registryMeta[cand];
+            if (entry && entry.kind === 'file' && _WIKI_MARKDOWN_SUFFIX_RE.test(cand)) {
+                return { path: cand, spec: ds.spec };
+            }
+        }
+        return null;
+    }
+
+    // Bare name: scan visible Markdown files and rank deterministically.
+    const baseName = baseDir ? baseDir.split('/').pop() : '';
+    let best = null;
+    for (const [p, entry] of Object.entries(registryMeta)) {
+        if (!entry || entry.kind !== 'file' || entry.virtual) continue;
+        if (!_WIKI_MARKDOWN_SUFFIX_RE.test(p)) continue;
+        const parts = p.split('/');
+        const name = parts.pop();
+        if (name !== baseName && !candidates.includes(name)) continue;
+        const candDir = parts.join('/');
+        const rank = _wikiBareRank(candDir, baseDir);
+        if (!best) {
+            best = { path: p, rank };
+        } else {
+            const less = _wikiRankLess(rank, best.rank);
+            if (less < 0) {
+                best = { path: p, rank };
+            } else if (less === 0) {
+                return null;   // tie at the best rank: leave the wiki text literal
+            }
+        }
+    }
+    return best ? { path: best.path, spec: ds.spec } : null;
+}
+
+// --- AST_EXPORTS_START ---
+window.resolveWikiLinkTarget = resolveWikiLinkTarget;
+// --- AST_EXPORTS_END ---
+
 // Parse the target inside (...) of a Markdown link or image.
 // formatMarkdownSnippet() runs escapeHTML() before inlineMarkdown(), so < > " '
 // arrive as &lt; &gt; &quot; &#39;. Accept both escaped and literal forms.
@@ -883,7 +1002,7 @@ const _MD_IMAGE_RE = new RegExp(`!\\[([^\\]\\n]*)\\]\\((${_MD_TARGET_PART})\\)`,
 const _MD_LINK_RE = new RegExp(`\\[((?:\\[[^\\]\\n]*\\]|[^\\]\\n])+)\\]\\((${_MD_TARGET_PART})\\)`, 'g');
 
 // --- inlineMarkdown.js ---
-function inlineMarkdown(text, basePath = "") {
+function inlineMarkdown(text, basePath = "", opts = {}) {
     let s = text;
     // Stash generated HTML tags so later emphasis rules (*, _, ~~) never corrupt
     // href / src / data-file-path attributes containing underscores or tildes.
@@ -962,6 +1081,34 @@ function inlineMarkdown(text, basePath = "") {
         const openTag = `<a href="${hrefAttr}" class="md-link md-file-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}"${specAttr}${titleAttr}>`;
         return `${stashTag(openTag)}${label}${stashTag('</a>')}`;
     });
+
+    // Wiki links: [[target]] / [[target|label]] — only when opted in (Markdown
+    // file preview). Code fences/spans are already stashed by formatMarkdownSnippet().
+    if (opts && opts.wikiLinks) {
+        s = s.replace(/\[\[([^\[\]\n]*)\]\]/g, (m, inner) => {
+            const pipeIdx = inner.indexOf('|');
+            const rawTarget = (pipeIdx === -1 ? inner : inner.slice(0, pipeIdx)).trim();
+            const rawLabel = pipeIdx === -1 ? '' : inner.slice(pipeIdx + 1).trim();
+            if (!rawTarget) return m;
+            const resolved = resolveWikiLinkTarget(rawTarget, basePath);
+            if (!resolved) return m;   // unresolved: keep the wiki text literal
+            const filePath = resolved.path;
+            const spec = resolved.spec;
+            const hrefAttr = escapeHTML(encodeURI(filePath));
+            const rawAttr = escapeHTML(rawTarget);
+            const resAttr = escapeHTML(filePath);
+            let specAttr = '';
+            if (spec) {
+                const sp = escapeHTML(JSON.stringify({ type: spec.type, value: spec.value }));
+                specAttr = ` data-target="${sp}"`;
+            }
+            // Generated tags are stashed, so a following "(other.md)" from
+            // [[Note]](other.md) can never nest into the anchor.
+            return stashTag(`<a href="${hrefAttr}" class="md-link md-file-link md-wiki-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}" data-wiki-link="true"${specAttr}>`)
+                + escapeHTML(rawLabel || rawTarget) + stashTag('</a>');
+        });
+    }
+
     s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');
     s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
@@ -1193,7 +1340,11 @@ if (typeof document !== 'undefined' && !window._mdFileLinkObserver) {
         if (!a) return;
         e.preventDefault();
         let path = a.getAttribute('data-file-path') || a.getAttribute('data-raw-path');
-        if (!path || typeof window.openFileTab !== 'function') return;
+        const isWikiLink = a.classList.contains('md-wiki-link') || a.hasAttribute('data-wiki-link');
+        if (!path) return;
+        if (isWikiLink) {
+            if (typeof window.openFileInCurrentTab !== 'function') return;
+        } else if (typeof window.openFileTab !== 'function') return;
         path = path.trim();
         if (path.startsWith('<') && path.endsWith('>') && path.length > 2) {
             path = path.slice(1, -1).trim();
@@ -1214,7 +1365,34 @@ if (typeof document !== 'undefined' && !window._mdFileLinkObserver) {
                 }
             } catch (_) { /* ignore malformed target */ }
         }
+        if (isWikiLink) {
+            // Modified clicks are fully ignored for wiki links: no browser-tab
+            // follow (blocked below) and no app navigation.
+            if (e.button > 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+            // Wiki links replace the current file tab instead of adding one.
+            try {
+                window.openFileInCurrentTab(path, { ...opts, viewMode: 'render' });
+            } catch (err) {
+                if (typeof showToast === 'function') showToast(`Could not open ${path}: ${err.message}`, 'error');
+                else window.openFileTab(path, opts);   // fallback: new tab beats nothing
+            }
+            return;
+        }
         window.openFileTab(path, opts);   // switchTab routes to the right viewer by type
+    }, true);
+
+    // Never let modifier/auxiliary clicks follow a wiki anchor's href in a
+    // browser tab; navigation is handled by the app above.
+    const _wikiClickShouldBlock = (e) => {
+        const el = e.target && e.target.closest ? e.target.closest('a.md-wiki-link') : null;
+        if (!el) return false;
+        return e.type === 'auxclick' || e.button > 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey;
+    };
+    document.addEventListener('auxclick', (e) => {
+        if (_wikiClickShouldBlock(e)) e.preventDefault();
+    }, true);
+    document.addEventListener('click', (e) => {
+        if (_wikiClickShouldBlock(e)) e.preventDefault();
     }, true);
 }
 

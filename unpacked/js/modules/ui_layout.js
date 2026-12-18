@@ -734,6 +734,67 @@ function clearFileDirty(filepath) {
 window.clearFileDirty = clearFileDirty;
 // --- AST_EXPORTS_END ---
 
+// --- confirmDiscardOrSave.js ---
+// Shared save/discard/cancel gate used by closeTab() and openFileInCurrentTab().
+// Resolves true when the tab may be closed/replaced (edits saved or discarded),
+// false on cancel, a workspace reload, an external-change abort, or a save error.
+async function confirmDiscardOrSave(tabId) {
+    if (!isFileDirty(tabId)) return true;
+    const choice = await confirmSaveDiscard(`Do you want to save changes you made to ${tabId}?`);
+    if (choice === 'cancel') return false;
+    if (choice === 'save') {
+        if (state.workspaceReloading) {
+            showToast('Workspace is reloading…', 'info');
+            return false;
+        }
+        const model = monacoModels.get(tabId);
+        if (model) {
+            const base = state.fileBase ? state.fileBase.get(tabId) : undefined;
+            const ok = await confirmNoExternalChange(tabId, base);
+            if (!ok) {
+                showToast('Save cancelled; your edits are still in the editor.', 'info');
+                return false;
+            }
+            try {
+                await writeDisk(tabId, model.getValue());
+            } catch(err) {
+                showToast(`Save error: ${err.message}`, 'error');
+                return false;
+            }
+        }
+    }
+    clearFileDirty(tabId);
+    return true;
+}
+
+// --- AST_EXPORTS_START ---
+window.confirmDiscardOrSave = confirmDiscardOrSave;
+// --- AST_EXPORTS_END ---
+
+// --- releaseTabResources.js ---
+// Per-tab state and viewer release shared by closeTab() and closeTabNoConfirm().
+// Monaco model disposal is intentionally NOT included here: closeTab() keeps the
+// model (cancelable close) while closeTabNoConfirm() disposes it, and
+// openFileInCurrentTab() detaches the editor before calling this.
+function releaseTabResources(tabId) {
+    if (state.tabViewModes) delete state.tabViewModes[tabId];
+    if (state.tabViewerIds) delete state.tabViewerIds[tabId];
+    _tabDocMetaCache.delete(tabId);
+    if (typeof isPdfTab === 'function' && isPdfTab(tabId) && typeof window.pdfViewer?.close === 'function') {
+        window.pdfViewer.close(tabId);
+    }
+    if (typeof isMediaTab === 'function' && isMediaTab(tabId) && typeof window.mediaViewer?.close === 'function') {
+        try { window.mediaViewer.close(tabId); } catch (_) {}
+    }
+    if (window.viewerHost && typeof window.viewerHost.close === 'function') {
+        try { window.viewerHost.close(tabId); } catch (_) {}
+    }
+}
+
+// --- AST_EXPORTS_START ---
+window.releaseTabResources = releaseTabResources;
+// --- AST_EXPORTS_END ---
+
 // --- closeTab.js ---
 async function closeTab(tabId) {
     if (isSubagentTab(tabId)) {
@@ -747,45 +808,10 @@ async function closeTab(tabId) {
         }
         return;
     }
-    if (isFileDirty(tabId)) {
-        const choice = await confirmSaveDiscard(`Do you want to save changes you made to ${tabId}?`);
-        if (choice === 'cancel') return;
-        if (choice === 'save') {
-            if (state.workspaceReloading) {
-                showToast('Workspace is reloading…', 'info');
-                return;
-            }
-            const model = monacoModels.get(tabId);
-            if (model) {
-                const base = state.fileBase ? state.fileBase.get(tabId) : undefined;
-                const ok = await confirmNoExternalChange(tabId, base);
-                if (!ok) {
-                    showToast('Save cancelled; your edits are still in the editor.', 'info');
-                    return;
-                }
-                try {
-                    await writeDisk(tabId, model.getValue());
-                } catch(err) {
-                    showToast(`Save error: ${err.message}`, 'error');
-                    return;
-                }
-            }
-        }
-        clearFileDirty(tabId);
-    }
+    const proceed = await confirmDiscardOrSave(tabId);
+    if (!proceed) return;
     state.openTabs = state.openTabs.filter(t => t !== tabId);
-    if (state.tabViewModes) delete state.tabViewModes[tabId];
-    if (state.tabViewerIds) delete state.tabViewerIds[tabId];
-    _tabDocMetaCache.delete(tabId);
-    if (typeof isPdfTab === 'function' && isPdfTab(tabId) && typeof window.pdfViewer?.close === 'function') {
-        window.pdfViewer.close(tabId);
-    }
-    if (typeof isMediaTab === 'function' && isMediaTab(tabId) && typeof window.mediaViewer?.close === 'function') {
-        try { window.mediaViewer.close(tabId); } catch (_) {}
-    }
-    if (window.viewerHost && typeof window.viewerHost.close === 'function') {
-        try { window.viewerHost.close(tabId); } catch (_) {}
-    }
+    releaseTabResources(tabId);
     if (state.activeTab === tabId) {
         switchTab(state.openTabs[state.openTabs.length - 1] || 'chat');
     } else {
@@ -814,18 +840,7 @@ function closeTabNoConfirm(tabId) {
         return;
     }
     state.openTabs = state.openTabs.filter(t => t !== tabId);
-    if (state.tabViewModes) delete state.tabViewModes[tabId];
-    if (state.tabViewerIds) delete state.tabViewerIds[tabId];
-    _tabDocMetaCache.delete(tabId);
-    if (typeof isPdfTab === 'function' && isPdfTab(tabId) && typeof window.pdfViewer?.close === 'function') {
-        window.pdfViewer.close(tabId);
-    }
-    if (typeof isMediaTab === 'function' && isMediaTab(tabId) && typeof window.mediaViewer?.close === 'function') {
-        try { window.mediaViewer.close(tabId); } catch (_) {}
-    }
-    if (window.viewerHost && typeof window.viewerHost.close === 'function') {
-        try { window.viewerHost.close(tabId); } catch (_) {}
-    }
+    releaseTabResources(tabId);
     if (state.activeTab === tabId) {
         const prevTab = state.openTabs[state.openTabs.length - 1] || 'chat';
         switchTab(prevTab);
@@ -1093,6 +1108,84 @@ async function openFileTab(filepath, opts = {}) {
 
 // --- AST_EXPORTS_START ---
 window.openFileTab = openFileTab;
+// --- AST_EXPORTS_END ---
+
+// --- openFileInCurrentTab.js ---
+// Replace the active normal workspace file tab with `filepath` in place
+// (used by [[wiki]] links in the Markdown preview) instead of adding a tab.
+// Falls back to openFileTab() when the active tab is chat, subagent, diff,
+// attachment, a virtual "render:" entry, or anything not clearly replaceable.
+async function openFileInCurrentTab(filepath, opts = {}) {
+    const target = typeof filepath === 'string' ? filepath.trim() : '';
+    if (!target) return;
+    const current = state.activeTab;
+    const isReplaceableFileTab = (t) => typeof t === 'string' && !!t
+        && t !== 'chat' && !isSubagentTab(t) && !t.startsWith('render:')
+        && !t.startsWith('attachment:');
+    if (!isReplaceableFileTab(current)) {
+        await openFileTab(target, opts);
+        return;
+    }
+    const idx = state.openTabs.indexOf(current);
+
+    // Already open: drop the current entry and activate the existing tab
+    // (never duplicate). No dirty prompt is needed — nothing is lost.
+    if (state.openTabs.includes(target)) {
+        if (idx !== -1) state.openTabs.splice(idx, 1);
+        releaseTabResources(current);
+        if (monacoEditor && typeof monacoEditor.getModel === 'function'
+            && monacoEditor.getModel() === monacoModels.get(current)) {
+            try { monacoEditor.setModel(null); } catch (_) {}
+        }
+        // Keep the current tab's Monaco model alive here; the target either
+        // reuses or ignores it, and disposal happens only via closeTabNoConfirm.
+        await switchTab(target, { ...opts });
+        return;
+    }
+
+    // Same file: just re-navigate / re-render it.
+    if (target === current) {
+        await switchTab(target, { ...opts, force: true });
+        return;
+    }
+
+    // Dirty-file gate BEFORE any teardown: cancel leaves the tab untouched.
+    const proceed = await confirmDiscardOrSave(current);
+    if (!proceed) return;
+
+    if (idx !== -1) {
+        state.openTabs[idx] = target;
+    } else {
+        state.openTabs.push(target);
+        state.openTabs = state.openTabs.filter(t => t !== current);
+    }
+    try {
+        // Detach the old editor first so its Monaco model is not the editor's
+        // active model when the switch (and later disposal) runs.
+        if (monacoEditor && typeof monacoEditor.getModel === 'function'
+            && monacoEditor.getModel() === monacoModels.get(current)) {
+            try { monacoEditor.setModel(null); } catch (_) {}
+        }
+        await switchTab(target, { ...opts });
+    } catch (err) {
+        // Transactional: restore the previous tab entry on failure.
+        const newIdx = state.openTabs.indexOf(target);
+        if (newIdx !== -1) state.openTabs.splice(newIdx, 1);
+        if (idx !== -1) state.openTabs.splice(idx, 0, current);
+        else if (!state.openTabs.includes(current)) state.openTabs.push(current);
+        await switchTab(current, {}).catch(() => {});
+        throw err;
+    }
+    releaseTabResources(current);
+    if (current !== 'chat' && monacoModels.get(current)) {
+        try { monacoModels.get(current).dispose(); } catch (_) {}
+        monacoModels.delete(current);
+        if (state.fileBase) state.fileBase.delete(current);
+    }
+}
+
+// --- AST_EXPORTS_START ---
+window.openFileInCurrentTab = openFileInCurrentTab;
 // --- AST_EXPORTS_END ---
 
 // --- persistTabState.js ---
@@ -3103,7 +3196,7 @@ async function updateMarkdownPreview(filepath, content, opts = {}) {
     }
 
     const scrollPos = mdContainer.dataset.renderedPath === filepath ? mdContainer.scrollTop : 0;
-    mdContainer.innerHTML = `<div class="md-content">${window.formatMarkdownSnippet(latestContent, filepath)}</div>`;
+    mdContainer.innerHTML = `<div class="md-content">${window.formatMarkdownSnippet(latestContent, filepath, { wikiLinks: true })}</div>`;
     mdContainer.dataset.renderedPath = filepath || '';
     mdContainer.dataset.renderedKey = renderKey;
     mdContainer.scrollTop = scrollPos;

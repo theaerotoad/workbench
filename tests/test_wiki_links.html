@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Wiki-style Markdown links — runtime harness</title>
+<style>
+  :root { color-scheme: dark; --bg:#111318; --panel:#191d26; --border:#2a3140; --fg:#e6ebf5; --dim:#8b95a8; --green:#4ade80; --red:#f87171; }
+  body { margin:0; padding:20px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui,sans-serif; }
+  h1 { margin:0 0 8px; font-size:20px; }
+  p.intro { color:var(--dim); max-width:850px; }
+  button { background:#263148; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:7px 12px; cursor:pointer; }
+  .summary { margin:12px 0; font-weight:700; }
+  .case { margin:5px 0; padding:7px 10px; border-bottom:1px solid var(--border); font:12px ui-monospace,monospace; }
+  pre { white-space:pre-wrap; color:var(--dim); }
+  .pass { color:var(--green); } .fail { color:var(--red); }
+  /* The real delegated click listener only handles anchors inside this id. */
+  #markdown-preview-container { position:relative; margin-top:18px; padding:12px; border:1px solid var(--border); }
+</style>
+</head>
+<body>
+<h1>Wiki links in the Markdown preview</h1>
+<p class="intro">Exercises the real <code>chat_render.js</code> module with a stubbed
+<code>window.registry.meta</code> workspace index and stubbed navigation APIs. Assertions run
+against the rendered DOM, not raw strings. Serve the repo (e.g. <code>python3 server.py</code>)
+and open this page from <code>tests/</code> so the relative imports resolve.</p>
+<div class="bar"><button id="btn-run-all" type="button">Run All</button> <span class="summary" id="summary">running…</span></div>
+<div id="results"></div>
+<div id="boot-error"></div>
+
+<!-- Fixture container the real module's delegated listener requires. -->
+<div id="markdown-preview-container"></div>
+
+<script type="module">
+// Same ordering as the app: escapeHTML (ui_dialogs.js) must exist before
+// formatMarkdownSnippet() runs. constants.js provides shared constants and is safe
+// to import; chat_render.js registers the real delegated click listener on import.
+import '../unpacked/js/constants.js';
+import '../unpacked/js/modules/ui_dialogs.js';
+import '../unpacked/js/modules/chat_render.js';
+
+const resultsEl = document.getElementById('results');
+const summaryEl = document.getElementById('summary');
+
+if (typeof window.formatMarkdownSnippet !== 'function' || typeof window.resolveWikiLinkTarget !== 'function') {
+    document.getElementById('boot-error').innerHTML =
+        '<div class="fail">Could not load chat_render.js as an ES module from this file\'s location. ' +
+        'Serve the repo and open this page from tests/.</div>';
+    throw new Error('chat_render.js failed to load');
+}
+
+// ---- Stub the synchronous workspace index (registry.meta) ----
+window.registry = window.registry || {};
+window.registry.meta = {
+    'docs/guide.md':        { kind: 'file', isBinary: false },
+    'docs/notes.md':        { kind: 'file', isBinary: false },
+    'docs/sub/deep.md':     { kind: 'file', isBinary: false },
+    'docs/Other Page.md':   { kind: 'file', isBinary: false },
+    'README.md':            { kind: 'file', isBinary: false },
+    'top.md':               { kind: 'file', isBinary: false },
+    'guide.markdown':       { kind: 'file', isBinary: false },
+    'manual.md':            { kind: 'file', isBinary: false },
+    'notes.txt':            { kind: 'file', isBinary: false },
+    'docs':                 { kind: 'directory', isBinary: false },
+    'ghost.md':             { kind: 'file', isBinary: false, virtual: true },
+};
+
+// ---- Stub the navigation APIs the delegated listener calls ----
+const navCalls = [];
+window.openFileTab = (path, opts = {}) => navCalls.push({ api: 'openFileTab', path, opts });
+window.openFileInCurrentTab = (path, opts = {}) => navCalls.push({ api: 'openFileInCurrentTab', path, opts });
+
+let passed = 0;
+let failed = 0;
+
+function check(label, fn) {
+    const row = document.createElement('div');
+    row.className = 'case';
+    try {
+        fn();
+        passed++;
+        row.innerHTML = '<span class="pass">PASS</span> ';
+        row.appendChild(document.createTextNode(label));
+    } catch (error) {
+        failed++;
+        row.innerHTML = '<span class="fail">FAIL</span> ';
+        row.appendChild(document.createTextNode(label));
+        const pre = document.createElement('pre');
+        pre.textContent = String((error && error.stack) || error);
+        row.appendChild(pre);
+    }
+    resultsEl.appendChild(row);
+}
+
+function assert(cond, msg) {
+    if (!cond) throw new Error(msg || 'assertion failed');
+}
+function assertEqual(actual, expected, msg) {
+    const a = JSON.stringify(actual);
+    const e = JSON.stringify(expected);
+    if (a !== e) throw new Error((msg ? msg + ': ' : '') + `expected ${e}, got ${a}`);
+}
+
+const mdContainer = document.getElementById('markdown-preview-container');
+
+// Render markdown into the real fixture container and return its DOM.
+function render(src, basePath = 'docs/guide.md', opts = { wikiLinks: true }) {
+    mdContainer.innerHTML = `<div class="md-content">${window.formatMarkdownSnippet(src, basePath, opts)}</div>`;
+    return mdContainer;
+}
+function renderNoOptIn(src, basePath = 'docs/guide.md') {
+    return render(src, basePath, undefined);
+}
+
+// ---- Resolver-level checks ----
+check('resolver: bare name infers .md in the current directory', () => {
+    assertEqual(window.resolveWikiLinkTarget('notes', 'docs/guide.md'), { path: 'docs/notes.md', spec: '' });
+});
+check('resolver: prefers .md when several suffixes match', () => {
+    assertEqual(window.resolveWikiLinkTarget('guide', 'README.md'), { path: 'docs/guide.md', spec: '' });
+});
+check('resolver: non-markdown suffix (.markdown) resolves when .md is absent', () => {
+    assertEqual(window.resolveWikiLinkTarget('guide', 'manual.md'), { path: 'guide.markdown', spec: '' });
+});
+check('resolver: bare name skips directories and virtual entries', () => {
+    // 'ghost' is virtual: no match. 'sub' is a directory, not a file: no match
+    // (its .md files have different basenames).
+    assertEqual(window.resolveWikiLinkTarget('ghost', 'README.md'), null);
+    assertEqual(window.resolveWikiLinkTarget('sub', 'docs/guide.md'), null);
+});
+check('resolver: ancestor match (nearest first)', () => {
+    assertEqual(window.resolveWikiLinkTarget('README', 'docs/guide.md'), { path: 'README.md', spec: '' });
+});
+check('resolver: descendant match (shallowest first)', () => {
+    assertEqual(window.resolveWikiLinkTarget('deep', 'docs/guide.md'), { path: 'docs/sub/deep.md', spec: '' });
+});
+check('resolver: other-folder match with spaces in the name', () => {
+    assertEqual(window.resolveWikiLinkTarget('Other Page', 'docs/guide.md'), { path: 'docs/Other Page.md', spec: '' });
+});
+check('resolver: explicit relative ../ path (no fuzzy search)', () => {
+    assertEqual(window.resolveWikiLinkTarget('../README', 'docs/guide.md'), { path: 'README.md', spec: '' });
+});
+check('resolver: explicit ./ path', () => {
+    assertEqual(window.resolveWikiLinkTarget('./notes', 'docs/guide.md'), { path: 'docs/notes.md', spec: '' });
+});
+check('resolver: explicit path with full suffix, no fuzzy fallback', () => {
+    assertEqual(window.resolveWikiLinkTarget('docs/sub/deep.md', 'docs/guide.md'), { path: 'docs/sub/deep.md', spec: '' });
+});
+check('resolver: root-relative path resolves from the workspace root', () => {
+    assertEqual(window.resolveWikiLinkTarget('/README.md', 'docs/guide.md'), { path: 'README.md', spec: '' });
+});
+check('resolver: paths escaping the workspace root are rejected', () => {
+    assertEqual(window.resolveWikiLinkTarget('../../etc/passwd', 'docs/guide.md'), null);
+});
+check('resolver: empty, external, and protocol targets are rejected', () => {
+    assertEqual(window.resolveWikiLinkTarget('', 'docs/guide.md'), null);
+    assertEqual(window.resolveWikiLinkTarget('https://example.com', 'docs/guide.md'), null);
+    assertEqual(window.resolveWikiLinkTarget('mailto:someone', 'docs/guide.md'), null);
+});
+check('resolver: missing target returns null (stays literal)', () => {
+    assertEqual(window.resolveWikiLinkTarget('Nowhere', 'docs/guide.md'), null);
+});
+check('resolver: tie at the best rank returns null', () => {
+    window.registry.meta['docs/notes2.md'] = { kind: 'file', isBinary: false };
+    try {
+        assertEqual(window.resolveWikiLinkTarget('notes', 'docs/guide.md'), null);
+    } finally {
+        delete window.registry.meta['docs/notes2.md'];
+    }
+});
+check('resolver: heading and line specs survive resolution', () => {
+    assertEqual(window.resolveWikiLinkTarget('notes#Intro', 'docs/guide.md'),
+        { path: 'docs/notes.md', spec: { type: 'heading', value: 'Intro' } });
+    assertEqual(window.resolveWikiLinkTarget('notes:42', 'docs/guide.md'),
+        { path: 'docs/notes.md', spec: { type: 'line', value: '42' } });
+});
+
+// ---- Rendering checks (DOM, via the real fixture container) ----
+check('render: [[Note]] becomes a wiki anchor with the raw target as label', () => {
+    const c = render('See [[notes]] for details.');
+    const a = c.querySelector('a.md-wiki-link');
+    assert(a, 'expected a wiki anchor');
+    assertEqual(a.getAttribute('data-file-path'), 'docs/notes.md');
+    assertEqual(a.getAttribute('data-raw-path'), 'notes');
+    assertEqual(a.getAttribute('data-wiki-link'), 'true');
+    assertEqual(a.textContent, 'notes');
+    assert(!a.getAttribute('target'), 'wiki anchors must not use target=_blank');
+});
+check('render: [[target|label]] uses the alias label', () => {
+    const c = render('See [[notes|My Notes]].');
+    const a = c.querySelector('a.md-wiki-link');
+    assert(a, 'expected a wiki anchor');
+    assertEqual(a.getAttribute('data-file-path'), 'docs/notes.md');
+    assertEqual(a.textContent, 'My Notes');
+});
+check('render: heading target emits the JSON data-target attribute', () => {
+    const c = render('See [[notes#Intro]].');
+    const a = c.querySelector('a.md-wiki-link');
+    assert(a, 'expected a wiki anchor');
+    assertEqual(JSON.parse(a.getAttribute('data-target')), { type: 'heading', value: 'Intro' });
+});
+check('render: unresolved [[Nowhere]] stays literal text', () => {
+    const c = render('See [[Nowhere]] here.');
+    assert(!c.querySelector('a'), 'unresolved wiki link must not render an anchor');
+    assert(c.textContent.includes('[[Nowhere]]'), 'unresolved wiki link must stay literal');
+});
+check('render: wiki text inside code spans and fences stays untouched', () => {
+    const c = render('Use `[[notes]]` literally.\n\n```\n[[notes]]\n```\nReal [[notes]] link.');
+    const anchors = c.querySelectorAll('a.md-wiki-link');
+    assertEqual(anchors.length, 1, 'only the prose occurrence becomes a link');
+    const code = Array.from(c.querySelectorAll('code')).map(el => el.textContent);
+    assert(code.includes('[[notes]]'), 'inline/fenced code must keep the literal wiki text');
+});
+check('render: wiki-looking text inside ordinary link labels is not nested', () => {
+    const c = render('[see [[notes]]](other.md)');
+    const allAnchors = c.querySelectorAll('a');
+    assertEqual(allAnchors.length, 1, 'must be exactly one anchor');
+    assert(!c.querySelector('a a, a.md-wiki-link'), 'no wiki anchor may nest inside the link label');
+});
+check('render: [[Note]](other.md) never becomes a nested anchor', () => {
+    const c = render('[[notes]](docs/sub/deep.md)');
+    const allAnchors = c.querySelectorAll('a');
+    assertEqual(allAnchors.length, 1, 'must be exactly one anchor');
+    const a = allAnchors[0];
+    assert(a.classList.contains('md-wiki-link'), 'the wiki link wins; the trailing target is inert');
+    assertEqual(a.getAttribute('data-file-path'), 'docs/notes.md');
+});
+check('render: HTML around wiki links stays escaped', () => {
+    const c = render('Raw <img src=x onerror=alert(1)> and [[notes]].');
+    assert(!c.querySelector('img'), 'no img element may be produced from raw HTML');
+    assert(c.textContent.includes('<img src=x'), 'raw HTML must appear as escaped literal text');
+    assert(c.querySelector('a.md-wiki-link'), 'the wiki link still resolves alongside it');
+});
+check('render: ordinary file links keep the plain md-file-link shape', () => {
+    const c = render('[notes](notes.md)', 'docs/guide.md');
+    const a = c.querySelector('a.md-file-link');
+    assert(a, 'expected a plain file link');
+    assert(!a.classList.contains('md-wiki-link') && !a.hasAttribute('data-wiki-link'),
+        'ordinary file links must not be marked as wiki links');
+    assertEqual(a.getAttribute('data-file-path'), 'docs/notes.md');
+});
+check('render: without the wikiLinks opt-in, [[...]] stays literal', () => {
+    const c = renderNoOptIn('See [[notes]].');
+    assert(!c.querySelector('a'), 'no opt-in: no anchors');
+    assert(c.textContent.includes('[[notes]]'), 'no opt-in: literal text');
+});
+
+// ---- Click routing checks (real delegated listener) ----
+function clickAnchor(a, init = {}) {
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true, ...init });
+    a.dispatchEvent(event);
+    return event;
+}
+check('click: wiki links call openFileInCurrentTab with viewMode render', () => {
+    navCalls.length = 0;
+    const c = render('See [[notes]].');
+    const a = c.querySelector('a.md-wiki-link');
+    clickAnchor(a);
+    assertEqual(navCalls, [{ api: 'openFileInCurrentTab', path: 'docs/notes.md',
+        opts: { viewMode: 'render' } }]);
+});
+check('click: wiki line targets pass the deep-link option through', () => {
+    navCalls.length = 0;
+    const c = render('See [[notes:42]].');
+    const a = c.querySelector('a.md-wiki-link');
+    clickAnchor(a);
+    assertEqual(navCalls.length, 1);
+    assertEqual(navCalls[0].api, 'openFileInCurrentTab');
+    assertEqual(navCalls[0].path, 'docs/notes.md');
+    assertEqual(navCalls[0].opts.line, 42);
+    assertEqual(navCalls[0].opts.viewMode, 'render');
+});
+check('click: ordinary file links still call openFileTab', () => {
+    navCalls.length = 0;
+    const c = render('[notes](notes.md)');
+    const a = c.querySelector('a.md-file-link');
+    clickAnchor(a);
+    assertEqual(navCalls, [{ api: 'openFileTab', path: 'docs/notes.md', opts: {} }]);
+});
+check('click: modified clicks on wiki anchors never follow the href', () => {
+    const c = render('See [[notes]].');
+    const a = c.querySelector('a.md-wiki-link');
+    navCalls.length = 0;
+    const evt = clickAnchor(a, { ctrlKey: true });
+    assert(evt.defaultPrevented, 'ctrl+click must be preventDefault-ed (no browser-tab follow)');
+    assertEqual(navCalls.length, 0, 'modifier clicks must not trigger app navigation');
+});
+check('click: middle-click (auxclick) on wiki anchors is blocked', () => {
+    const c = render('See [[notes]].');
+    const a = c.querySelector('a.md-wiki-link');
+    const evt = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 });
+    a.dispatchEvent(evt);
+    assert(evt.defaultPrevented, 'auxclick on a wiki anchor must be preventDefault-ed');
+});
+
+summaryEl.textContent = `${passed} passed, ${failed} failed`;
+summaryEl.className = 'summary ' + (failed ? 'fail' : 'pass');
+</script>
+</body>
+</html>

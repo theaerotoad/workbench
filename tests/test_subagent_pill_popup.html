@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Subagent pill popup — runtime harness</title>
+<link rel="stylesheet" href="../unpacked/styles/subagents.css" />
+<style>
+  :root { color-scheme: dark; --bg:#111318; --panel:#191d26; --border:#2a3140; --fg:#e6ebf5; --dim:#8b95a8; --green:#4ade80; --red:#f87171; }
+  body { margin:0; padding:20px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui,sans-serif; }
+  h1 { margin:0 0 8px; font-size:20px; }
+  p { color:var(--dim); max-width:850px; }
+  button { background:#263148; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:7px 12px; cursor:pointer; }
+  .summary { margin:12px 0; font-weight:700; }
+  .case { margin:5px 0; padding:7px 10px; border-bottom:1px solid var(--border); font:12px ui-monospace,monospace; }
+  pre { white-space:pre-wrap; color:var(--dim); }
+  .pass { color:var(--green); } .fail { color:var(--red); }
+  /* Keep the real module's fixed-position popup observable in this fixture. */
+  #fixture { position:relative; height:180px; border:1px solid var(--border); margin-top:18px; padding:12px; }
+  #statusbar-subagents-pill { position:absolute; left:10px; bottom:10px; }
+</style>
+</head>
+<body>
+<h1>Active chat agent popup</h1>
+<p>Exercises the real <code>subagents_ui.js</code> module with in-memory records and a minimal DOM. No model endpoint is required.</p>
+<div id="summary" class="summary">Loading…</div>
+<div id="results"></div>
+<div id="fixture">
+  <button id="statusbar-subagents-pill" type="button" style="display:none" aria-haspopup="dialog" aria-controls="subagents-popover" aria-expanded="false"></button>
+  <div id="subagents-popover-overlay" style="display:none">
+    <div id="subagents-popover" role="dialog" aria-label="Active chat agents" style="display:none">
+      <div id="subagents-popover-count"></div>
+      <div id="subagents-popover-list"></div>
+    </div>
+  </div>
+</div>
+<script type="module">
+import '../unpacked/js/modules/subagents_ui.js';
+
+const results = document.getElementById('results');
+const summary = document.getElementById('summary');
+const pill = document.getElementById('statusbar-subagents-pill');
+const overlay = document.getElementById('subagents-popover-overlay');
+const list = document.getElementById('subagents-popover-list');
+const UI = window.subagentsUI;
+
+let passed = 0;
+let failed = 0;
+
+function check(label, fn) {
+  const row = document.createElement('div');
+  row.className = 'case';
+  try {
+    fn();
+    passed++;
+    row.innerHTML = '<span class="pass">PASS</span> ' + label;
+  } catch (error) {
+    failed++;
+    row.innerHTML = '<span class="fail">FAIL</span> ' + label + '<pre></pre>';
+    row.querySelector('pre').textContent = String(error && error.stack || error);
+  }
+  results.appendChild(row);
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message || 'assertion failed');
+}
+
+function record(id, seq, status, parentSessionId, extra = {}) {
+  return Object.assign({
+    id, seq, status, parentSessionId, profile:'explore', task:`Task for ${id}`,
+    rationale:'', deliveredToParent:false, turn:1, maxTurns:10, toolCallCount:0,
+    usage:{total_tokens:0}, usageSrc:{reportedTurns:0,estimatedTurns:0},
+    messages:[], uiRoot:null
+  }, extra);
+}
+
+const records = [
+  record('sa_1', 1, 'running', 'session-a'),
+  record('sa_2', 2, 'queued', 'session-a', {profile:'research', rationale:'Research <img src=x onerror=alert(1)> & "quotes"'}),
+  record('sa_3', 3, 'done', 'session-a'),
+  record('sa_4', 4, 'running', 'session-b')
+];
+
+window.state = {activeSessionId:'session-a', openTabs:['chat']};
+window.subagentsCore = {
+  getAllSubagents(sessionId = null) {
+    return sessionId ? records.filter(sa => sa.parentSessionId === sessionId) : records.slice();
+  },
+  getSubagent(id) { return records.find(sa => sa.id === id) || null; }
+};
+window.getPendingBackgroundPermissions = () => [];
+window.switchTab = tabId => { window.state.activeTab = tabId; };
+window.switchSession = sessionId => { window.switchedSession = sessionId; };
+
+const opened = [];
+// Keep the production openSubagentTab path, while making its tab switch observable.
+const originalSwitchTab = window.switchTab;
+window.switchTab = tabId => { opened.push(tabId); originalSwitchTab(tabId); };
+
+UI.updateStatusBarPill();
+
+check('pill opens a popup for all and only active agents in the current session', () => {
+  assert(pill.dataset.pillAction === 'show-subagents', 'pill action is not show-subagents');
+  pill.click();
+  assert(overlay.style.display === 'block', 'popup did not open');
+  assert(pill.getAttribute('aria-expanded') === 'true', 'aria-expanded was not set');
+  const rows = [...list.querySelectorAll('[data-subagent-id]')];
+  assert(rows.length === 2, `expected 2 rows, got ${rows.length}`);
+  assert(rows[0].dataset.subagentId === 'sa_2' && rows[1].dataset.subagentId === 'sa_1', 'rows are not newest first');
+  assert(!list.textContent.includes('sa_3') && !list.textContent.includes('sa_4'), 'completed or other-session agent listed');
+});
+
+check('each row opens its own existing subagent tab', () => {
+  opened.length = 0;
+  list.querySelector('[data-subagent-id="sa_1"]').click();
+  assert(opened.length === 1 && opened[0] === 'subagent:sa_1', `wrong first tab: ${opened.join(',')}`);
+  assert(overlay.style.display === 'none', 'popup stayed open after row click');
+  pill.click();
+  list.querySelector('[data-subagent-id="sa_2"]').click();
+  assert(opened.length === 2 && opened[1] === 'subagent:sa_2', `wrong second tab: ${opened.join(',')}`);
+  assert(window.state.openTabs.includes('subagent:sa_1') && window.state.openTabs.includes('subagent:sa_2'), 'tabs were not registered');
+});
+
+check('status updates remove finished rows while popup remains open', () => {
+  pill.click();
+  records.find(sa => sa.id === 'sa_2').status = 'done';
+  UI.updateStatusBarPill();
+  const rows = [...list.querySelectorAll('[data-subagent-id]')];
+  assert(rows.length === 1 && rows[0].dataset.subagentId === 'sa_1', 'finished row was not removed');
+  assert(overlay.style.display === 'block', 'popup closed unexpectedly');
+});
+
+check('Escape closes the popup and restores focus when appropriate', () => {
+  const row = list.querySelector('[data-subagent-id]');
+  row.focus();
+  document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}));
+  assert(overlay.style.display === 'none', 'Escape did not close popup');
+  assert(pill.getAttribute('aria-expanded') === 'false', 'aria-expanded was not reset');
+  assert(document.activeElement === pill, 'focus was not restored to pill');
+});
+
+check('outside click closes the popup', () => {
+  pill.click();
+  overlay.dispatchEvent(new MouseEvent('click', {bubbles:true}));
+  assert(overlay.style.display === 'none', 'outside click did not close popup');
+});
+
+check('task and rationale text are escaped', () => {
+  records.find(sa => sa.id === 'sa_2').status = 'running';
+  pill.click();
+  assert(!list.querySelector('img'), 'task markup created an img element');
+  assert(list.querySelector('[data-subagent-id="sa_2"]').title.includes('<img'), 'escaped title did not preserve text');
+  assert(list.querySelector('[data-subagent-id="sa_2"] .subagent-popover-row-preview').textContent.includes('<img'), 'preview text was lost');
+  UI.hideSubagentPopover();
+});
+
+check('switching sessions closes the stale popup', () => {
+  pill.click();
+  window.state.activeSessionId = 'session-b';
+  UI.updateStatusBarPill();
+  assert(overlay.style.display === 'none', 'popup remained open after session switch');
+  assert(pill.querySelectorAll('[data-subagent-id]').length === 0, 'unexpected row in pill');
+  pill.click();
+  assert(list.querySelectorAll('[data-subagent-id]').length === 1, 'new session agent missing');
+  assert(list.querySelector('[data-subagent-id="sa_4"]'), 'wrong session agent listed');
+  UI.hideSubagentPopover();
+  window.state.activeSessionId = 'session-a';
+});
+
+check('no active agents hides the pill and closes the popup', () => {
+  records.forEach(sa => { if (sa.parentSessionId === 'session-a') sa.status = 'done'; });
+  UI.updateStatusBarPill();
+  assert(pill.style.display === 'none', 'pill remained visible');
+  assert(overlay.style.display === 'none', 'popup remained visible');
+});
+
+check('background approval alert keeps priority and switches session', () => {
+  window.getPendingBackgroundPermissions = () => [{sessionId:'session-b', subagentLabel:'research #4', actionDesc:'read file'}];
+  UI.updateStatusBarPill();
+  assert(pill.dataset.pillAction === 'switch-session', 'approval action changed');
+  assert(pill.dataset.targetSessionId === 'session-b', 'approval target changed');
+  assert(pill.textContent.includes('Approval needed'), 'approval label missing');
+  pill.click();
+  assert(window.switchedSession === 'session-b', 'approval click did not switch session');
+});
+
+summary.textContent = `${passed} pass · ${failed} fail · ${passed + failed} checks`;
+summary.style.color = failed ? 'var(--red)' : 'var(--green)';
+</script>
+</body>
+</html>
