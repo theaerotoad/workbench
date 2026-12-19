@@ -658,10 +658,10 @@ function renderToolCallBox(toolName, args, resultOutput, isDone = false, isError
     box.innerHTML = normalizeBlockHTML(`
         <div class="tool-box-header">
             <span class="icon icon-chevron">expand_more</span>
+            <span class="icon ${isError ? 'tool-error-icon' : ''}" style="font-size:14px; color:${statusColor};">${statusIcon}</span>
             ${toolIOIndicatorHTML(toolName)}
             <span class="tool-badge ${isBuiltinBadge ? toolName : 'custom-tool'}">${escapeHTML(toolName)}</span>
             <span class="tool-summary">${escapeHTML(summaryText)}</span>
-            <span class="icon ${isError ? 'tool-error-icon' : ''}" style="font-size:14px; color:${statusColor}; margin-left:auto;">${statusIcon}</span>
         </div>
         <div class="tool-box-body">
             ${formatToolArgsHTML(args)}
@@ -704,17 +704,17 @@ function safeRenderToolCallBox(toolName, args, resultOutput, isDone = false, isE
     const forceContainer = !!(opts && opts.forceContainer && container);
     if (!forceContainer && sid !== state.activeSessionId) {
         const isBuiltinBadge = ['read', 'edit', 'write', 'grep', 'find', 'rename', 'delete'].includes(toolName);
-        const errorIcon = isError ? '<span class="icon" style="font-size:14px; color:var(--red); margin-left:auto;">error</span>' : '';
+        const errorIcon = isError ? '<span class="icon" style="font-size:14px; color:var(--red);">error</span>' : '';
         const fallbackSummary = typeof customSummary === 'string' && customSummary
             ? customSummary
             : (isError ? (summarizeToolError(resultOutput) || '') : JSON.stringify(args || {}).slice(0, 60));
         const html = `<div class="tool-box done-box ${isError ? 'error-box' : ''}">
             <div class="tool-box-header">
                 <span class="icon icon-chevron">expand_more</span>
+                ${errorIcon}
                 ${toolIOIndicatorHTML(toolName)}
                 <span class="tool-badge ${isBuiltinBadge ? toolName : 'custom-tool'}">${escapeHTML(toolName || 'tool')}</span>
                 <span class="tool-summary">${escapeHTML(fallbackSummary)}</span>
-                ${errorIcon}
             </div>
             <div class="tool-box-body">
                 ${formatToolArgsHTML(args)}
@@ -735,10 +735,10 @@ function safeRenderToolCallBox(toolName, args, resultOutput, isDone = false, isE
             box.innerHTML = normalizeBlockHTML(`
                 <div class="tool-box-header">
                     <span class="icon icon-chevron">expand_more</span>
+                    <span class="icon tool-error-icon" style="font-size:14px; color:var(--red);">error</span>
                     ${toolIOIndicatorHTML(toolName)}
                     <span class="tool-badge custom-tool">${escapeHTML(toolName || 'tool')}</span>
                     <span class="tool-summary">(display error)</span>
-                    <span class="icon tool-error-icon" style="font-size:14px; color:var(--red); margin-left:auto;">error</span>
                 </div>
                 <div class="tool-box-body">
                     ${formatToolArgsHTML(args)}

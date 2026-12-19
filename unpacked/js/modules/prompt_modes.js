@@ -233,8 +233,8 @@ function renderModeTabs() {
     const group = document.querySelector('.mode-segmented-group');
     if (!group) return;
 
-    // Fixed display order for the built-in modes: Plan, Ask, Code.
-    const modesToShow = ['plan', 'ask', 'code', ...dynamicModes];
+    // Fixed display order for the built-in modes: Ask, Plan, Code.
+    const modesToShow = ['ask', 'plan', 'code', ...dynamicModes];
 
     group.innerHTML = modesToShow.map(mode => {
         const cfg = MODE_CONFIG[mode];
