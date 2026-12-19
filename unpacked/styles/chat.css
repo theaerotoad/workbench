@@ -555,6 +555,19 @@ html.theme-light .svg-box.show-code .btn-toggle-svg {
 .tool-group.collapsed .tool-group-header .icon-chevron { transform: rotate(-90deg); }
 .tool-group.failed .tool-group-header { background: rgba(229, 192, 123, 0.08); }
 .tool-group.failed .tool-group-header:hover { background: rgba(229, 192, 123, 0.15); }
+/* Group result icon: sits right after the fold chevron. Empty/neutral while
+   the batch runs, green 'check' when all calls succeeded, red 'error' glyph
+   (with the failure tooltip) otherwise. Set by the runner's
+   finalizeToolGroupResult / subagents_ui's onSubagentToolDone. */
+.tool-group-result-icon {
+    font-size: 14px;
+    flex-shrink: 0;
+    min-width: 14px;
+    color: var(--dim);
+}
+.tool-group-result-icon.success { color: var(--green); }
+.tool-group.failed .tool-group-result-icon,
+.tool-group-result-icon.failed { color: var(--red, #e06c75); }
 .tool-group-fail-indicator {
     color: var(--yellow);
     margin-left: auto;

@@ -172,7 +172,7 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     font-weight: 600; color: var(--fg);
 }
-#effort-select-btn .esb-icon { color: var(--yellow); font-size: 15px; flex-shrink: 0; }
+#effort-select-btn .esb-icon { color: var(--fg); font-size: 15px; flex-shrink: 0; }
 #effort-select-btn .esb-caret { color: var(--dim); font-size: 14px; flex-shrink: 0; margin-left: 2px; }
 #effort-select-overlay {
     display: none; position: fixed; inset: 0; z-index: 1200;

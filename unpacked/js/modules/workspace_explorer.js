@@ -509,8 +509,16 @@ function showContextMenu(e, node) {
     }
 
     contextMenu.style.display = 'block';
-    contextMenu.style.left = `${Math.min(e.clientX, window.innerWidth - 190)}px`;
-    contextMenu.style.top = `${Math.min(e.clientY, window.innerHeight - 260)}px`;
+    // Clamp to the viewport using the menu's REAL rendered size, not a fixed
+    // guess: item visibility (Render Markdown / Export / Set Background) makes
+    // the height vary, and a hardcoded estimate clipped the bottom entries on
+    // short windows. A small margin keeps the menu off the window edge.
+    const MENU_MARGIN = 8;
+    const rect = contextMenu.getBoundingClientRect();
+    const maxX = Math.max(MENU_MARGIN, window.innerWidth - rect.width - MENU_MARGIN);
+    const maxY = Math.max(MENU_MARGIN, window.innerHeight - rect.height - MENU_MARGIN);
+    contextMenu.style.left = `${Math.min(Math.max(e.clientX, MENU_MARGIN), maxX)}px`;
+    contextMenu.style.top = `${Math.min(Math.max(e.clientY, MENU_MARGIN), maxY)}px`;
 }
 
 // --- AST_EXPORTS_START ---

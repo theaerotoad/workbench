@@ -380,6 +380,11 @@ function markToolGroupFailed(container, toolName, detail) {
     const failures = container._toolGroupFailures || (container._toolGroupFailures = []);
     failures.push({ tool: toolName || 'tool', detail: truncateFailureDetail(detail) });
 
+    // Newer group headers carry a single result icon (check/error) managed by
+    // the runner's finalizeToolGroupResult; failures just tint it red there,
+    // so skip the legacy indicator entirely for those headers. The legacy
+    // .tool-group-fail-indicator path only applies to headers without one.
+    if (header.querySelector('.tool-group-result-icon')) return;
     let indicator = header.querySelector('.tool-group-fail-indicator');
     if (!indicator) {
         indicator = document.createElement('span');
@@ -573,7 +578,6 @@ function renderRunningToolBox(toolName, args, container = null, sessionId, opts 
     box.innerHTML = normalizeBlockHTML(`
         <div class="tool-box-header" style="cursor:default;">
             <span class="icon icon-chevron">expand_more</span>
-            ${toolIOIndicatorHTML(toolName)}
             <span class="tool-badge ${isBuiltinBadge ? toolName : 'custom-tool'}">${escapeHTML(toolName)}</span>
             <span class="tool-summary">${escapeHTML(summaryText)}</span>
             <span class="spinner-icon running-tool-spinner" style="font-size:12px; margin-left:auto;">${frames[0]}</span>
@@ -659,7 +663,6 @@ function renderToolCallBox(toolName, args, resultOutput, isDone = false, isError
         <div class="tool-box-header">
             <span class="icon icon-chevron">expand_more</span>
             <span class="icon ${isError ? 'tool-error-icon' : ''}" style="font-size:14px; color:${statusColor};">${statusIcon}</span>
-            ${toolIOIndicatorHTML(toolName)}
             <span class="tool-badge ${isBuiltinBadge ? toolName : 'custom-tool'}">${escapeHTML(toolName)}</span>
             <span class="tool-summary">${escapeHTML(summaryText)}</span>
         </div>
@@ -712,7 +715,6 @@ function safeRenderToolCallBox(toolName, args, resultOutput, isDone = false, isE
             <div class="tool-box-header">
                 <span class="icon icon-chevron">expand_more</span>
                 ${errorIcon}
-                ${toolIOIndicatorHTML(toolName)}
                 <span class="tool-badge ${isBuiltinBadge ? toolName : 'custom-tool'}">${escapeHTML(toolName || 'tool')}</span>
                 <span class="tool-summary">${escapeHTML(fallbackSummary)}</span>
             </div>
@@ -736,7 +738,6 @@ function safeRenderToolCallBox(toolName, args, resultOutput, isDone = false, isE
                 <div class="tool-box-header">
                     <span class="icon icon-chevron">expand_more</span>
                     <span class="icon tool-error-icon" style="font-size:14px; color:var(--red);">error</span>
-                    ${toolIOIndicatorHTML(toolName)}
                     <span class="tool-badge custom-tool">${escapeHTML(toolName || 'tool')}</span>
                     <span class="tool-summary">(display error)</span>
                 </div>

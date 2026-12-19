@@ -635,12 +635,10 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                 if (toolCalls.length > 1 && isRunLive()) {
                     toolGroupContainer = document.createElement('div');
                     toolGroupContainer.className = 'tool-group collapsed';
-                    const groupKinds = new Set(toolCalls.map(c => getToolIOKind(c.function.name)));
-                    const groupKind = groupKinds.size > 1 ? 'mixed' : [...groupKinds][0] || 'read';
                     toolGroupContainer.innerHTML = `
                         <div class="tool-group-header">
                             <span class="icon icon-chevron">expand_more</span>
-                            ${toolIOIndicatorHTML(null, groupKind)}
+                            <span class="tool-group-result-icon" title="Running..."></span>
                             <span class="tool-badge">tools</span>
                             <span class="tool-summary">${toolCalls.length} tool calls</span>
                         </div>
@@ -652,6 +650,20 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                         term.appendChild(toolGroupContainer);
                     }
                 }
+                // Finalizes the group header's result icon once every call in the batch
+                // has settled: a green check when all succeeded, otherwise the red error
+                // glyph (matching markToolGroupFailed's icon). Called from both the
+                // completion path below and the abort paths in processSingleCall.
+                const finalizeToolGroupResult = () => {
+                    if (!toolGroupContainer) return;
+                    const iconEl = toolGroupContainer.querySelector('.tool-group-result-icon');
+                    if (!iconEl || !iconEl.isConnected) return;
+                    const anyFailure = toolGroupContainer.classList.contains('failed');
+                    iconEl.classList.remove('running');
+                    iconEl.classList.add(anyFailure ? 'failed' : 'success');
+                    iconEl.textContent = anyFailure ? 'error' : 'check';
+                    iconEl.title = anyFailure ? 'One or more tool calls failed' : 'All tool calls succeeded';
+                };
                 // Runs one tool call end-to-end: validate args, render its box, execute, render the
                 // result. Safe to run concurrently with sibling calls since it touches no shared
                 // mutable state besides DOM append (each call gets its own runningBox/args).
@@ -670,6 +682,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                         const errMsg = `ERROR: Invalid arguments for tool "${call.function.name}":\n- ${validation.errors.join('\n- ')}`;
                         safeRenderToolCallBox(call.function.name, args, errMsg, false, true, toolGroupContainer, null, runSessionId, null, summarizeToolError(errMsg));
                         markToolGroupFailed(toolGroupContainer, call.function.name, errMsg);
+                        finalizeToolGroupResult();
                         runGen.hasNewContent = true;
                         return { call, args, resStr: errMsg, aborted: false };
                     }
@@ -700,6 +713,8 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                             } else if (runningBox.dataset.aborted === 'true') {
                                 stopRunningToolBox(runningBox);
                                 safeRenderToolCallBox(call.function.name, args, String(resObj.output), true, true, toolGroupContainer, runningBox, runSessionId);
+                                markToolGroupFailed(toolGroupContainer, call.function.name, String(resObj.output));
+                                finalizeToolGroupResult();
                                 runGen.hasNewContent = true;
                                 saveSession(runSessionId);
                             } else {
@@ -707,6 +722,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                                 runningBox.remove();
                             }
                         }
+                        finalizeToolGroupResult();
                         return { call, args, resObj, resStr: String(resObj.output), aborted: true };
                     }
 
@@ -714,6 +730,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                     const resIsError = resStr.startsWith('ERROR:');
 
                     if (resIsError) markToolGroupFailed(toolGroupContainer, call.function.name, resStr);
+                    finalizeToolGroupResult();
 
                     if (!usesToolBox) {
                         if (resStr.trim()) {

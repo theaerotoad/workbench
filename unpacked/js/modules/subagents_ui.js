@@ -398,7 +398,7 @@ function onSubagentToolGroupStart(sa, turnUi, count) {
     grp.innerHTML = `
         <div class="tool-group-header">
             <span class="icon icon-chevron">expand_more</span>
-            ${typeof window.toolIOIndicatorHTML === 'function' ? window.toolIOIndicatorHTML(null, 'read') : ''}
+            <span class="tool-group-result-icon" title="Running..."></span>
             <span class="tool-badge">tools</span>
             <span class="tool-summary">${count} read tool calls</span>
         </div>
@@ -467,6 +467,20 @@ function onSubagentToolDone(sa, turnGroupEl, runningBoxEl, info) {
 
     if (isError && turnGroupEl && turnGroupEl.classList?.contains('tool-group')) {
         window.markToolGroupFailed?.(turnGroupEl, toolName, output);
+    }
+    // Settle the group header's result icon: the runner only finalizes its own
+    // groups, so subagent groups (which carry the same icon) settle here. Any
+    // error already added the 'failed' class via markToolGroupFailed above;
+    // this also paints the green check once the last call succeeds.
+    if (turnGroupEl && turnGroupEl.classList?.contains('tool-group')) {
+        const iconEl = turnGroupEl.querySelector('.tool-group-result-icon');
+        if (iconEl && iconEl.isConnected) {
+            const anyFailure = turnGroupEl.classList.contains('failed');
+            iconEl.classList.remove('running');
+            iconEl.classList.add(anyFailure ? 'failed' : 'success');
+            iconEl.textContent = anyFailure ? 'error' : 'check';
+            iconEl.title = anyFailure ? 'One or more tool calls failed' : 'All tool calls succeeded';
+        }
     }
 
     if (box && Array.isArray(images) && images.length > 0) {

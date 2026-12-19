@@ -215,6 +215,15 @@ body {
     flex-shrink: 0;
     color: inherit;
 }
+/* Dropdown carets on the workspace/session header pills — styled to match
+   the .msb-caret / .esb-caret carets on the prompt-bar model & effort buttons
+   (prompt.css:176,230): dim color, 14px, small left margin. */
+.header-pill-caret {
+    color: var(--dim);
+    font-size: 14px;
+    flex-shrink: 0;
+    margin-left: 2px;
+}
 .session-kbd-shortcut {
     display: none;
 }
