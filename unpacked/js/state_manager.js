@@ -90,6 +90,12 @@ let imgPanY = 0;
 let imgZoom = 1;
 let isSidebarCollapsed = false;
 let jumpBtn = null;
+let collapseAllBtn = null;
+// Collapsible chat elements that are currently expanded (i.e. present but
+// missing the 'collapsed' class). Used by ensureCollapseAllBtn / updateCollapseAllBtn
+// in modules/chat_terminal.js.
+const EXPANDED_COLLAPSIBLE_SELECTOR = '.thought-box:not(.collapsed), .tool-box:not(.collapsed), .tool-group:not(.collapsed)';
+window.EXPANDED_COLLAPSIBLE_SELECTOR = EXPANDED_COLLAPSIBLE_SELECTOR;
 let monacoDiffEditor = null;
 let monacoEditor = null;
 let monacoModels = new Map();
@@ -154,6 +160,7 @@ window.imgPanY = imgPanY;
 window.imgZoom = imgZoom;
 window.isSidebarCollapsed = isSidebarCollapsed;
 window.jumpBtn = jumpBtn;
+window.collapseAllBtn = collapseAllBtn;
 window.monacoDiffEditor = monacoDiffEditor;
 window.monacoEditor = monacoEditor;
 window.monacoModels = monacoModels;
@@ -187,7 +194,7 @@ window.wsMutationEpoch = wsMutationEpoch;
 window.wsUploadTargetDir = wsUploadTargetDir;
 
 export {
-    state, _cp1252Rev, _crcTable, _gutterDecorationIds, _gutterDiffEditor, _gutterDiffHost, _gutterDiffTimer, _lastAutoSync, _lastTermScrollTop, _mmSelectedIdx, _modelPickerState, _modelPickerWidget, _modelSelectState, _effortSelectState, _modelsEndpointCache, _pendingDeleteMsgId, _pendingEditMsgId, _pendingEditRevertIds, _pendingEditRevert, _pendingEditText, _permCtrlDown, _permHoverBtn, _railRaf, _railWrapCount, _settleRaf, _sharedToolErrorTip, _spPressOrigin, _toolModelPicker, accentSwatchesBuilt, acMatches, acSelectedIdx, attachmentIdCounter, currentPendingTool, deletedSessionIds, dynamicModes, explorerAnchor, explorerDeleteBusy, explorerSelectionCleared, explorerSelection, fIdx, frames, githubLocalShaCache, gitignoreCache, graphBadgeLabelMap, imgPanX, imgPanY, imgZoom, isSidebarCollapsed, jumpBtn, monacoDiffEditor, monacoEditor, monacoModels, newToolActivePane, newToolBrowseFetchedAt, newToolBrowseFiles, newToolBrowseSelected, newToolDroppedSource, newToolNameAutoFilled, pastedImageCounter, pastedTextCounter, pendingUIQueue, permQueue, programmaticScroll, promptRailTicks, railObserver, registry, resizing, rootHandle, savedSidebarWidth, searchDebounceTimer, sessionRunTickInterval, sniffCache, syncQueuedJob, syncWorkspaceChain, toolRegistry, toolWorkerPools, toolWorkerPending, toolWorkerRunId, wsMutationEpoch, wsUploadTargetDir
+    state, _cp1252Rev, _crcTable, _gutterDecorationIds, _gutterDiffEditor, _gutterDiffHost, _gutterDiffTimer, _lastAutoSync, _lastTermScrollTop, _mmSelectedIdx, _modelPickerState, _modelPickerWidget, _modelSelectState, _effortSelectState, _modelsEndpointCache, _pendingDeleteMsgId, _pendingEditMsgId, _pendingEditRevertIds, _pendingEditRevert, _pendingEditText, _permCtrlDown, _permHoverBtn, _railRaf, _railWrapCount, _settleRaf, _sharedToolErrorTip, _spPressOrigin, _toolModelPicker, accentSwatchesBuilt, acMatches, acSelectedIdx, attachmentIdCounter, currentPendingTool, deletedSessionIds, dynamicModes, explorerAnchor, explorerDeleteBusy, explorerSelectionCleared, explorerSelection, fIdx, frames, githubLocalShaCache, gitignoreCache, graphBadgeLabelMap, imgPanX, imgPanY, imgZoom, isSidebarCollapsed, jumpBtn, collapseAllBtn, EXPANDED_COLLAPSIBLE_SELECTOR, monacoDiffEditor, monacoEditor, monacoModels, newToolActivePane, newToolBrowseFetchedAt, newToolBrowseFiles, newToolBrowseSelected, newToolDroppedSource, newToolNameAutoFilled, pastedImageCounter, pastedTextCounter, pendingUIQueue, permQueue, programmaticScroll, promptRailTicks, railObserver, registry, resizing, rootHandle, savedSidebarWidth, searchDebounceTimer, sessionRunTickInterval, sniffCache, syncQueuedJob, syncWorkspaceChain, toolRegistry, toolWorkerPools, toolWorkerPending, toolWorkerRunId, wsMutationEpoch, wsUploadTargetDir
 };
 
 window.state = state;

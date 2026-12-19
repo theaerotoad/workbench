@@ -68,7 +68,7 @@
 #mode-toolbar { display: flex; align-items: center; gap: 8px; }
 .mode-segmented-group {
     display: inline-flex; background: var(--bg-card, #181a22);
-    border: 1px solid var(--border); border-radius: 6px;
+    border: none; border-radius: 6px;
     padding: 2px; gap: 4px;
 }
 .mode-tab-btn {
@@ -81,12 +81,10 @@
 .mode-tab-btn:hover { color: var(--fg); box-shadow: none; }
 .mode-tab-btn.active { box-shadow: none; }
 .mode-tab-btn[data-mode="plan"] {
-    border-color: rgba(255, 157, 108, 0.4);
     background: transparent;
     box-shadow: none;
 }
 .mode-tab-btn[data-mode="plan"]:hover {
-    border-color: rgba(255, 157, 108, 0.8);
     color: var(--orange, #ff9d6c);
     background: transparent;
     box-shadow: none;
@@ -99,12 +97,10 @@
     box-shadow: none;
 }
 .mode-tab-btn[data-mode="ask"] {
-    border-color: rgba(122, 168, 255, 0.4);
     background: transparent;
     box-shadow: none;
 }
 .mode-tab-btn[data-mode="ask"]:hover {
-    border-color: rgba(122, 168, 255, 0.8);
     color: var(--blue, #7aa8ff);
     background: transparent;
     box-shadow: none;
@@ -117,12 +113,10 @@
     box-shadow: none;
 }
 .mode-tab-btn[data-mode="code"] {
-    border-color: rgba(62, 207, 142, 0.4);
     background: transparent;
     box-shadow: none;
 }
 .mode-tab-btn[data-mode="code"]:hover {
-    border-color: rgba(62, 207, 142, 0.8);
     color: var(--green, #3ecf8e);
     background: transparent;
     box-shadow: none;
@@ -140,40 +134,40 @@
 #status-model { display: none !important; }
 #model-select-btn {
     display: inline-flex; align-items: center; gap: 6px;
-    background: var(--bg-card, #181a22); border: 1px solid var(--border);
+    background: transparent; border: none;
     color: var(--fg); padding: 4px 10px; border-radius: 6px;
-    font-size: 11px; font-family: var(--font-mono);
+    font-size: 11px; font-family: var(--font-ui);
     cursor: pointer; max-width: 320px;
-    transition: background 0.15s, border-color 0.15s;
+    transition: background 0.15s;
 }
 .status-token-metric {
     display: inline-flex; align-items: center; gap: 6px;
-    background: var(--bg-card, #181a22); border: 1px solid var(--border);
+    background: transparent; border: none;
     border-radius: 6px; padding: 4px 8px; font-size: 11px;
-    font-weight: 500; font-family: var(--font-mono);
+    font-weight: 500; font-family: var(--font-ui);
     color: var(--dim); cursor: default;
-    transition: background 0.15s, border-color 0.15s, color 0.15s;
+    transition: background 0.15s, color 0.15s;
     flex-shrink: 0; user-select: none;
 }
 .status-token-metric:hover {
-    background: var(--bg-hover, #1f222d); border-color: var(--border-highlight);
+    background: var(--bg-hover, #1f222d);
     color: var(--fg);
 }
 .status-token-metric svg {
     display: block; flex-shrink: 0;
 }
-#model-select-btn:hover, #model-select-btn.open { border-color: var(--primary); }
+#model-select-btn:hover, #model-select-btn.open { background: var(--bg-hover, #1f222d); }
 /* Effort / Thinking-level Select Dropdown (Top Row) */
 #effort-group { position: relative; display: inline-flex; align-items: center; }
 #effort-select-btn {
     display: inline-flex; align-items: center; gap: 6px;
-    background: var(--bg-card, #181a22); border: 1px solid var(--border);
+    background: transparent; border: none;
     color: var(--fg); padding: 4px 10px; border-radius: 6px;
-    font-size: 11px; font-family: var(--font-mono);
+    font-size: 11px; font-family: var(--font-ui);
     cursor: pointer; max-width: 160px;
-    transition: background 0.15s, border-color 0.15s;
+    transition: background 0.15s;
 }
-#effort-select-btn:hover, #effort-select-btn.open { border-color: var(--primary); }
+#effort-select-btn:hover, #effort-select-btn.open { background: var(--bg-hover, #1f222d); }
 #effort-select-btn .esb-name {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     font-weight: 600; color: var(--fg);

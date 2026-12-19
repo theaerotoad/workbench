@@ -233,6 +233,7 @@ function renderModeTabs() {
     const group = document.querySelector('.mode-segmented-group');
     if (!group) return;
 
+    // Fixed display order for the built-in modes: Plan, Ask, Code.
     const modesToShow = ['plan', 'ask', 'code', ...dynamicModes];
 
     group.innerHTML = modesToShow.map(mode => {
@@ -610,25 +611,45 @@ window.updatePromptSendButton = updatePromptSendButton;
 // --- AST_EXPORTS_END ---
 
 // --- updateStatusInfo.js ---
+// Renders the "N modified" count in the prompt toolbar. Clicking it opens the
+// sidebar's Modified Files (changes) view. The +/- line counters were dropped
+// on purpose (user found them unhelpful); state.linesAdded/linesRemoved are
+// still tracked elsewhere for per-session stats.
 function updateStatusInfo() {
     const modCount = state.modifiedFiles.size;
-    const added = state.linesAdded || 0;
-    const removed = state.linesRemoved || 0;
     const statusInfoEl = document.getElementById('status-info');
     if (modCount > 0) {
-        let html = escapeHTML(`${modCount} modified`);
-        if (added || removed) {
-            html += ', ';
-            if (added) html += `<span style="color: var(--green);">+${added}</span>`;
-            if (added && removed) html += ' ';
-            if (removed) html += `<span style="color: var(--red);">-${removed}</span>`;
-        }
-        statusInfoEl.innerHTML = html;
+        statusInfoEl.textContent = `${modCount} modified`;
+        statusInfoEl.title = 'Open the Modified Files panel';
+        statusInfoEl.style.cursor = 'pointer';
+        statusInfoEl.setAttribute('role', 'button');
     } else {
-        statusInfoEl.innerHTML = '';
+        statusInfoEl.textContent = '';
+        statusInfoEl.title = '';
+        statusInfoEl.style.cursor = '';
+        statusInfoEl.removeAttribute('role');
     }
 }
 
 // --- AST_EXPORTS_START ---
 window.updateStatusInfo = updateStatusInfo;
+// --- AST_EXPORTS_END ---
+
+// --- openModifiedFilesPanel.js ---
+// Opens the sidebar's Modified Files (changes) view, expanding the sidebar if
+// needed. Mirrors what clicking the changes nav tab does, minus the toggle-off
+// behavior (this always activates the view).
+function openModifiedFilesPanel() {
+    const navTab = document.getElementById('tab-nav-changes');
+    const viewEl = document.getElementById('sidebar-view-changes');
+    const sidebar = document.getElementById('sidebar');
+    if (!navTab || !viewEl) return;
+    if (sidebar && sidebar.classList.contains('collapsed') && typeof window.setSidebarCollapsed === 'function') {
+        window.setSidebarCollapsed(false);
+    }
+    window.activateSidebarView(navTab, viewEl);
+}
+
+// --- AST_EXPORTS_START ---
+window.openModifiedFilesPanel = openModifiedFilesPanel;
 // --- AST_EXPORTS_END ---

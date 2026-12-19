@@ -239,6 +239,9 @@ term.addEventListener('scroll', () => {
 });
 
 new MutationObserver((records) => {
+    // Collapse-all visibility tracks expand state, independent of scroll:
+    // chat HTML restored from a session reload can contain expanded boxes.
+    if (collapseAllBtn) updateCollapseAllBtn();
     if (state.userScrolledUp) return;
     for (const r of records) {
         const n = r.target.nodeType === 1 ? r.target : r.target.parentElement;
@@ -326,6 +329,7 @@ term.addEventListener('click', (e) => {
         if (thoughtBox) {
             thoughtBox.classList.toggle('collapsed');
             persistChatHTML(state.activeSessionId);
+            updateCollapseAllBtn();
         }
         return;
     }
@@ -335,6 +339,7 @@ term.addEventListener('click', (e) => {
         if (toolBox) {
             toolBox.classList.toggle('collapsed');
             persistChatHTML(state.activeSessionId);
+            updateCollapseAllBtn();
         }
         e.stopPropagation();
         return;
@@ -345,6 +350,7 @@ term.addEventListener('click', (e) => {
         if (toolGroup) {
             toolGroup.classList.toggle('collapsed');
             persistChatHTML(state.activeSessionId);
+            updateCollapseAllBtn();
         }
         return;
     }
@@ -365,6 +371,11 @@ effortSelectBtn.addEventListener('click', () => {
     if (_effortSelectState.visible) closeEffortSelect(); else openEffortSelect();
 });
 effortSelectOverlay.addEventListener('click', closeEffortSelect);
+
+// "N modified" count in the prompt toolbar opens the sidebar's Modified Files view.
+document.getElementById('status-info').addEventListener('click', () => {
+    if (window.state?.modifiedFiles?.size) window.openModifiedFilesPanel();
+});
 
 document.addEventListener('keydown', (e) => {
     if (!_effortSelectState.visible) return;
@@ -753,6 +764,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (appInit) appInit.classList.add('hidden');
     setTimeout(() => { if (appInit) appInit.style.display = 'none'; }, 350);
     forceScrollToBottomOnLoad();
+    // Create the collapse-all button up front so it can appear without the
+    // user ever scrolling (e.g. a restored session with expanded boxes).
+    ensureCollapseAllBtn();
+    updateCollapseAllBtn();
 });
 
 window.editPrompt = function(msgId) {

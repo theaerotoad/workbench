@@ -28,11 +28,62 @@ function ensureJumpBtn() {
         });
         document.getElementById('chat-container').appendChild(jumpBtn);
     }
+    ensureCollapseAllBtn(); // keep the collapse-all button in the DOM next to the jump button
     return jumpBtn;
 }
 
 // --- AST_EXPORTS_START ---
 window.ensureJumpBtn = ensureJumpBtn;
+// --- AST_EXPORTS_END ---
+
+// --- collapseAllExpanded.js ---
+// Folds every expanded thought box, tool box, and tool group in the chat and
+// persists the state, mirroring what the per-box header toggles do.
+function collapseAllExpanded() {
+    const expanded = term.querySelectorAll(window.EXPANDED_COLLAPSIBLE_SELECTOR);
+    expanded.forEach(el => el.classList.add('collapsed'));
+    if (expanded.length) persistChatHTML(state.activeSessionId);
+    if (collapseAllBtn) collapseAllBtn.style.display = 'none';
+}
+
+// --- AST_EXPORTS_START ---
+window.collapseAllExpanded = collapseAllExpanded;
+// --- AST_EXPORTS_END ---
+
+// --- ensureCollapseAllBtn.js ---
+// Lazily creates the circular "collapse all" button stacked above the
+// scroll-to-bottom button. Shown only while at least one collapsible chat
+// element is expanded (see updateCollapseAllBtn).
+function ensureCollapseAllBtn() {
+    if (!collapseAllBtn) {
+        collapseAllBtn = document.createElement('button');
+        collapseAllBtn.className = 'collapse-all-btn';
+        collapseAllBtn.title = 'Collapse all expanded sections';
+        collapseAllBtn.innerHTML = '<span class="icon">unfold_less</span>';
+        collapseAllBtn.addEventListener('click', () => {
+            collapseAllExpanded();
+        });
+        document.getElementById('chat-container').appendChild(collapseAllBtn);
+    }
+    return collapseAllBtn;
+}
+
+// --- AST_EXPORTS_START ---
+window.ensureCollapseAllBtn = ensureCollapseAllBtn;
+// --- AST_EXPORTS_END ---
+
+// --- updateCollapseAllBtn.js ---
+// Shows the collapse-all button iff at least one collapsible element
+// (.thought-box, .tool-box, .tool-group) is currently expanded. Independent
+// of scroll position — visibility tracks expand state only.
+function updateCollapseAllBtn() {
+    if (!collapseAllBtn) return;
+    const hasExpanded = term.querySelector(window.EXPANDED_COLLAPSIBLE_SELECTOR);
+    collapseAllBtn.style.display = hasExpanded ? 'flex' : 'none';
+}
+
+// --- AST_EXPORTS_START ---
+window.updateCollapseAllBtn = updateCollapseAllBtn;
 // --- AST_EXPORTS_END ---
 
 // --- forceScrollToBottomOnLoad.js ---

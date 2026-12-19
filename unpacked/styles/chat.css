@@ -25,9 +25,25 @@
     background: var(--bg-panel); color: var(--fg);
     font-size: 15px; cursor: pointer;
     border: 1px solid var(--border);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5); transition: background 0.15s ease, transform 0.15s ease;
+    transition: background 0.15s ease, transform 0.15s ease;
 }
 .jump-to-bottom-btn:hover { background: var(--bg-input); transform: translateY(-1px); }
+
+/* Collapse-all button: same look as the jump-to-bottom button, stacked above it.
+   Only shown when at least one chat collapsible (thought/tool box, tool group)
+   is currently expanded. Visibility is managed by updateCollapseAllBtn().
+   Geometry mirrors .jump-to-bottom-btn (+ modern-theme.css's 40px override);
+   modern-theme.css:322 restates the override for this selector too. */
+.collapse-all-btn {
+    position: absolute; bottom: 60px; right: 16px;
+    display: none; align-items: center; justify-content: center;
+    width: 38px; height: 38px; border-radius: 50%;
+    background: var(--bg-panel); color: var(--fg);
+    font-size: 15px; cursor: pointer;
+    border: 1px solid var(--border);
+    transition: background 0.15s ease, transform 0.15s ease;
+}
+.collapse-all-btn:hover { background: var(--bg-input); transform: translateY(-1px); }
 
 /* Prompt Rail (Scroll Gutter) */
 .prompt-rail {
@@ -121,7 +137,7 @@
     background: var(--bg-card, #181a22);
     border: 1px solid var(--border); border-radius: 12px;
     padding: 10px 14px 6px 16px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    box-shadow: none;
     box-sizing: border-box;
 }
 .chat-bubble {
@@ -141,7 +157,7 @@
     border: 1px solid var(--border);
     border-radius: 12px; padding: 18px 22px;
     color: var(--fg);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+    box-shadow: none;
     text-align: left;
     transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
@@ -149,17 +165,14 @@
 #chat > .log-entry.md-content.mode-plan,
 #chat > .log-entry.md-content[data-mode="plan"] {
     border-color: rgba(255, 157, 108, 0.45);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 157, 108, 0.15);
 }
 #chat > .log-entry.md-content.mode-ask,
 #chat > .log-entry.md-content[data-mode="ask"] {
     border-color: rgba(122, 168, 255, 0.45);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(122, 168, 255, 0.15);
 }
 #chat > .log-entry.md-content.mode-code,
 #chat > .log-entry.md-content[data-mode="code"] {
     border-color: rgba(62, 207, 142, 0.45);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(62, 207, 142, 0.15);
 }
 .log-entry { 
     margin-top: 0; margin-bottom: 0; white-space: pre-wrap;

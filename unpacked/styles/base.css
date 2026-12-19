@@ -187,10 +187,11 @@ body {
     color: var(--fg);
 }
 .header-crumb-sep {
-    color: rgba(255, 255, 255, 0.2);
+    color: rgba(255, 255, 255, 0.35);
     margin: 0 1px;
     user-select: none;
     font-size: 12px;
+    font-weight: 700;
 }
 .workspace-status-dot {
     width: 6px;
@@ -468,7 +469,7 @@ html.no-fsa #no-folder-btn-label::after { content: " (not supported in this brow
 .status-badge.mode-ask { background: var(--primary); }
 .status-token-metric {
     display: inline-flex; align-items: center; gap: 6px;
-    background: var(--bg-input); border: 1px solid var(--border);
+    background: transparent; border: none;
     border-radius: 3px; padding: 1px 8px; font-size: 11px;
     font-weight: 600; font-family: var(--font-mono);
     cursor: default; transition: all 0.15s ease;
