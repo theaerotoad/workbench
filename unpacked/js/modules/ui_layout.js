@@ -3196,7 +3196,7 @@ async function updateMarkdownPreview(filepath, content, opts = {}) {
     }
 
     const scrollPos = mdContainer.dataset.renderedPath === filepath ? mdContainer.scrollTop : 0;
-    mdContainer.innerHTML = `<div class="md-content">${window.formatMarkdownSnippet(latestContent, filepath, { wikiLinks: true })}</div>`;
+    mdContainer.innerHTML = `<div class="md-content">${window.formatMarkdownSnippet(latestContent, filepath, { wikiLinks: true, renderFrontmatter: true })}</div>`;
     mdContainer.dataset.renderedPath = filepath || '';
     mdContainer.dataset.renderedKey = renderKey;
     mdContainer.scrollTop = scrollPos;

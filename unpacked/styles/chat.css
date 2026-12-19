@@ -266,6 +266,14 @@
 }
 .md-content .md-table th { background: var(--bg-panel); color: var(--fg); font-weight: 700; }
 .md-content .md-table tr:nth-child(even) td { background: rgba(255, 255, 255, 0.015); }
+/* Frontmatter metadata table: compact, muted key column, no striping. */
+.md-content .md-frontmatter-table { margin: 0 0 14px 0; font-size: 0.88em; }
+.md-content .md-frontmatter-table th {
+    width: 1%; white-space: nowrap; vertical-align: top;
+    color: var(--dim); font-weight: 600; background: transparent;
+}
+.md-content .md-frontmatter-table td { vertical-align: top; }
+.md-content .md-frontmatter-table tr:nth-child(even) td { background: transparent; }
 .md-content .code-box { margin: 6px 0 10px 0; }
 .md-content .code-box:last-child { margin-bottom: 0; }
 

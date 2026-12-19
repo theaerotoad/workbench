@@ -554,10 +554,118 @@ function resolveRelativePath(baseFileOrDir, relPath, opts = {}) {
 window.resolveRelativePath = resolveRelativePath;
 // --- AST_EXPORTS_END ---
 
+// --- splitYamlArray.js ---
+// Split a YAML inline array value ("[a, b]" / '["[[x]]", y]') on top-level
+// commas, but do NOT split inside [[...]] wiki spans or quoted strings.
+// Strips the outer brackets and per-item quotes. Returns trimmed items.
+function splitYamlArray(value) {
+    let inner = String(value || '').trim();
+    // Strip the outer array brackets, but NOT when the value starts with "[["
+    // (a wiki span) — in that case the outer "[" is part of the first item.
+    if (inner.startsWith('[') && !inner.startsWith('[[')) inner = inner.slice(1);
+    if (inner.endsWith(']') && !inner.endsWith(']]')) inner = inner.slice(0, -1);
+    const items = [];
+    let cur = '';
+    let wikiDepth = 0;
+    let quote = null;
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (quote) {
+            cur += ch;
+            if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+        if (ch === '[' && inner[i + 1] === '[') { wikiDepth++; cur += '[['; i++; continue; }
+        if (ch === ']' && inner[i + 1] === ']' && wikiDepth > 0) { wikiDepth--; cur += ']]'; i++; continue; }
+        if (ch === ',' && wikiDepth === 0) {
+            items.push(cur.trim());
+            cur = '';
+            continue;
+        }
+        cur += ch;
+    }
+    if (cur.trim()) items.push(cur.trim());
+    return items.map(s => s.replace(/^['"]|['"]$/g, ''));
+}
+
+// --- renderFrontmatterTable.js ---
+// Parse a leading YAML frontmatter block (---\n...\n---) and render it as a
+// two-column key/value table. Values are passed through inlineMarkdown so wiki
+// links and ordinary links inside frontmatter become clickable anchors.
+// Returns { html, rest } where rest is the document body with the frontmatter
+// stripped, or null if no frontmatter block was found.
+function renderFrontmatterTable(text, basePath, opts) {
+    const m = String(text).match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*\r?\n?([\s\S]*)$/);
+    if (!m) return null;
+    const fmText = m[1];
+    const rest = m[2];
+
+    // Minimal YAML key/value parser: handles `key: value`, quoted strings,
+    // inline arrays `[a, b, c]`, and block scalars `>` / `|`. Not a full YAML
+    // parser — nested maps and lists of objects are rendered as raw text.
+    const entries = [];
+    const lines = fmText.split(/\r?\n/);
+    let currentKey = null;
+    let currentValue = [];
+    for (const line of lines) {
+        const kv = line.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
+        if (kv) {
+            if (currentKey !== null) entries.push([currentKey, currentValue.join(' ').trim()]);
+            currentKey = kv[1];
+            currentValue = kv[2] ? [kv[2]] : [];
+        } else if (currentKey !== null && /^\s+/.test(line)) {
+            currentValue.push(line.trim());
+        }
+    }
+    if (currentKey !== null) entries.push([currentKey, currentValue.join(' ').trim()]);
+
+    if (!entries.length) return null;   // empty frontmatter: skip the table
+
+    let table = '<table class="md-table md-frontmatter-table"><tbody>';
+    for (const [key, rawVal] of entries) {
+        let val = rawVal;
+        // Strip block-scalar indicators and surrounding quotes.
+        if (val.startsWith('>') || val.startsWith('|')) val = val.slice(1).trim();
+        val = val.replace(/^['"]|['"]$/g, '').trim();
+        // Inline YAML arrays ("[a, b]" / '["[[x]]", y]'): split into items
+        // respecting [[...]] spans and quoted strings, render each through
+        // inlineMarkdown (so links work), rejoin with ", ". The outer brackets
+        // are stripped by splitYamlArray itself (it handles the full "[...]").
+        if (/^\[.*\]$/.test(val)) {
+            const items = splitYamlArray(val);
+            const rendered = items.map(it => inlineMarkdown(it, basePath, opts)).join(', ');
+            table += `<tr><th>${escapeHTML(key)}</th><td>${rendered}</td></tr>`;
+            continue;
+        }
+        // Scalar values go through inlineMarkdown so links work.
+        const rendered = inlineMarkdown(val, basePath, opts);
+        table += `<tr><th>${escapeHTML(key)}</th><td>${rendered}</td></tr>`;
+    }
+    table += '</tbody></table>';
+    return { html: table, rest };
+}
+
+// --- AST_EXPORTS_START ---
+window.renderFrontmatterTable = renderFrontmatterTable;
+window.splitYamlArray = splitYamlArray;
+// --- AST_EXPORTS_END ---
+
 // --- formatMarkdownSnippet.js ---
 function formatMarkdownSnippet(text, basePath = "", opts = {}) {
     if (!text) return "";
-    const cleanText = String(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    let cleanText = String(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+    // Render leading YAML frontmatter as a table (GitHub-style) when present.
+    let frontmatterHtml = '';
+    if (opts && opts.renderFrontmatter) {
+        const fm = renderFrontmatterTable(cleanText, basePath, opts);
+        if (fm) {
+            frontmatterHtml = fm.html;
+            cleanText = fm.rest;
+        }
+    }
+
     let html = escapeHTML(cleanText);
 
     const codeBlocks = [];
@@ -779,7 +887,7 @@ function formatMarkdownSnippet(text, basePath = "", opts = {}) {
     html = html.replace(/\u0000CODEBLOCK(\d+)\u0000/g, (m, i) => codeBlocks[Number(i)]);
     html = html.replace(/\u0000MATH(\d+)\u0000/g, (m, i) => mathBlocks[Number(i)]);
 
-    return html;
+    return frontmatterHtml + html;
 }
 
 // --- AST_EXPORTS_START ---
@@ -897,8 +1005,10 @@ function _wikiRankLess(a, b) {
 function resolveWikiLinkTarget(rawTarget, basePath) {
     if (typeof rawTarget !== 'string') return null;
     const decoded = unescapeHTML(rawTarget).trim();
-    if (!decoded || _wikiIsExternalRef(decoded)) return null;
+    if (!decoded) return null;
 
+    // Strip #heading / :line suffixes FIRST: the raw "notes:42" would otherwise
+    // look like a URL scheme to _wikiIsExternalRef and be rejected.
     const ds = extractFileLinkTarget(decoded);
     const ref = (ds.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
     if (!ref || _wikiIsExternalRef(ref)) return null;
@@ -1022,85 +1132,156 @@ function inlineMarkdown(text, basePath = "", opts = {}) {
         return `\u0000MDTAG${idx}\u0000`;
     };
 
-    // Parse images: ![alt](url "title")
-    s = s.replace(_MD_IMAGE_RE, (m, alt, target) => {
-        const { url, title } = _parseMarkdownTarget(target);
-        if (!url) return m;
-        if (/^[\s\x00-\x1f]*javascript:/i.test(url)) return m;
+    // Ordinary image/link passes, parameterized over the input so the wiki pass
+    // can protect spans first and then re-run these on the remainder.
+    const applyImageLinkPasses = (input) => {
+        // Parse images: ![alt](url "title")
+        input = input.replace(_MD_IMAGE_RE, (m, alt, target) => {
+            const { url, title } = _parseMarkdownTarget(target);
+            if (!url) return m;
+            if (/^[\s\x00-\x1f]*javascript:/i.test(url)) return m;
 
-        const isWebOrData = /^(?:https?:|data:image\/|blob:|\/\/)/i.test(url);
-        const titleAttr = title ? ` title="${escapeHTML(title)}"` : '';
-        const altAttr = escapeHTML(unescapeHTML(alt || ''));
+            const isWebOrData = /^(?:https?:|data:image\/|blob:|\/\/)/i.test(url);
+            const titleAttr = title ? ` title="${escapeHTML(title)}"` : '';
+            const altAttr = escapeHTML(unescapeHTML(alt || ''));
 
-        if (isWebOrData) {
-            return stashTag(`<img class="md-image" src="${escapeHTML(url)}" alt="${altAttr}"${titleAttr} loading="lazy" referrerpolicy="no-referrer" onerror="this.classList.add('md-image-error');" />`);
-        } else {
-            const fileBase = basePath || '';
-            const resolvedPath = resolveRelativePath(fileBase, url);
-            const baseAttr = fileBase ? ` data-base-path="${escapeHTML(fileBase)}"` : '';
-            const resolvedAttr = resolvedPath ? ` data-resolved-path="${escapeHTML(resolvedPath)}"` : '';
-            const cachedUrl = (resolvedPath && typeof window.getCachedImageBlobUrl === 'function')
-                ? window.getCachedImageBlobUrl(resolvedPath)
-                : null;
-            if (cachedUrl) {
-                return stashTag(`<img class="md-image" src="${escapeHTML(cachedUrl)}" data-src="${escapeHTML(url)}"${resolvedAttr}${baseAttr} data-resolved="true" alt="${altAttr}"${titleAttr} loading="lazy" onerror="window.onMarkdownImageError && window.onMarkdownImageError(this)" />`);
+            if (isWebOrData) {
+                return stashTag(`<img class="md-image" src="${escapeHTML(url)}" alt="${altAttr}"${titleAttr} loading="lazy" referrerpolicy="no-referrer" onerror="this.classList.add('md-image-error');" />`);
+            } else {
+                const fileBase = basePath || '';
+                const resolvedPath = resolveRelativePath(fileBase, url);
+                const baseAttr = fileBase ? ` data-base-path="${escapeHTML(fileBase)}"` : '';
+                const resolvedAttr = resolvedPath ? ` data-resolved-path="${escapeHTML(resolvedPath)}"` : '';
+                const cachedUrl = (resolvedPath && typeof window.getCachedImageBlobUrl === 'function')
+                    ? window.getCachedImageBlobUrl(resolvedPath)
+                    : null;
+                if (cachedUrl) {
+                    return stashTag(`<img class="md-image" src="${escapeHTML(cachedUrl)}" data-src="${escapeHTML(url)}"${resolvedAttr}${baseAttr} data-resolved="true" alt="${altAttr}"${titleAttr} loading="lazy" onerror="window.onMarkdownImageError && window.onMarkdownImageError(this)" />`);
+                }
+                const placeholder = 'data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 1 1\'%3E%3C/svg%3E';
+                return stashTag(`<img class="md-image md-image-loading" src="${placeholder}" data-src="${escapeHTML(url)}"${resolvedAttr}${baseAttr} alt="${altAttr}"${titleAttr} loading="lazy" onerror="window.onMarkdownImageError && window.onMarkdownImageError(this)" />`);
             }
-            const placeholder = 'data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 1 1\'%3E%3C/svg%3E';
-            return stashTag(`<img class="md-image md-image-loading" src="${placeholder}" data-src="${escapeHTML(url)}"${resolvedAttr}${baseAttr} alt="${altAttr}"${titleAttr} loading="lazy" onerror="window.onMarkdownImageError && window.onMarkdownImageError(this)" />`);
-        }
-    });
+        });
 
-    // Links: [label](url "title") — external, in-doc anchor, OR workspace file.
-    s = s.replace(_MD_LINK_RE, (m, label, target) => {
-        const { url: rawUrl, title } = _parseMarkdownTarget(target);
-        if (!rawUrl) return m;
-        if (/^[\s\x00-\x1f]*javascript:/i.test(rawUrl)) return m;
+        // Links: [label](url "title") — external, in-doc anchor, OR workspace file.
+        input = input.replace(_MD_LINK_RE, (m, label, target) => {
+            const { url: rawUrl, title } = _parseMarkdownTarget(target);
+            if (!rawUrl) return m;
+            if (/^[\s\x00-\x1f]*javascript:/i.test(rawUrl)) return m;
 
-        const titleAttr = title ? ` title="${escapeHTML(title)}"` : '';
+            const titleAttr = title ? ` title="${escapeHTML(title)}"` : '';
 
-        // External / protocol links keep the previous behavior (open in new tab).
-        if (/^(?:https?:|mailto:|data:|\/\/)/i.test(rawUrl)) {
-            const openTag = `<a href="${escapeHTML(rawUrl)}" target="_blank" rel="noopener noreferrer" class="md-link"${titleAttr}>`;
+            // External / protocol links keep the previous behavior (open in new tab).
+            if (/^(?:https?:|mailto:|data:|\/\/)/i.test(rawUrl)) {
+                const openTag = `<a href="${escapeHTML(rawUrl)}" target="_blank" rel="noopener noreferrer" class="md-link"${titleAttr}>`;
+                return `${stashTag(openTag)}${label}${stashTag('</a>')}`;
+            }
+            // Pure in-document anchor.
+            if (rawUrl.startsWith('#')) {
+                const openTag = `<a href="${escapeHTML(rawUrl)}" class="md-link md-anchor"${titleAttr}>`;
+                return `${stashTag(openTag)}${label}${stashTag('</a>')}`;
+            }
+
+            // Deep-link target: file:12 / file:12-40 / file#L12 (go to line / top of range)
+            // or file#heading (go to heading in the rendered doc).
+            const ds = extractFileLinkTarget(rawUrl);
+            const url = ds.path;
+            const spec = ds.spec;
+            if (!url) return m;
+
+            // Workspace file link (resolve relative to the rendered doc's folder).
+            const resolved = resolveRelativePath(basePath, url, { alreadyCleaned: true });
+            const filePath = resolved || url;
+            const hrefAttr = escapeHTML(encodeURI(filePath));
+            const rawAttr = escapeHTML(url);
+            const resAttr = escapeHTML(filePath);
+            let specAttr = '';
+            if (spec) {
+                const sp = escapeHTML(JSON.stringify({ type: spec.type, value: spec.value }));
+                specAttr = ` data-target="${sp}"`;
+            }
+            const openTag = `<a href="${hrefAttr}" class="md-link md-file-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}"${specAttr}${titleAttr}>`;
             return `${stashTag(openTag)}${label}${stashTag('</a>')}`;
-        }
-        // Pure in-document anchor.
-        if (rawUrl.startsWith('#')) {
-            const openTag = `<a href="${escapeHTML(rawUrl)}" class="md-link md-anchor"${titleAttr}>`;
-            return `${stashTag(openTag)}${label}${stashTag('</a>')}`;
-        }
-
-        // Deep-link target: file:12 / file:12-40 / file#L12 (go to line / top of range)
-        // or file#heading (go to heading in the rendered doc).
-        const ds = extractFileLinkTarget(rawUrl);
-        const url = ds.path;
-        const spec = ds.spec;
-        if (!url) return m;
-
-        // Workspace file link (resolve relative to the rendered doc's folder).
-        const resolved = resolveRelativePath(basePath, url, { alreadyCleaned: true });
-        const filePath = resolved || url;
-        const hrefAttr = escapeHTML(encodeURI(filePath));
-        const rawAttr = escapeHTML(url);
-        const resAttr = escapeHTML(filePath);
-        let specAttr = '';
-        if (spec) {
-            const sp = escapeHTML(JSON.stringify({ type: spec.type, value: spec.value }));
-            specAttr = ` data-target="${sp}"`;
-        }
-        const openTag = `<a href="${hrefAttr}" class="md-link md-file-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}"${specAttr}${titleAttr}>`;
-        return `${stashTag(openTag)}${label}${stashTag('</a>')}`;
-    });
+        });
+        return input;
+    };
 
     // Wiki links: [[target]] / [[target|label]] — only when opted in (Markdown
     // file preview). Code fences/spans are already stashed by formatMarkdownSnippet().
     if (opts && opts.wikiLinks) {
-        s = s.replace(/\[\[([^\[\]\n]*)\]\]/g, (m, inner) => {
+        // Protected-span scanner: wiki text that is part of an ordinary
+        // link/image construct (a label such as [see [[Note]]](other.md), or a
+        // trailing target such as [[Note]](other.md)) is left literal so the
+        // link/image passes below can handle the whole construct without
+        // nesting anchors. Standalone [[...]] occurrences become wiki anchors
+        // here, before the ordinary link pass runs.
+        const WIKI_RE = /\[\[([^\[\]\n]*)\]\]/g;
+        const segments = [];   // { text, wiki } — wiki segments hold converted anchors
+        let pos = 0;
+        let match;
+        WIKI_RE.lastIndex = 0;
+        while ((match = WIKI_RE.exec(s)) !== null) {
+            const inner = match[1];
+            const before = s.slice(pos, match.index);
+            const after = s.slice(match.index + match[0].length);
+
             const pipeIdx = inner.indexOf('|');
             const rawTarget = (pipeIdx === -1 ? inner : inner.slice(0, pipeIdx)).trim();
             const rawLabel = pipeIdx === -1 ? '' : inner.slice(pipeIdx + 1).trim();
-            if (!rawTarget) return m;
+
+            // Part of an ordinary link/image construct? The construct may span
+            // text before the wiki span (its label) and/or a "(target)" after
+            // it. Protect the wiki span when the preceding text opens an
+            // UNCLOSED link/image label (a lone unmatched "[" or "!" that the
+            // ordinary link/image pass could later complete, e.g.
+            // "[see [[Note]]](other.md)"), or when a "(target)" directly follows
+            // (e.g. "[[Note]](other.md)"). Prose like "[[Note]] and [[Other]]"
+            // has no unmatched bracket before the span, so it still converts.
+            let protectedSpan = false;
+            if (before) {
+                const trimmedBefore = before.replace(/\s+$/, '');
+                // Scan backward for an UNCLOSED link/image label opener. A
+                // trailing ")" (end of a completed "](target)") or a matched "]"
+                // means the preceding construct is finished prose, so stop —
+                // e.g. "![alt](img.png) and [[Note]]" must still convert.
+                let depth = 0;
+                let stopped = false;
+                for (let i = trimmedBefore.length - 1; i >= 0 && !stopped; i--) {
+                    const ch = trimmedBefore[i];
+                    if (ch === ')') { stopped = true; continue; }   // completed construct ends the text
+                    if (ch === ']') { depth++; continue; }
+                    if (ch === '[') {
+                        if (depth === 0) { protectedSpan = true; }
+                        else { depth--; }
+                        stopped = true;
+                    }
+                }
+            }
+            if (!protectedSpan && after) {
+                // Only a DIRECTLY-ATTACHED "(target)" (no whitespace) completes
+                // a [[Note]](target) construct. Whitespace before the paren is
+                // prose — e.g. the citation style "[[bastani-2025]] (p. 5)" —
+                // and must not suppress conversion.
+                if (after.startsWith('(')) protectedSpan = true;
+            }
+
+            if (protectedSpan || !rawTarget) {
+                // Leave literal: append as plain text for the link/image passes.
+                if (match.index > pos) segments.push({ text: s.slice(pos, match.index), wiki: false });
+                segments.push({ text: match[0], wiki: false });
+                pos = match.index + match[0].length;
+                continue;
+            }
+
             const resolved = resolveWikiLinkTarget(rawTarget, basePath);
-            if (!resolved) return m;   // unresolved: keep the wiki text literal
+            if (!resolved) {
+                // Unresolved: keep the wiki text literal.
+                if (match.index > pos) segments.push({ text: s.slice(pos, match.index), wiki: false });
+                segments.push({ text: match[0], wiki: false });
+                pos = match.index + match[0].length;
+                continue;
+            }
+
             const filePath = resolved.path;
             const spec = resolved.spec;
             const hrefAttr = escapeHTML(encodeURI(filePath));
@@ -1111,11 +1292,21 @@ function inlineMarkdown(text, basePath = "", opts = {}) {
                 const sp = escapeHTML(JSON.stringify({ type: spec.type, value: spec.value }));
                 specAttr = ` data-target="${sp}"`;
             }
-            // Generated tags are stashed, so a following "(other.md)" from
-            // [[Note]](other.md) can never nest into the anchor.
-            return stashTag(`<a href="${hrefAttr}" class="md-link md-file-link md-wiki-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}" data-wiki-link="true"${specAttr}>`)
+            // Generated tags are stashed, so emphasis rules cannot corrupt them.
+            const anchor = stashTag(`<a href="${hrefAttr}" class="md-link md-file-link md-wiki-link" data-file-path="${resAttr}" data-raw-path="${rawAttr}" data-wiki-link="true"${specAttr}>`)
                 + escapeHTML(rawLabel || rawTarget) + stashTag('</a>');
-        });
+
+            if (match.index > pos) segments.push({ text: s.slice(pos, match.index), wiki: false });
+            segments.push({ text: anchor, wiki: true });
+            pos = match.index + match[0].length;
+        }
+        if (pos < s.length) segments.push({ text: s.slice(pos), wiki: false });
+
+        // Rebuild: run the ordinary image/link passes over the plain segments
+        // only, then join with the already-converted wiki anchors.
+        s = segments.map(seg => (seg.wiki ? seg.text : applyImageLinkPasses(seg.text))).join('');
+    } else {
+        s = applyImageLinkPasses(s);
     }
 
     s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');

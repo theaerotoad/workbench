@@ -39,10 +39,10 @@ class TestPreviewOptIn(unittest.TestCase):
             "// --- AST_EXPORTS_START ---\nwindow.updateMarkdownPreview",
         )
         self.assertIn(
-            "window.formatMarkdownSnippet(latestContent, filepath, { wikiLinks: true })",
+            "window.formatMarkdownSnippet(latestContent, filepath, { wikiLinks: true, renderFrontmatter: true })",
             snippet,
             "updateMarkdownPreview must pass the current file path as basePath and "
-            "opt in to wiki links",
+            "opt in to wiki links and frontmatter rendering",
         )
 
     def test_format_markdown_snippet_threads_opts_to_inline_markdown(self):
@@ -72,8 +72,12 @@ class TestWikiRendering(unittest.TestCase):
         self.assertIn('data-wiki-link="true"', snippet)
         self.assertIn("data-file-path=", snippet)
         self.assertIn("data-raw-path=", snippet)
-        # Unresolved targets must stay literal.
-        self.assertIn("if (!resolved) return m;", snippet)
+        # Unresolved targets must stay literal (protected-span scanner pushes
+        # the raw match back as a plain segment).
+        self.assertIn("if (!resolved) {", snippet)
+        self.assertIn("segments.push({ text: match[0], wiki: false });", snippet)
+        # Wiki text inside ordinary link/image constructs is protected.
+        self.assertIn("protectedSpan", snippet)
 
     def test_resolver_is_exported_and_synchronous(self):
         src = _read(CHAT_RENDER)
@@ -137,6 +141,47 @@ class TestCurrentTabNavigation(unittest.TestCase):
         confirm_at = snippet.index("await confirmDiscardOrSave(current)")
         replace_release_at = snippet.index("releaseTabResources(current)", confirm_at)
         self.assertLess(confirm_at, replace_release_at)
+
+
+class TestFrontmatterRendering(unittest.TestCase):
+    def test_frontmatter_table_is_exported_and_opt_in(self):
+        src = _read(CHAT_RENDER)
+        self.assertIn("function renderFrontmatterTable(", src)
+        self.assertIn("window.renderFrontmatterTable = renderFrontmatterTable;", src)
+        self.assertIn("function splitYamlArray(", src)
+        snippet = _slice_between(
+            src,
+            "function formatMarkdownSnippet(",
+            "// --- AST_EXPORTS_START ---\nwindow.formatMarkdownSnippet",
+        )
+        # Frontmatter rendering is opt-in via opts.renderFrontmatter.
+        self.assertIn("opts.renderFrontmatter", snippet)
+        # The table is prepended to the body output.
+        self.assertIn("return frontmatterHtml + html;", snippet)
+
+    def test_frontmatter_values_render_links(self):
+        src = _read(CHAT_RENDER)
+        snippet = _slice_between(
+            src,
+            "function renderFrontmatterTable(",
+            "// --- AST_EXPORTS_START ---\nwindow.renderFrontmatterTable",
+        )
+        # Values (and array items) go through inlineMarkdown so links work.
+        self.assertIn("inlineMarkdown(it, basePath, opts)", snippet)
+        self.assertIn("inlineMarkdown(val, basePath, opts)", snippet)
+        # The frontmatter block is stripped from the body.
+        self.assertIn("rest", snippet)
+
+    def test_split_yaml_array_respects_wiki_spans(self):
+        src = _read(CHAT_RENDER)
+        snippet = _slice_between(
+            src,
+            "function splitYamlArray(",
+            "// --- renderFrontmatterTable.js ---",
+        )
+        # Must not split inside [[...]] or quoted strings.
+        self.assertIn("wikiDepth", snippet)
+        self.assertIn("quote", snippet)
 
 
 class TestSharedCleanup(unittest.TestCase):

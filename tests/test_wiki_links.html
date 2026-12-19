@@ -64,6 +64,7 @@ window.registry.meta = {
     'docs':                 { kind: 'directory', isBinary: false },
     'ghost.md':             { kind: 'file', isBinary: false, virtual: true },
     'concepts/Skill_Acquisition_vs_Productivity.md': { kind: 'file', isBinary: false },
+    'bastani-2025.md': { kind: 'file', isBinary: false },
 };
 
 // ---- Stub the navigation APIs the delegated listener calls ----
@@ -105,20 +106,26 @@ function assertEqual(actual, expected, msg) {
 const mdContainer = document.getElementById('markdown-preview-container');
 
 // Render markdown into the real fixture container and return its DOM.
-function render(src, basePath = 'docs/guide.md', opts = { wikiLinks: true }) {
+// NOTE: the no-opt-in variant must OMIT the third argument entirely — passing
+// undefined explicitly still triggers formatMarkdownSnippet's default parameter
+// (opts = { wikiLinks: true }), which would silently opt in.
+function render(src, basePath = 'docs/guide.md', opts = { wikiLinks: true, renderFrontmatter: true }) {
     mdContainer.innerHTML = `<div class="md-content">${window.formatMarkdownSnippet(src, basePath, opts)}</div>`;
     return mdContainer;
 }
 function renderNoOptIn(src, basePath = 'docs/guide.md') {
-    return render(src, basePath, undefined);
+    mdContainer.innerHTML = `<div class="md-content">${window.formatMarkdownSnippet(src, basePath)}</div>`;
+    return mdContainer;
 }
 
 // ---- Resolver-level checks ----
 check('resolver: bare name infers .md in the current directory', () => {
     assertEqual(window.resolveWikiLinkTarget('notes', 'docs/guide.md'), { path: 'docs/notes.md', spec: '' });
 });
-check('resolver: prefers .md when several suffixes match', () => {
-    assertEqual(window.resolveWikiLinkTarget('guide', 'README.md'), { path: 'docs/guide.md', spec: '' });
+check('resolver: same-directory match beats a nested one regardless of suffix', () => {
+    // 'guide' matches docs/guide.md (nested, tier 2) and guide.markdown (same dir, tier 0).
+    // Same directory wins, so this is NOT a suffix tie — the .markdown file resolves.
+    assertEqual(window.resolveWikiLinkTarget('guide', 'README.md'), { path: 'guide.markdown', spec: '' });
 });
 check('resolver: non-markdown suffix (.markdown) resolves when .md is absent', () => {
     assertEqual(window.resolveWikiLinkTarget('guide', 'manual.md'), { path: 'guide.markdown', spec: '' });
@@ -170,11 +177,19 @@ check('resolver: missing target returns null (stays literal)', () => {
     assertEqual(window.resolveWikiLinkTarget('Nowhere', 'docs/guide.md'), null);
 });
 check('resolver: tie at the best rank returns null', () => {
-    window.registry.meta['docs/notes2.md'] = { kind: 'file', isBinary: false };
+    // Two files with the SAME basename in the SAME directory cannot exist on a
+    // real filesystem, so a same-directory tie is untestable. The reachable
+    // tie is two equally-ranked candidates in different folders: 'Note' from
+    // base 'a/b/c.md' matches both 'a/x/Note.md' and 'a/y/Note.md' (same
+    // ancestor distance, depth, and lexicographic tie-break input), which must
+    // stay literal rather than pick one arbitrarily.
+    window.registry.meta['a/x/Note.md'] = { kind: 'file', isBinary: false };
+    window.registry.meta['a/y/Note.md'] = { kind: 'file', isBinary: false };
     try {
-        assertEqual(window.resolveWikiLinkTarget('notes', 'docs/guide.md'), null);
+        assertEqual(window.resolveWikiLinkTarget('Note', 'a/b/c.md'), null);
     } finally {
-        delete window.registry.meta['docs/notes2.md'];
+        delete window.registry.meta['a/x/Note.md'];
+        delete window.registry.meta['a/y/Note.md'];
     }
 });
 check('resolver: heading and line specs survive resolution', () => {
@@ -217,22 +232,46 @@ check('render: wiki text inside code spans and fences stays untouched', () => {
     const c = render('Use `[[notes]]` literally.\n\n```\n[[notes]]\n```\nReal [[notes]] link.');
     const anchors = c.querySelectorAll('a.md-wiki-link');
     assertEqual(anchors.length, 1, 'only the prose occurrence becomes a link');
-    const code = Array.from(c.querySelectorAll('code')).map(el => el.textContent);
-    assert(code.includes('[[notes]]'), 'inline/fenced code must keep the literal wiki text');
+    // Inline code is a <code> element; a fenced block is rendered inside
+    // .code-box-content pre code (the same element, different wrapper).
+    const inlineCode = c.querySelector('span.md-inline-code');
+    assert(inlineCode && inlineCode.textContent === '[[notes]]', 'inline code must keep the literal wiki text');
+    const fencedCode = c.querySelector('.code-box-content code');
+    assert(fencedCode && fencedCode.textContent.includes('[[notes]]'), 'fenced code must keep the literal wiki text');
+    // The fenced block must not contain a rendered anchor.
+    assert(!c.querySelector('.code-box a'), 'no anchor may appear inside a code fence');
 });
-check('render: wiki-looking text inside ordinary link labels is not nested', () => {
+check('render: wiki-looking text inside ordinary link labels stays literal', () => {
     const c = render('[see [[notes]]](other.md)');
     const allAnchors = c.querySelectorAll('a');
-    assertEqual(allAnchors.length, 1, 'must be exactly one anchor');
-    assert(!c.querySelector('a a, a.md-wiki-link'), 'no wiki anchor may nest inside the link label');
+    assertEqual(allAnchors.length, 0, 'the whole construct stays literal — no anchors');
+    assert(c.textContent.includes('[see [[notes]]](other.md)'), 'literal text preserved');
 });
-check('render: [[Note]](other.md) never becomes a nested anchor', () => {
+check('render: wiki-looking text inside image labels stays literal', () => {
+    const c = render('![see [[notes]]](img.png)');
+    assertEqual(c.querySelectorAll('a').length, 0, 'no anchors inside an image label');
+    assert(c.textContent.includes('[[notes]]'), 'literal text preserved');
+});
+check('render: completed link/image before a wiki link does not suppress it', () => {
+    const c = render('![alt](img.png) and [[notes]] plus [done](notes.md)');
+    assertEqual(c.querySelectorAll('a.md-wiki-link').length, 1, 'the standalone wiki link still converts');
+    assertEqual(c.querySelectorAll('img.md-image').length, 1, 'the image still renders');
+    assert(c.querySelector('a.md-file-link:not(.md-wiki-link)'), 'the ordinary link still converts');
+});
+check('render: citations like [[bastani-2025]] (p. 5) still resolve (regression)', () => {
+    // The protected-span scanner must only treat a DIRECTLY-ATTACHED "(target)"
+    // as an ordinary link construct. A space-separated citation paren is prose.
+    const c = render('Work [[bastani-2025]] (p. 2, §1; p. 6). More [[bastani-2025]] (p. 5).');
+    const anchors = c.querySelectorAll('a.md-wiki-link');
+    assertEqual(anchors.length, 2, 'both citations resolve');
+    assertEqual(anchors[0].getAttribute('data-file-path'), 'bastani-2025.md');
+    assert(!c.textContent.includes('[[bastani-2025]]'), 'no literal wiki text left');
+});
+check('render: [[Note]](other.md) stays literal (trailing target makes it an ordinary construct)', () => {
     const c = render('[[notes]](docs/sub/deep.md)');
     const allAnchors = c.querySelectorAll('a');
-    assertEqual(allAnchors.length, 1, 'must be exactly one anchor');
-    const a = allAnchors[0];
-    assert(a.classList.contains('md-wiki-link'), 'the wiki link wins; the trailing target is inert');
-    assertEqual(a.getAttribute('data-file-path'), 'docs/notes.md');
+    assertEqual(allAnchors.length, 0, 'the whole construct stays literal — no anchors');
+    assert(c.textContent.includes('[[notes]](docs/sub/deep.md)'), 'literal text preserved');
 });
 check('render: HTML around wiki links stays escaped', () => {
     const c = render('Raw <img src=x onerror=alert(1)> and [[notes]].');
@@ -252,6 +291,61 @@ check('render: without the wikiLinks opt-in, [[...]] stays literal', () => {
     const c = renderNoOptIn('See [[notes]].');
     assert(!c.querySelector('a'), 'no opt-in: no anchors');
     assert(c.textContent.includes('[[notes]]'), 'no opt-in: literal text');
+});
+
+// ---- Frontmatter rendering checks ----
+check('frontmatter: leading --- block renders as a key/value table', () => {
+    const c = render('---\ntype: concept\nconfidence: medium\n---\n\n# Title\n\nBody text.');
+    const table = c.querySelector('table.md-frontmatter-table');
+    assert(table, 'expected a frontmatter table');
+    const keys = Array.from(table.querySelectorAll('th')).map(th => th.textContent);
+    assertEqual(keys, ['type', 'confidence']);
+    const vals = Array.from(table.querySelectorAll('td')).map(td => td.textContent);
+    assertEqual(vals, ['concept', 'medium']);
+    // The frontmatter must NOT also render as <hr> + raw text in the body.
+    assert(!c.textContent.includes('type: concept'), 'raw frontmatter text must be stripped');
+    assertEqual(c.querySelectorAll('hr').length, 0, 'no <hr> artifacts from the --- delimiters');
+});
+check('frontmatter: wiki links inside values become anchors', () => {
+    const c = render('---\nsources: ["[[notes]]"]\nrelated: [[notes|My Notes]]\n---\n\nBody.');
+    const table = c.querySelector('table.md-frontmatter-table');
+    assert(table, 'expected a frontmatter table');
+    const anchors = table.querySelectorAll('a.md-wiki-link');
+    assertEqual(anchors.length, 2, 'both wiki links in frontmatter resolve');
+    assertEqual(anchors[0].getAttribute('data-file-path'), 'docs/notes.md');
+    assertEqual(anchors[1].textContent, 'My Notes');
+});
+check('frontmatter: inline arrays are split on top-level commas only', () => {
+    const c = render('---\ntags: [mechanism, skill-acquisition, crutch]\nquoted: ["a, b", "c"]\n---\n\nBody.');
+    const table = c.querySelector('table.md-frontmatter-table');
+    const rows = Array.from(table.querySelectorAll('tr'));
+    assertEqual(rows.length, 2);
+    // "a, b" must stay one item, not split into "a" and "b".
+    assert(rows[1].querySelector('td').textContent.includes('a, b'), 'quoted comma kept intact');
+});
+check('frontmatter: ordinary links inside values render too', () => {
+    const c = render('---\nsee: [docs](notes.md)\n---\n\nBody.');
+    const table = c.querySelector('table.md-frontmatter-table');
+    const a = table.querySelector('a.md-file-link');
+    assert(a, 'ordinary link inside frontmatter value should render');
+    assertEqual(a.getAttribute('data-file-path'), 'docs/notes.md');
+});
+check('frontmatter: without the opt-in, --- block renders as before (hr + text)', () => {
+    // renderNoOptIn omits the third argument entirely.
+    const c = renderNoOptIn('---\ntype: concept\n---\n\n# Title');
+    assert(!c.querySelector('table.md-frontmatter-table'), 'no frontmatter table without opt-in');
+    assert(c.textContent.includes('type: concept'), 'raw frontmatter text still present');
+});
+check('frontmatter: documents without frontmatter are unaffected', () => {
+    const c = render('# Just a heading\n\nSee [[notes]].');
+    assert(!c.querySelector('table.md-frontmatter-table'), 'no table for a body-only document');
+    assert(c.querySelector('a.md-wiki-link'), 'wiki links still work');
+});
+check('frontmatter: unresolved wiki links in values stay literal', () => {
+    const c = render('---\nsources: ["[[Nowhere]]"]\n---\n\nBody.');
+    const table = c.querySelector('table.md-frontmatter-table');
+    assert(!table.querySelector('a'), 'unresolved wiki link stays literal');
+    assert(table.textContent.includes('[[Nowhere]]'), 'literal text preserved');
 });
 
 // ---- Click routing checks (real delegated listener) ----
