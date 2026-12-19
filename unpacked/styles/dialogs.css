@@ -110,13 +110,13 @@
 /* Workspaces Switcher Popover */
 #workspaces-popover-overlay {
     display: none; position: absolute; top: 0; left: 0;
-    right: 0; bottom: 0; background: rgba(0, 0, 0, 0.55); z-index: 100;
+    right: 0; bottom: 0; background: transparent; z-index: 100;
 }
 #workspaces-popover {
     position: absolute; top: 56px; left: 80px;
     transform: none; background: var(--bg-panel);
     border: 1px solid var(--border-highlight); border-radius: 8px;
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.85);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     padding: 8px; width: min(380px, calc(100vw - 16px)); max-height: 440px;
     display: flex; flex-direction: column;
     box-sizing: border-box;
@@ -309,14 +309,14 @@
 
 #sessions-popover-overlay {
     display: none; position: absolute; top: 0; left: 0;
-    right: 0; bottom: 0; background: rgba(0, 0, 0, 0.55); z-index: 100;
+    right: 0; bottom: 0; background: transparent; z-index: 100;
 }
 #sessions-popover {
     display: flex; flex-direction: column;
     position: absolute; top: 56px; left: 50%;
     transform: none; background: var(--bg-panel);
     border: 1px solid var(--border-highlight); border-radius: 8px;
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.85);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     padding: 8px; width: min(420px, calc(100vw - 16px)); max-height: 420px;
     box-sizing: border-box;
     z-index: 101; animation: popoverFadeIn 0.12s ease-out;

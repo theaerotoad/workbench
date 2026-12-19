@@ -150,7 +150,7 @@ body:has(#no-folder-overlay:not(.hidden)) #btn-sidebar-settings {
 #explorer-io-menu {
     display: none; position: fixed; background: var(--bg-panel);
     border: 1px solid var(--border-highlight); border-radius: 4px;
-    box-shadow: 0 10px 30px rgba(0,0,0,0.85); padding: 5px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.35); padding: 5px;
     min-width: 190px; max-width: 240px; z-index: 200;
 }
 #explorer-io-menu.open { display: block; }
@@ -163,7 +163,7 @@ body:has(#no-folder-overlay:not(.hidden)) #btn-sidebar-settings {
 #explorer-context-menu {
     display: none; position: fixed; background: var(--bg-panel);
     border: 1px solid var(--border-highlight); border-radius: 4px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.85);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     padding: 5px; min-width: 170px; z-index: 200;
     /* Safety net for very short windows: showContextMenu() clamps the menu to
        the viewport, but if it still can't fit, scroll instead of clipping. */

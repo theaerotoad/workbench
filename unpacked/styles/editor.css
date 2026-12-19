@@ -199,7 +199,7 @@ body.split-view-active .editor-tab[data-tab-id="chat"] {
     background: var(--bg-panel, #151517);
     border: 1px solid var(--border-highlight);
     border-radius: 6px;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     overflow: hidden;
     user-select: none;
 }

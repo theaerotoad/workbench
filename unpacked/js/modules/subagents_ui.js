@@ -398,7 +398,7 @@ function onSubagentToolGroupStart(sa, turnUi, count) {
     grp.innerHTML = `
         <div class="tool-group-header">
             <span class="icon icon-chevron">expand_more</span>
-            <span class="tool-group-result-icon" title="Running..."></span>
+            <span class="icon tool-group-result-icon" title="Running..."></span>
             <span class="tool-badge">tools</span>
             <span class="tool-summary">${count} read tool calls</span>
         </div>

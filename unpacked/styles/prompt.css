@@ -182,7 +182,7 @@
     bottom: calc(100% + 6px); right: 0;
     width: 160px;
     background: var(--bg-secondary); border: 1px solid var(--border-highlight);
-    border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,0.35);
     flex-direction: column; overflow: hidden;
 }
 /* Compact top row when the chat pane itself is constrained (e.g. both sidebars
@@ -237,7 +237,7 @@
     bottom: calc(100% + 6px); right: 0;
     width: 360px; max-height: 360px;
     background: var(--bg-secondary); border: 1px solid var(--border-highlight);
-    border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,0.35);
     flex-direction: column; overflow: hidden;
 }
 #model-select-search-wrap { display: flex; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
@@ -345,7 +345,7 @@
     display: flex; flex-direction: column; gap: 2px;
     background: var(--bg-panel); border: 1px solid var(--border-highlight);
     border-radius: 8px; padding: 4px; z-index: 1000;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+    box-shadow: 0 4px 14px rgba(0,0,0,0.35);
     min-width: 140px;
 }
 .attach-menu-item {
@@ -386,7 +386,7 @@
     display: none; position: absolute; bottom: 100%;
     left: 14px; margin-bottom: 6px; background: var(--bg-panel);
     border: 1px solid var(--border-highlight); border-radius: 8px;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.9);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     max-height: 250px; overflow-y: auto;
     width: 520px; max-width: 90vw; z-index: 100; padding-right: 4px;
     scrollbar-gutter: stable;
@@ -434,7 +434,7 @@
 #model-picker-dropdown {
     display: none; position: fixed; background: var(--bg-panel);
     border: 1px solid var(--border-highlight); border-radius: 8px;
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.9);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     width: 380px; max-height: 420px; z-index: 1101;
     overflow: hidden; flex-direction: column;
 }

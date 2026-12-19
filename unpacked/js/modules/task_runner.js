@@ -638,7 +638,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                     toolGroupContainer.innerHTML = `
                         <div class="tool-group-header">
                             <span class="icon icon-chevron">expand_more</span>
-                            <span class="tool-group-result-icon" title="Running..."></span>
+                            <span class="icon tool-group-result-icon" title="Running..."></span>
                             <span class="tool-badge">tools</span>
                             <span class="tool-summary">${toolCalls.length} tool calls</span>
                         </div>
