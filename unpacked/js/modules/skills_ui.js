@@ -9,6 +9,7 @@
     let _remoteSkills = null;          // null = not loaded yet; [] = loaded, none found
     let _catalogError = '';
     let _importState = null;           // null = not loaded; else { skillName: sha256hex }
+    let _skillsSourceInfo = null;      // parseSkillsSource() result for the current location
 
     const $ = (id) => document.getElementById(id);
 
@@ -20,6 +21,52 @@
             '"': '&quot;',
             "'": '&#39;'
         }[c]));
+    }
+
+    // --- Skills source (server /api/skills, GitHub repo, or any URL) ---
+    // Mirrors parseToolsSource() in github.js: GitHub web URLs, direct API
+    // URLs, "owner/repo@branch" shorthands, and server endpoints. A server
+    // source serves the same { enabled, skills } JSON shape as /api/skills,
+    // with files at "<base>/file?dir=…&path=…".
+    function getSkillsBrowseLocation() {
+        const input = $('skills-browse-location');
+        if (input && input.value.trim()) return input.value.trim();
+        const saved = localStorage.getItem('skills_browse_location');
+        if (saved && saved.trim()) return saved.trim();
+        return (typeof window.DEFAULT_SKILLS_SOURCE !== 'undefined' ? window.DEFAULT_SKILLS_SOURCE : '/api/skills');
+    }
+
+    function parseSkillsSource(sourceStr) {
+        let src = (sourceStr || '').trim();
+        if (!src) {
+            src = (typeof window.DEFAULT_SKILLS_SOURCE !== 'undefined' ? window.DEFAULT_SKILLS_SOURCE : '/api/skills');
+        }
+        const ghHttpMatch = src.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([^\/]+)\/([^\/]+?)(?:\/(?:tree|blob)\/([^\/]+)(?:\/(.*))?)?$/i);
+        if (ghHttpMatch) {
+            return skillsGithubSource(ghHttpMatch[1], ghHttpMatch[2].replace(/\.git$/i, ''), ghHttpMatch[3], ghHttpMatch[4]);
+        }
+        if (/^https?:\/\/api\.github\.com\/repos\//i.test(src)) {
+            return { type: 'github', label: src, apiUrl: src, owner: '', repo: '', branch: '', basePath: '' };
+        }
+        const isUrl = /^https?:\/\//i.test(src);
+        const isPath = src.startsWith('/') || src.startsWith('.') || src.includes('\\');
+        if (!isUrl && !isPath) {
+            const ghShortMatch = src.match(/^([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+?)(?:@([a-zA-Z0-9_.-]+))?(?:\/(.*))?$/);
+            if (ghShortMatch) {
+                return skillsGithubSource(ghShortMatch[1], ghShortMatch[2], ghShortMatch[3], ghShortMatch[4]);
+            }
+        }
+        return { type: 'server', label: src, url: src };
+    }
+
+    function skillsGithubSource(owner, repo, branch, path) {
+        const branchName = branch || (typeof window.GITHUB_TOOLS_BRANCH !== 'undefined' ? window.GITHUB_TOOLS_BRANCH : 'main');
+        const basePath = (path || '').replace(/^\/+|\/+$/g, '');
+        const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${basePath ? encodeURIComponent(basePath).replace(/%2F/g, '/') : ''}?ref=${encodeURIComponent(branchName)}`;
+        return {
+            type: 'github', label: `${owner}/${repo}${basePath ? '/' + basePath : ''} (${branchName})`,
+            apiUrl, owner, repo, branch: branchName, basePath
+        };
     }
 
     // --- Import state persistence (per workspace) ---
@@ -90,22 +137,17 @@
         _catalogError = '';
         const refreshBtn = $('skills-refresh');
         if (refreshBtn) refreshBtn.classList.add('spinning');
+        const sourceInfo = parseSkillsSource(getSkillsBrowseLocation());
+        _skillsSourceInfo = sourceInfo;
         if (listEl && _remoteSkills === null) {
             listEl.innerHTML = '<div class="ct-empty-note">Loading skills catalog…</div>';
         }
         try {
-            const resp = await fetch('/api/skills', { cache: 'no-store' });
-            if (!resp.ok) throw new Error(`Server responded ${resp.status}`);
-            const data = await resp.json();
-            if (!data || data.enabled === false) {
-                _remoteSkills = [];
-                _catalogDisabled = true;
-            } else {
-                _catalogDisabled = false;
-                _remoteSkills = (Array.isArray(data.skills) ? data.skills : []).sort(
-                    (a, b) => String(a.name).localeCompare(String(b.name))
-                );
-            }
+            _remoteSkills = sourceInfo.type === 'github'
+                ? await loadGithubSkillsCatalog(sourceInfo)
+                : await loadServerSkillsCatalog(sourceInfo.url);
+            _catalogDisabled = false;
+            _remoteSkills.sort((a, b) => String(a.name).localeCompare(String(b.name)));
             // Pre-fetch remote SKILL.md hashes so badges can show "Update available".
             for (const entry of _remoteSkills) {
                 try {
@@ -124,10 +166,123 @@
         }
     }
 
+    // Server source: the { enabled, skills } JSON shape served by /api/skills
+    // (or any endpoint serving the same shape at a custom base URL).
+    async function loadServerSkillsCatalog(url) {
+        const resp = await fetch(url, { cache: 'no-store' });
+        if (!resp.ok) throw new Error(`Server responded ${resp.status}`);
+        const data = await resp.json();
+        if (!data || data.enabled === false) {
+            _catalogDisabled = true;
+            return [];
+        }
+        return Array.isArray(data.skills) ? data.skills : [];
+    }
+
+    // GitHub source: walk the repo tree recursively, keep directories that
+    // contain a SKILL.md, and read name/description from its frontmatter.
+    async function loadGithubSkillsCatalog(sourceInfo) {
+        const skills = [];
+        // Walk one level below the base path only: a skill is a directory
+        // containing a SKILL.md, and its subdirectories are part of the skill
+        // (not separate skills), so once a SKILL.md is found we list that
+        // directory's files recursively for import but do not look for more
+        // skills inside it.
+        const base = sourceInfo.basePath || '';
+        const topResp = await fetch(sourceInfo.apiUrl, { headers: { 'Accept': 'application/vnd.github+json' } });
+        if (topResp.status === 404) return skills;
+        if (topResp.status === 403) throw new Error('GitHub rate limit hit. Try again in a bit.');
+        if (!topResp.ok) throw new Error(`GitHub API responded ${topResp.status}`);
+        const topEntries = await topResp.json();
+        if (!Array.isArray(topEntries)) return skills;
+        for (const entry of topEntries) {
+            if (entry.type !== 'dir' || IGNORED_SKILL_DIRS.has(entry.name)) continue;
+            const dirPath = base ? `${base}/${entry.name}` : entry.name;
+            const skill = await buildGithubSkill(sourceInfo, dirPath, entry.url);
+            if (skill) skills.push(skill);
+        }
+        return skills;
+    }
+
+    const IGNORED_SKILL_DIRS = new Set(['node_modules', '__pycache__', '.git']);
+
+    async function buildGithubSkill(sourceInfo, dirPath, dirApiUrl) {
+        const files = await collectGithubSkillFiles(sourceInfo, dirPath, dirApiUrl, '');
+        if (!files.some(f => /^skill\.md$/i.test(f.path))) return null;
+        const skillMd = files.find(f => /^skill\.md$/i.test(f.path));
+        const text = await fetchGithubFileText(sourceInfo, skillMd.download_url);
+        if (text === null) return null;
+        const parsed = typeof window.parseSkillFile === 'function'
+            ? window.parseSkillFile(text, `${dirPath}/${skillMd.path}`)
+            : null;
+        const leaf = dirPath.split('/').pop() || dirPath;
+        return {
+            name: (parsed && parsed.name) || leaf,
+            description: (parsed && parsed.description) || 'No description provided.',
+            dir: dirPath,
+            files,
+            _github: true
+        };
+    }
+
+    // Recursive file listing of one skill directory (files only, capped like
+    // the server's _collect_skill_files).
+    async function collectGithubSkillFiles(sourceInfo, dirPath, dirApiUrl, relPrefix) {
+        const resp = await fetch(dirApiUrl, { headers: { 'Accept': 'application/vnd.github+json' } });
+        if (!resp.ok) throw new Error(`GitHub API responded ${resp.status} for ${dirPath}`);
+        const entries = await resp.json();
+        if (!Array.isArray(entries)) return [];
+        const files = [];
+        for (const entry of entries) {
+            if (files.length >= 200) break;
+            const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+            if (entry.type === 'file') {
+                files.push({ path: rel, download_url: entry.download_url });
+            } else if (entry.type === 'dir' && !IGNORED_SKILL_DIRS.has(entry.name)) {
+                files.push(...await collectGithubSkillFiles(sourceInfo, dirPath, entry.url, rel));
+            }
+        }
+        return files;
+    }
+
+    async function fetchGithubFileText(sourceInfo, repoPath) {
+        // Prefer the API download_url (auth/redirects handled by GitHub);
+        // fall back to raw.githubusercontent.com when the listing gave none.
+        const resp = await fetch(repoPath.startsWith('http') ? repoPath : githubRawUrl(sourceInfo, repoPath), { cache: 'no-store' });
+        if (!resp.ok) return null;
+        const bytes = await resp.arrayBuffer();
+        const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+        return text.includes('\uFFFD') ? null : text;
+    }
+
+    function githubRawUrl(sourceInfo, repoPath) {
+        return `https://raw.githubusercontent.com/${sourceInfo.owner}/${sourceInfo.repo}/${sourceInfo.branch}/${repoPath}`;
+    }
+
     let _catalogDisabled = false;
 
+    // Server sources fetch through the base's /file endpoint; GitHub entries
+    // carry a per-file download_url from the contents API.
     async function fetchSkillFile(dir, relPath) {
-        const url = `/api/skills/file?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(relPath)}`;
+        const entry = _remoteSkills ? _remoteSkills.find(s => s.dir === dir) : null;
+        if (entry && entry._github) {
+            const file = (entry.files || []).find(f => f.path === relPath);
+            const url = file && file.download_url
+                ? file.download_url
+                : githubRawUrl(_skillsSourceInfo, `${dir}/${relPath}`);
+            let resp;
+            try {
+                resp = await fetch(url, { cache: 'no-store' });
+            } catch (e) {
+                throw new Error(`Could not reach GitHub: ${(e && e.message) || 'network error'}`);
+            }
+            if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${dir}/${relPath}`);
+            const bytes = await resp.arrayBuffer();
+            const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+            return text.includes('\uFFFD') ? null : text;
+        }
+        const base = (_skillsSourceInfo && _skillsSourceInfo.url) || '/api/skills';
+        const url = `${base.replace(/\/+$/, '')}/file?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(relPath)}`;
         let resp;
         try {
             resp = await fetch(url, { cache: 'no-store' });
@@ -242,14 +397,17 @@
         labelRow.appendChild(label);
         panel.appendChild(labelRow);
 
+        const isGithubSource = _skillsSourceInfo && _skillsSourceInfo.type === 'github';
         if (_catalogError) {
-            renderEmptyNote(panel, `Could not load the skills catalog: ${_catalogError}. Make sure the server is running.`);
+            renderEmptyNote(panel, `Could not load the skills catalog: ${_catalogError}. ${isGithubSource ? 'Check the repo URL, branch, and GitHub rate limit.' : 'Make sure the server is running.'}`);
         } else if (_remoteSkills === null) {
             renderEmptyNote(panel, 'Press refresh to load the skills catalog.');
         } else if (_catalogDisabled) {
-            renderEmptyNote(panel, 'The server was started without a --skills-dir directory, so no skills are available to import.');
+            renderEmptyNote(panel, 'The server was started without a --skills-dir directory, so no skills are available to import. Point the Skill Source above at another endpoint or GitHub repo.');
         } else if (_remoteSkills.length === 0) {
-            renderEmptyNote(panel, 'No skills found in the server skills directory. Each skill is a subdirectory containing a SKILL.md file.');
+            renderEmptyNote(panel, isGithubSource
+                ? 'No skills found in that repository. Each skill is a top-level directory containing a SKILL.md file.'
+                : 'No skills found in the server skills directory. Each skill is a subdirectory containing a SKILL.md file.');
         } else {
             // Statuses are async (hash comparisons); render placeholders then fill in.
             _remoteSkills.forEach((entry, i) => {
@@ -405,7 +563,34 @@
 
     // --- Events ---
     function bindEvents() {
+        const locInput = $('skills-browse-location');
+        const locReset = $('skills-browse-location-reset');
         const refreshBtn = $('skills-refresh');
+
+        if (locInput) {
+            locInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const val = locInput.value.trim() || window.DEFAULT_SKILLS_SOURCE || '/api/skills';
+                    window.lsSafeSet('skills_browse_location', val);
+                    _remoteSkills = null; // force a reload against the new source
+                    loadSkillsCatalog();
+                }
+            });
+            locInput.addEventListener('change', () => {
+                const val = locInput.value.trim() || window.DEFAULT_SKILLS_SOURCE || '/api/skills';
+                window.lsSafeSet('skills_browse_location', val);
+            });
+        }
+        if (locReset) {
+            locReset.addEventListener('click', () => {
+                const def = window.DEFAULT_SKILLS_SOURCE || '/api/skills';
+                if (locInput) locInput.value = def;
+                window.lsSafeSet('skills_browse_location', def);
+                _remoteSkills = null;
+                loadSkillsCatalog();
+            });
+        }
         if (refreshBtn) refreshBtn.addEventListener('click', () => loadSkillsCatalog());
 
         const skillsPane = $('settings-pane-skills');
@@ -429,6 +614,8 @@
     window.setSkillsPane = setSkillsPane;
     window.getActiveSkillsPane = getActiveSkillsPane;
     window.loadSkillsCatalog = loadSkillsCatalog;
+    window.parseSkillsSource = parseSkillsSource;
+    window.getSkillsBrowseLocation = getSkillsBrowseLocation;
     window.openSkillsSettings = () => {
         if (typeof window.openSettingsModal === 'function') {
             window.openSettingsModal('skills');

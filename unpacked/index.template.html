@@ -361,24 +361,6 @@
                                 <p class="s-field-hint">Requires LibreOffice on the machine running <code>server.py</code> (or start it with <code>--soffice-path</code>). Files up to 400 MB; conversion times out after 180 s.</p>
                             </div>
                         </div>
-
-                        <div class="s-section-label">Danger Zone</div>
-
-                        <div class="s-section s-section--danger" id="danger-zone-footer">
-                            <div class="s-section-header">
-                                <span class="icon">warning</span>
-                                <span>Data Management</span>
-                            </div>
-                            <div class="s-section-body">
-                                <div class="s-field s-field--row">
-                                    <span class="s-field-label">Reset selective cached data, model configs, tool definitions, or sessions.</span>
-                                    <button type="button" id="btn-clear-data" class="s-button s-button--danger" title="Choose what stored data to clear">
-                                        <span class="icon">delete</span>
-                                        <span>Clear Data…</span>
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
                     </section>
                     <section class="settings-pane" id="settings-pane-appearance" data-pane="appearance">
                         <div class="s-section-label">Theme &amp; Colors</div>
@@ -714,6 +696,8 @@
 
                         <div id="newtool-modal-error"></div>
 
+                        <p id="newtool-footer-hint" class="s-field-hint" hidden></p>
+
                         <div id="newtool-modal-footer" style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
                             <button type="button" id="newtool-update-all" class="s-button" title="Update every installed tool that has a newer repo version" hidden>Update all</button>
                             <button type="button" id="newtool-create" class="s-button s-button--primary newtool-create-btn" hidden>Create</button>
@@ -813,8 +797,17 @@
                             </button>
                         </div>
 
-                        <!-- Sub-Pane: Available Skills (server skills directory) -->
+                        <!-- Sub-Pane: Available Skills (server skills directory or external source) -->
                         <div id="skills-remote-pane" class="newtool-pane skills-subpane active" data-pane="remote">
+                            <div style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 4px;">
+                                <label for="skills-browse-location" style="font-size: 11px; color: var(--dim);">Skill Source (Server endpoint, GitHub repo, or URL)</label>
+                                <div style="display:flex; gap:6px;">
+                                    <input type="text" id="skills-browse-location" placeholder="/api/skills" autocomplete="off" spellcheck="false" style="flex:1; background: var(--bg-input); border: 1px solid var(--border); color: var(--fg); padding: 5px 8px; border-radius: 4px; font-family: inherit; font-size: 12px;">
+                                    <button type="button" id="skills-browse-location-reset" class="icon-btn" title="Reset to default (/api/skills)" style="padding: 4px 6px;">
+                                        <span class="icon" style="font-size:15px;">restart_alt</span>
+                                    </button>
+                                </div>
+                            </div>
                             <div class="viewer-browse-toolbar" style="justify-content:flex-end; display:flex; gap:6px; margin-bottom:8px;">
                                 <button type="button" id="skills-refresh" class="viewer-browse-refresh" title="Refresh skills catalog">
                                     <span class="icon">refresh</span>
@@ -876,6 +869,24 @@
                                         </button>
                                         <input type="file" id="settings-restore-file-input" accept=".json,application/json" hidden>
                                     </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="s-section-label">Danger Zone</div>
+
+                        <div class="s-section s-section--danger" id="danger-zone-footer">
+                            <div class="s-section-header">
+                                <span class="icon">warning</span>
+                                <span>Data Management</span>
+                            </div>
+                            <div class="s-section-body">
+                                <div class="s-field s-field--row">
+                                    <span class="s-field-label">Reset selective cached data, model configs, tool definitions, or sessions.</span>
+                                    <button type="button" id="btn-clear-data" class="s-button s-button--danger" title="Choose what stored data to clear">
+                                        <span class="icon">delete</span>
+                                        <span>Clear Data…</span>
+                                    </button>
                                 </div>
                             </div>
                         </div>

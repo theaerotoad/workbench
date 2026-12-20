@@ -118,6 +118,13 @@ class TestTemplateKitMigration(unittest.TestCase):
         self.assertIn('id="newtool-pane-configure-body"', TEMPLATE)
         self.assertIn('data-pane="configure"', TEMPLATE)
 
+    def test_footer_hint_names_the_action(self):
+        # Create vs Install must be self-explanatory in the footer.
+        self.assertIn('id="newtool-footer-hint"', TEMPLATE)
+        self.assertIn("newtool-footer-hint", TOOLS_UI)
+        self.assertIn("Create writes this source", TOOLS_UI)
+        self.assertIn("Install adds the imported file", TOOLS_UI)
+
 
 class TestToolDetailWiring(unittest.TestCase):
     def test_detail_uses_existing_persistence_paths(self):
@@ -172,6 +179,25 @@ class TestKitCss(unittest.TestCase):
     def test_aliases_present(self):
         for cls in (".settings-panel-group", ".settings-panel-header", ".tri-switch", ".newtool-source-tab"):
             self.assertIn(cls, KIT_CSS, f"alias for {cls} must exist")
+
+    def test_danger_zone_lives_in_data_pane(self):
+        # Moved from Workspace to Data; the button id must survive (two JS
+        # call sites bind it by id).
+        data_start = TEMPLATE.index('id="settings-pane-data"')
+        about_start = TEMPLATE.index('id="settings-pane-about"')
+        data_block = TEMPLATE[data_start:about_start]
+        self.assertIn('id="btn-clear-data"', data_block)
+        self.assertIn("Danger Zone", data_block)
+        workspace_start = TEMPLATE.index('id="settings-pane-workspace"')
+        appearance_start = TEMPLATE.index('id="settings-pane-appearance"')
+        self.assertNotIn("Danger Zone", TEMPLATE[workspace_start:appearance_start])
+        self.assertEqual(TEMPLATE.count('id="btn-clear-data"'), 1)
+
+    def test_models_detail_rows_use_kit_layout(self):
+        # Legacy .mm-row rules (60px label, centered flex) must not squeeze
+        # the API Key input once rows carry the kit s-field classes.
+        self.assertIn("#mm-detail .mm-row.s-field--stacked", KIT_CSS)
+        self.assertIn("#mm-detail .mm-row.s-field .s-field-label", KIT_CSS)
 
 
 if __name__ == "__main__":

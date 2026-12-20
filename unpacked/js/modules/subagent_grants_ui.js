@@ -40,20 +40,22 @@ function _saRegistryDisabled(name) {
     return '';
 }
 
-function _saCoreRow(name, hasVision) {
-    const disabled = _saRegistryDisabled(name);
-    const t = window.toolRegistry?.[name];
-    const visionGated = t && (t.require_vision === true || /require_vision/.test(t.code || '')) && !hasVision;
-    const chips = [];
-    if (disabled) chips.push(_saChip('off', 'blocked', `Core tool, but currently unavailable: ${disabled}`));
-    else if (visionGated) chips.push(_saChip('no vision', 'gated', 'Needs a vision-capable subagent model'));
-    return `
-        <div class="subagent-grant-row locked" data-sa-tool="${_saEsc(name)}">
-            <button type="button" class="s-switch s-switch--on" role="switch" aria-checked="true" disabled title="Core read-only tool — always available, cannot be revoked"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
-            <span class="subagent-grant-name">${_saEsc(name)}</span>
-            <span class="subagent-grant-badges">${_saChip('core', 'core', 'Core read-only tool, always on')}${chips.join('')}</span>
-        </div>
-    `;
+function _saCoreSummary(coreNames, hasVision) {
+    // Core (baseline) tools are always on and not revocable, so listing one
+    // disabled row per tool just hides the grantable ones. Summarise instead.
+    if (!coreNames.length) return '';
+    const gated = coreNames.filter(n => {
+        const t = window.toolRegistry?.[n];
+        return t && (t.require_vision === true || /require_vision/.test(t.code || '')) && !hasVision;
+    });
+    const unavailable = coreNames.filter(n => _saRegistryDisabled(n));
+    const names = coreNames.join(', ');
+    const note = unavailable.length
+        ? ` (${unavailable.length} currently unavailable: ${_saEsc(unavailable.join(', '))})`
+        : gated.length
+            ? ` (${gated.length} need a vision-capable subagent model: ${_saEsc(gated.join(', '))})`
+            : '';
+    return `<p class="subagent-grant-note subagent-grant-core-note" title="${_saEsc(`Always available, cannot be revoked: ${names}`)}">Always included, not revocable: <code>${_saEsc(names)}</code>${note}</p>`;
 }
 
 function _saGrantRow(profile, entry, grantedSet, hasVision) {
@@ -170,8 +172,8 @@ function renderSubagentToolMatrix() {
                 </button>
             </div>
             <input type="text" class="subagent-grant-filter" data-sa-filter="${_saEsc(profile)}" placeholder="Filter tools…" autocomplete="off">
+            ${_saCoreSummary(coreNames, hasVision)}
             <div class="subagent-grant-list" data-sa-list="${_saEsc(profile)}">
-                ${coreNames.map(n => _saCoreRow(n, hasVision)).join('')}
                 ${sorted.map(e => _saGrantRow(profile, e, grantedSet, hasVision)).join('')}
             </div>
             ${sorted.length ? '' : '<div class="dim subagent-grant-note">No additional read-only tools are installed in this workspace.</div>'}

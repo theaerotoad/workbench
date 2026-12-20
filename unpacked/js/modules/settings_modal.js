@@ -186,6 +186,11 @@ function notifyTabActivated(tabId, opts = {}) {
         if (typeof window.setSkillsPane === 'function') {
             window.setSkillsPane(subTab);
         }
+        const locInput = document.getElementById('skills-browse-location');
+        if (locInput && !locInput.value) {
+            const savedLoc = localStorage.getItem('skills_browse_location');
+            locInput.value = savedLoc !== null ? savedLoc : (typeof window.DEFAULT_SKILLS_SOURCE !== 'undefined' ? window.DEFAULT_SKILLS_SOURCE : '/api/skills');
+        }
         if (typeof window.renderSkillsList === 'function') {
             window.renderSkillsList();
         }

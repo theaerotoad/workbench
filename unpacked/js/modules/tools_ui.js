@@ -361,6 +361,21 @@ function newToolUpdateCreateLabel() {
     if (createBtn) createBtn.hidden = newToolActivePane !== 'blank';
     const installBtn = document.getElementById('newtool-install');
     if (installBtn) installBtn.hidden = !newToolDroppedSource;
+
+    // One footer hint naming the single visible action, so Create vs Install
+    // is never a guess. Hidden when no action is available.
+    const hint = document.getElementById('newtool-footer-hint');
+    if (hint) {
+        if (newToolActivePane === 'blank') {
+            hint.textContent = 'Create writes this source to .agent/tools/ and opens it for configuration.';
+            hint.hidden = false;
+        } else if (newToolDroppedSource) {
+            hint.textContent = 'Install adds the imported file to .agent/tools/ and opens it for configuration.';
+            hint.hidden = false;
+        } else {
+            hint.hidden = true;
+        }
+    }
 }
 
 // --- AST_EXPORTS_START ---
@@ -1470,7 +1485,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     statusEl.style.color = 'var(--green)';
                 }
                 if (typeof showToast === 'function') {
-                    showToast(`Created tool bundle "${bundleName}"`, 'success');
+                    showToast(`Created tool bundle "${bundleName}" — configure it below.`, 'success');
                 }
                 if (typeof renderToolsList === 'function') renderToolsList();
                 if (typeof renderExplorerTree === 'function') renderExplorerTree();

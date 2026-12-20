@@ -209,12 +209,14 @@ class TestSettingsWiring(unittest.TestCase):
 
     def test_matrix_reads_state_from_the_engine_not_its_own_copy(self):
         self.assertIn("resolveSubagentToolset", GRANTS_UI)
-        # Core rows must be non-revocable and revocable rows must write through the core.
+        # Core (baseline) tools are always-on and not revocable, so they are
+        # summarised in one descriptive line instead of a list of disabled rows;
+        # revocable rows must still write through the core.
         self.assertIn("setProfileGrant", GRANTS_UI)
         self.assertIn("resetProfileGrants", GRANTS_UI)
-        # Core rows are always-on and disabled; the control is now a kit
-        # .s-switch (aria-checked="true" disabled) instead of a checkbox.
-        self.assertIn('aria-checked="true" disabled', GRANTS_UI)
+        self.assertIn("_saCoreSummary", GRANTS_UI)
+        self.assertIn("Always included, not revocable", GRANTS_UI)
+        self.assertNotIn("_saCoreRow", GRANTS_UI)
 
     def test_matrix_delegates_listeners_once(self):
         self.assertIn("_saMatrixBound", GRANTS_UI)

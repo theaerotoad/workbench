@@ -1,6 +1,7 @@
 @keyframes fadeIn { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
 
-#danger-zone-footer { padding: 0 10px 10px; flex-shrink: 0; }
+/* #danger-zone-footer now lives in the Data pane as a kit .s-section; the
+   kit's .s-section-body handles padding, so no special rule is needed. */
 
 .settings-panel-group {
     border: 1px solid rgba(0, 0, 0, 0.2);

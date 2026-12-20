@@ -505,6 +505,36 @@
 }
 .skills-source-tab { border-radius: 6px; }
 
+/* Models detail rows use the kit's stacked/row fields; the legacy .mm-row
+   rules (tool-models-modal.css) forced a 60px label + centered flex, which
+   squeezed the API Key input. Restore the kit layout for these rows. */
+#mm-detail .mm-row.s-field { display: flex; margin-bottom: 0; }
+#mm-detail .mm-row.s-field--stacked { flex-direction: column; align-items: stretch; gap: 4px; }
+#mm-detail .mm-row.s-field--row { flex-direction: row; align-items: center; }
+#mm-detail .mm-row.s-field .s-field-label {
+    font-size: 12.5px;
+    color: var(--s-text);
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: normal;
+    width: auto;
+    flex-shrink: 0;
+}
+#mm-detail .mm-row.s-field .s-input { width: 100%; }
+#mm-detail .mm-key-wrap { flex: 1; align-self: stretch; gap: 8px; }
+#mm-detail .mm-key-wrap input { flex: 1; min-width: 0; }
+#mm-detail .mm-key-toggle {
+    border: var(--s-border);
+    border-radius: var(--s-radius);
+    background: var(--s-input-bg);
+    padding: 6px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+#mm-detail .mm-key-toggle:hover { border-color: var(--s-muted); color: var(--s-text); }
+#mm-detail .mm-key-toggle .icon { font-size: 16px; }
+
 .pill-btn { border-radius: var(--s-radius); padding: 7px 14px; font-size: 12.5px; }
 .btn-confirm { border-radius: var(--s-radius); padding: 7px 14px; font-size: 12.5px; }
 .btn-confirm.primary { background: var(--s-accent); border-color: var(--s-accent); color: var(--on-accent, var(--fg)); }

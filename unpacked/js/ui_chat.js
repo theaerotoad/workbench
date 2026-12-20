@@ -1190,6 +1190,7 @@ newToolCreateBtn.addEventListener('click', () => {
     closeNewToolModal();
     renderExplorerTree();
     renderToolsList();
+    if (typeof window.showToast === 'function') window.showToast(`Tool "${result.name || name}" created — configure it below.`, 'success');
     if (typeof window.openToolDetail === 'function') window.openToolDetail(result.name || name);
 });
 newToolSourceEditor.addEventListener('keydown', (e) => {
@@ -1214,6 +1215,7 @@ newToolInstallBtn.addEventListener('click', async () => {
     closeNewToolModal();
     renderExplorerTree();
     renderToolsList();
+    if (typeof window.showToast === 'function') window.showToast(`Tool "${result.name || name}" installed — configure it below.`, 'success');
     if (typeof window.openToolDetail === 'function') window.openToolDetail(result.name || name);
 });
 newToolNameInput.addEventListener('keydown', (e) => {
