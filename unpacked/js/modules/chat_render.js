@@ -857,7 +857,18 @@ function formatMarkdownSnippet(text, basePath = "", opts = {}) {
             } else {
                 if (listStack[listStack.length - 1].liOpen) out.push('</li>');
             }
-            out.push(`<li>${inlineMarkdown(content, basePath, opts)}`);
+            // GFM-style task list items: "- [x] done" / "- [ ] open". Read-only
+            // (disabled input) — checking a box here would require writing state
+            // back into the source markdown, which this renderer never does.
+            // The text is already escapeHTML()'d at this point, so the literal
+            // "[ ]" prefix is safe to match and strip.
+            const taskMatch = content.match(/^\[([ xX])\]\s+(.*)$/);
+            if (taskMatch && type === 'ul') {
+                const checked = taskMatch[1].toLowerCase() === 'x';
+                out.push(`<li class="md-task-item"><input type="checkbox" class="md-task-checkbox" disabled${checked ? ' checked' : ''}><span>${inlineMarkdown(taskMatch[2], basePath, opts)}</span>`);
+            } else {
+                out.push(`<li>${inlineMarkdown(content, basePath, opts)}`);
+            }
             listStack[listStack.length - 1].liOpen = true;
             continue;
         } else {

@@ -265,6 +265,50 @@
 .md-content ul, .md-content ol { margin: 4px 0 8px 0; padding-left: 22px; }
 .md-content li { margin: 2px 0; }
 .md-content li > ul, .md-content li > ol { margin: 2px 0 2px 0; }
+/* GFM-style task list items ("- [x]" / "- [ ]"). Styled by element class (not
+   under .md-content) so they look right in every surface that renders markdown
+   through formatMarkdownSnippet: chat bubbles, file previews, KB docs
+   (.kb-markdown wrapper), subagent transcripts. Read-only: the input is
+   disabled. The box is fully custom-drawn (appearance: none) instead of using
+   the native control: native checkboxes pick up the page color-scheme, which
+   filled them black with no visible outline in medium mode, and rendered them
+   too pale in light mode. With appearance:none the border/background below are
+   theme-variable driven and consistent across dark/light/medium. */
+li.md-task-item {
+    display: flex; align-items: flex-start; gap: 7px;
+    list-style: none; margin-left: -18px;
+}
+li.md-task-item > .md-task-checkbox {
+    -webkit-appearance: none; appearance: none;
+    margin: 3px 0 0 0; flex-shrink: 0;
+    width: 13px; height: 13px;
+    border: 1.5px solid var(--dim);
+    border-radius: 3px;
+    background: transparent;
+    cursor: default;
+    position: relative;
+    box-sizing: border-box;
+}
+li.md-task-item > .md-task-checkbox:checked {
+    background: var(--primary);
+    border-color: var(--primary);
+}
+li.md-task-item > .md-task-checkbox:checked::after {
+    content: '✓';
+    position: absolute;
+    left: 0; top: 50%;
+    transform: translateY(-54%);
+    width: 100%;
+    text-align: center;
+    font-size: 10px;
+    line-height: 1;
+    font-weight: 700;
+    color: #fff;
+}
+li.md-task-item > span { min-width: 0; }
+/* Gentle dim for completed items — opacity instead of var(--dim), which was
+   too aggressive in light mode. */
+li.md-task-item input:checked + span { opacity: 0.72; }
 .md-content blockquote {
     margin: 6px 0 8px 0; padding: 2px 12px;
     border-left: 3px solid var(--border-highlight); color: var(--dim);
