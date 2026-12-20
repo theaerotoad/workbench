@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Settings kit — runtime harness</title>
+<link rel="stylesheet" href="../unpacked/styles/base.css" />
+<link rel="stylesheet" href="../unpacked/styles/settings-kit.css" />
+<style>
+  body { margin: 0; padding: 20px; background: var(--bg-main); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  p { color: var(--dim); max-width: 850px; }
+  .summary { margin: 12px 0; font-weight: 700; }
+  .case { margin: 5px 0; padding: 7px 10px; border-bottom: 1px solid var(--border); font: 12px ui-monospace, monospace; }
+  pre { white-space: pre-wrap; color: var(--dim); }
+  .pass { color: var(--green); } .fail { color: var(--red); }
+  #fixture { margin-top: 18px; max-width: 520px; }
+</style>
+</head>
+<body>
+<h1>Settings design kit</h1>
+<p>Exercises the real <code>settings_kit.js</code> builders and wiring helpers with a minimal DOM. No model endpoint is required. Manual browser run — not automated in Pyodide.</p>
+<div id="summary" class="summary">Loading…</div>
+<div id="results"></div>
+<div id="fixture"></div>
+<script type="module">
+import '../unpacked/js/modules/settings_kit.js';
+
+const results = document.getElementById('results');
+const summary = document.getElementById('summary');
+const fixture = document.getElementById('fixture');
+
+let passed = 0;
+let failed = 0;
+
+function check(label, fn) {
+  const row = document.createElement('div');
+  row.className = 'case';
+  try {
+    fn();
+    passed++;
+    row.innerHTML = '<span class="pass">PASS</span> ' + label;
+  } catch (error) {
+    failed++;
+    row.innerHTML = '<span class="fail">FAIL</span> ' + label + '<pre></pre>';
+    row.querySelector('pre').textContent = String(error && error.stack || error);
+  }
+  results.appendChild(row);
+}
+
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+function mount(html) {
+  fixture.innerHTML = html;
+  return fixture.firstElementChild;
+}
+
+check('sSwitch renders role="switch" and toggles aria-checked', () => {
+  const el = mount(window.sSwitch({ id: 'demo-sw', label: 'Demo', checked: false }));
+  assert(el.getAttribute('role') === 'switch', 'role');
+  assert(el.getAttribute('aria-checked') === 'false', 'initial aria-checked');
+  assert(!el.classList.contains('s-switch--on'), 'initial class');
+  let seen = null;
+  window.wireSettingsSwitch(fixture, 'demo-sw', v => { seen = v; });
+  el.click();
+  assert(el.getAttribute('aria-checked') === 'true', 'toggled aria-checked');
+  assert(el.classList.contains('s-switch--on'), 'toggled class');
+  assert(seen === true, 'onChange called with true');
+  el.click();
+  assert(el.getAttribute('aria-checked') === 'false', 'toggled back');
+  assert(seen === false, 'onChange called with false');
+});
+
+check('sSegmented marks the active value and reports changes', () => {
+  const el = mount(window.sSegmented({ id: 'demo-seg', options: ['never', 'ask', 'always'], value: 'ask' }));
+  assert(el.querySelectorAll('.s-segment--active').length === 1, 'one active');
+  assert(el.querySelector('.s-segment--active').dataset.sValue === 'ask', 'active value');
+  let seen = null;
+  window.wireSettingsSegmented(fixture, 'demo-seg', v => { seen = v; });
+  el.querySelector('[data-s-value="never"]').click();
+  assert(seen === 'never', 'reported never');
+  assert(el.querySelector('.s-segment--active').dataset.sValue === 'never', 'active moved');
+});
+
+check('sSlider updates its value label on input', () => {
+  const el = mount(window.sSlider({ id: 'demo-slider', label: 'Blur', min: 0, max: 40, value: 10, unit: 'px' }));
+  const input = el.querySelector('input[type="range"]');
+  assert(el.querySelector('.s-slider-value').textContent === '10px', 'initial label');
+  let seen = null;
+  window.wireSettingsSlider(fixture, 'demo-slider', v => { seen = v; });
+  input.value = '25';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  assert(el.querySelector('.s-slider-value').textContent === '25px', 'label updated');
+  assert(seen === '25', 'onChange called');
+});
+
+check('sSection / sField / sNumberField / sSelect / sButton / sBadge / sSubtabs render', () => {
+  const section = mount(window.sSection({
+    id: 'demo-sec', label: 'Demo', icon: 'tune',
+    body: window.sNumberField({ id: 'demo-num', label: 'Count', value: 3, min: 1, max: 9 })
+      + window.sSelect({ id: 'demo-sel', label: 'Mode', options: [{ value: 'a', label: 'A' }, 'b'], value: 'a' })
+      + window.sButton({ kind: 'primary', label: 'Save', id: 'demo-btn' })
+      + window.sBadge({ label: 'custom', kind: 'builtin' })
+  }));
+  assert(section.id === 'demo-sec', 'section id');
+  assert(section.querySelector('.s-section-header').textContent.includes('Demo'), 'header label');
+  assert(section.querySelector('#demo-num').value === '3', 'number value');
+  assert(section.querySelector('#demo-sel option[selected]').value === 'a', 'select value');
+  assert(section.querySelector('#demo-btn').classList.contains('s-button--primary'), 'primary button');
+  assert(section.querySelector('.s-badge--builtin').textContent === 'custom', 'badge');
+  const tabs = mount(window.sSubtabs({ tabs: [{ pane: 'a', label: 'A' }, { pane: 'b', label: 'B', icon: 'code' }], active: 'b' }));
+  assert(tabs.querySelectorAll('.s-subtab--active').length === 1, 'one active subtab');
+  assert(tabs.querySelector('.s-subtab--active').dataset.pane === 'b', 'active pane');
+});
+
+check('dynamic values are escaped', () => {
+  const html = window.sBadge({ label: '<img src=x onerror=alert(1)>' });
+  assert(!html.includes('<img'), 'badge escapes HTML');
+  assert(html.includes('&lt;img'), 'escaped form present');
+});
+
+check('sSettingRow renders a switch for boolean settings', () => {
+  const html = window.sSettingRow({ key: 'flag', label: 'Flag', type: 'boolean', value: true, description: 'A flag' });
+  assert(html.includes('role="switch"'), 'switch role');
+  assert(html.includes('aria-checked="true"'), 'checked');
+  assert(html.includes('data-s-setting-key="flag"'), 'key attr');
+  // DOM-level: the key attribute must survive into the mounted switch, not
+  // just appear somewhere in the string.
+  const el = mount(html);
+  const sw = el.querySelector('[data-s-setting-key="flag"]');
+  assert(sw && sw.getAttribute('role') === 'switch', 'mounted switch carries data-s-setting-key');
+  assert(sw.classList.contains('s-switch--on'), 'mounted switch is on');
+});
+
+summary.textContent = `${passed} passed, ${failed} failed`;
+summary.style.color = failed ? 'var(--red)' : 'var(--green)';
+</script>
+</body>
+</html>

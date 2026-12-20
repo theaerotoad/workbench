@@ -390,6 +390,7 @@ async function installGithubEntry(entry) {
     renderToolsList();
     await refreshGithubLocalHashes();
     renderGithubToolsList();
+    if (typeof window.openToolDetail === 'function') window.openToolDetail(result.name || name);
     return true;
 }
 

@@ -29,8 +29,8 @@
     max-width: calc(100vw - 32px);
     height: 620px;
     max-height: calc(100vh - 40px);
-    background: var(--bg, #18181b);
-    border: 1px solid var(--border, #2e2e32);
+    background: var(--bg);
+    border: 1px solid var(--border);
     border-radius: 8px;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
     display: flex;
@@ -56,8 +56,8 @@
     align-items: center;
     justify-content: space-between;
     padding: 12px 18px;
-    border-bottom: 1px solid var(--border, #2e2e32);
-    background: var(--bg-card, #202024);
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-card);
     user-select: none;
     flex-shrink: 0;
 }
@@ -68,17 +68,17 @@
     gap: 8px;
     font-size: 14px;
     font-weight: 600;
-    color: var(--fg, #e4e4e7);
+    color: var(--fg);
 }
 
 #settings-modal-title .icon {
-    color: var(--primary, #38bdf8);
+    color: var(--primary);
 }
 
 #settings-modal-close {
     background: transparent;
     border: none;
-    color: var(--dim, #a1a1aa);
+    color: var(--dim);
     padding: 4px;
     border-radius: 4px;
     cursor: pointer;
@@ -89,8 +89,8 @@
 }
 
 #settings-modal-close:hover {
-    background: var(--bg-hover, rgba(255, 255, 255, 0.08));
-    color: var(--fg, #e4e4e7);
+    background: var(--bg-hover);
+    color: var(--fg);
 }
 
 /* Modal Body */
@@ -105,8 +105,8 @@
 #settings-modal-nav {
     width: 200px;
     flex-shrink: 0;
-    border-right: 1px solid var(--border, #2e2e32);
-    background: var(--bg-sidebar, #1b1b1e);
+    border-right: 1px solid var(--border);
+    background: var(--bg-sidebar);
     display: flex;
     flex-direction: column;
     padding: 10px 8px;
@@ -123,7 +123,7 @@
     border-radius: 6px;
     border: none;
     background: transparent;
-    color: var(--dim, #a1a1aa);
+    color: var(--dim);
     font-size: 13px;
     font-family: inherit;
     font-weight: 500;
@@ -138,19 +138,19 @@
 }
 
 .settings-nav-tab:hover {
-    background: var(--bg-hover, rgba(255, 255, 255, 0.05));
-    color: var(--fg, #e4e4e7);
+    background: var(--bg-hover);
+    color: var(--fg);
 }
 
 .settings-nav-tab.active {
-    background: rgba(56, 189, 248, 0.12);
-    color: var(--primary, #38bdf8);
+    background: rgba(var(--primary-rgb), 0.12);
+    color: var(--primary);
     font-weight: 600;
 }
 
 .settings-nav-tab.active .icon {
     opacity: 1;
-    color: var(--primary, #38bdf8);
+    color: var(--primary);
 }
 
 .settings-nav-spacer {
@@ -163,8 +163,8 @@
     flex: 1;
     min-width: 0;
     height: 100%;
-    overflow-y: auto;
-    background: var(--bg, #18181b);
+    overflow: hidden;
+    background: var(--bg);
     position: relative;
 }
 
@@ -206,10 +206,10 @@
     height: 100%;
     max-width: none;
     max-height: none;
-    border: 1px solid var(--border, #2e2e32);
+    border: 1px solid var(--border);
     border-radius: 6px;
     box-shadow: none;
-    background: var(--bg-card, #202024);
+    background: var(--bg-card);
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -234,7 +234,7 @@
 
 #settings-pane-security .tool-section-panel {
     background: rgba(0, 0, 0, 0.12);
-    border: 1px solid var(--border, #2e2e32);
+    border: 1px solid var(--border);
     border-radius: 6px;
     padding: 8px 10px;
     margin-bottom: 10px;
@@ -243,7 +243,7 @@
 /* MCP Servers Pane */
 #settings-pane-mcp .settings-panel-group {
     background: rgba(0, 0, 0, 0.12);
-    border: 1px solid var(--border, #2e2e32);
+    border: 1px solid var(--border);
     border-radius: 6px;
 }
 
@@ -252,7 +252,7 @@
     align-items: flex-start;
     gap: 8px;
     padding: 6px 8px;
-    border-bottom: 1px solid var(--border, #2e2e32);
+    border-bottom: 1px solid var(--border);
     cursor: pointer;
     transition: background 0.12s ease;
 }
@@ -262,7 +262,7 @@
 }
 
 #mcp-tools-list .mcp-tool-item:hover {
-    background: var(--bg-hover, rgba(255, 255, 255, 0.04));
+    background: var(--bg-hover);
 }
 
 /* About Pane */
@@ -284,21 +284,21 @@
 .settings-about-card .about-name {
     font-size: 20px;
     font-weight: 700;
-    color: var(--fg, #e4e4e7);
+    color: var(--fg);
     letter-spacing: 0.5px;
 }
 
 .settings-about-card .about-version {
     font-size: 12px;
-    color: var(--dim, #a1a1aa);
+    color: var(--dim);
     margin-top: 4px;
-    font-family: var(--font-mono, monospace);
+    font-family: var(--font-mono);
 }
 
 .settings-about-card .about-divider {
     width: 160px;
     border: none;
-    border-top: 1px solid var(--border, #2e2e32);
+    border-top: 1px solid var(--border);
     margin: 18px 0;
 }
 
@@ -313,7 +313,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    color: var(--primary, #38bdf8);
+    color: var(--primary);
     font-size: 13px;
     text-decoration: none;
     transition: opacity 0.15s ease;
@@ -324,79 +324,20 @@
     text-decoration: underline;
 }
 
-/* Light Theme Support */
+/* Light Theme Support — surfaces now resolve through base.css's
+   html.theme-light tokens (--bg, --bg-card, --border, ...); only the
+   overlay tint, shadow softening, and the accent-tint active state
+   remain theme-specific here. */
 html.theme-light #settings-modal-overlay {
     background: rgba(0, 0, 0, 0.4);
 }
 
 html.theme-light #settings-modal {
-    background: #ffffff;
-    border-color: #e4e4e7;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.15);
 }
 
-html.theme-light #settings-modal-header {
-    background: #f4f4f5;
-    border-bottom-color: #e4e4e7;
-}
-
-html.theme-light #settings-modal-nav {
-    background: #f8fafc;
-    border-right-color: #e4e4e7;
-}
-
-html.theme-light #settings-modal-content {
-    background: #ffffff;
-}
-
-html.theme-light .settings-nav-tab {
-    color: #64748b;
-}
-
-html.theme-light .settings-nav-tab:hover {
-    background: rgba(0, 0, 0, 0.04);
-    color: #0f172a;
-}
-
 html.theme-light .settings-nav-tab.active {
-    background: rgba(2, 132, 199, 0.1);
-    color: #0284c7;
-}
-
-html.theme-light #settings-pane-models #models-modal {
-    background: #ffffff;
-    border-color: #e4e4e7;
-}
-
-html.theme-light #settings-pane-models #mm-sidebar {
-    background: #f8fafc;
-    border-right-color: #e4e4e7;
-}
-
-html.theme-light #settings-pane-models #mm-detail {
-    background: #ffffff;
-}
-
-html.theme-light #settings-pane-security .tool-section-panel {
-    background: #f8fafc;
-    border-color: #e4e4e7;
-}
-
-html.theme-light #settings-pane-mcp .settings-panel-group {
-    background: #f8fafc;
-    border-color: #e4e4e7;
-}
-
-html.theme-light #mcp-tools-list .mcp-tool-item {
-    border-bottom-color: #e4e4e7;
-}
-
-html.theme-light .settings-about-card .about-name {
-    color: #0f172a;
-}
-
-html.theme-light .settings-about-card .about-divider {
-    border-top-color: #e4e4e7;
+    background: rgba(var(--primary-rgb), 0.1);
 }
 
 /* Background Image Settings Controls */
@@ -406,6 +347,7 @@ html.theme-light .settings-about-card .about-divider {
     gap: 14px;
     margin-bottom: 12px;
 }
+.settings-bg-thumb .icon { font-size: 24px; }
 .settings-bg-thumb {
     width: 64px;
     height: 48px;
@@ -447,7 +389,7 @@ html.theme-light .settings-about-card .about-divider {
     #settings-modal-nav {
         width: 100%;
         border-right: none;
-        border-bottom: 1px solid var(--border, #2e2e32);
+        border-bottom: 1px solid var(--border);
         flex-direction: row;
         overflow-x: auto;
         padding: 6px 8px;

@@ -545,22 +545,22 @@ function renderModelsModal(focusField) {
             <input type="text" class="mm-detail-title-input" data-field="provider" placeholder="Provider name" value="${escapeHTML(p.provider || '')}" />
             <button type="button" class="mm-remove-provider-btn"><span class="icon">delete</span><span>Remove</span></button>
         </div>
-        <div class="mm-row">
-            <label>URL</label>
-            <input type="text" data-field="url" placeholder="https://api.example.com/v1" value="${escapeHTML(p.url || '')}" />
+        <div class="mm-row s-field s-field--stacked">
+            <label class="s-field-label">URL</label>
+            <input type="text" class="s-input" data-field="url" placeholder="https://api.example.com/v1" value="${escapeHTML(p.url || '')}" />
         </div>
-        <div class="mm-row">
-            <label>API Key</label>
+        <div class="mm-row s-field s-field--stacked">
+            <label class="s-field-label">API Key</label>
             <div class="mm-key-wrap">
-                <input type="password" data-field="key" placeholder="(optional)" value="${escapeHTML(p.key || '')}" />
+                <input type="password" class="s-input" data-field="key" placeholder="(optional)" value="${escapeHTML(p.key || '')}" />
                 <button type="button" class="mm-key-toggle" title="Show/hide key">
                     <span class="icon">visibility</span>
                 </button>
             </div>
         </div>
-        <div class="mm-row" style="flex-direction:row; align-items:center; gap:8px; margin-top: 4px;">
-            <input type="checkbox" data-field="useProxy" ${p.useProxy ? 'checked' : ''} id="mm-proxy-chk" style="width:auto; margin:0;" />
-            <label for="mm-proxy-chk" style="margin:0; cursor:pointer;" title="Route API requests through the local Python server to bypass CORS">Use Local Proxy</label>
+        <div class="mm-row s-field s-field--row">
+            <label class="s-field-label" id="mm-proxy-label" title="Route API requests through the local Python server to bypass CORS">Use Local Proxy</label>
+            <button type="button" class="s-switch${p.useProxy ? ' s-switch--on' : ''}" id="mm-proxy-chk" role="switch" aria-checked="${!!p.useProxy}" aria-labelledby="mm-proxy-label"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
         </div>
         <div class="mm-models-label">Models</div>
         ${(p.models || []).length ? `<div class="mm-models-cols"><span class="c-name">Model id</span><span class="c-ctx">Context</span><span class="c-vision">Vision</span><span class="c-rm"></span></div>` : ''}
@@ -789,6 +789,18 @@ function wireModelsDetailEvents() {
             commitModelsChange();
         });
     });
+
+    // Use Local Proxy kit switch (was a native checkbox).
+    const proxySwitch = mmDetailEl.querySelector('#mm-proxy-chk.s-switch');
+    if (proxySwitch) {
+        proxySwitch.addEventListener('click', () => {
+            const isOn = proxySwitch.getAttribute('aria-checked') !== 'true';
+            proxySwitch.setAttribute('aria-checked', String(isOn));
+            proxySwitch.classList.toggle('s-switch--on', isOn);
+            MODEL_PROVIDERS[pi].useProxy = isOn;
+            commitModelsChange();
+        });
+    }
 
     // Show/hide API key
     const keyToggle = mmDetailEl.querySelector('.mm-key-toggle');

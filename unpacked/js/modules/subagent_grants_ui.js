@@ -49,7 +49,7 @@ function _saCoreRow(name, hasVision) {
     else if (visionGated) chips.push(_saChip('no vision', 'gated', 'Needs a vision-capable subagent model'));
     return `
         <div class="subagent-grant-row locked" data-sa-tool="${_saEsc(name)}">
-            <input type="checkbox" checked disabled title="Core read-only tool — always available, cannot be revoked">
+            <button type="button" class="s-switch s-switch--on" role="switch" aria-checked="true" disabled title="Core read-only tool — always available, cannot be revoked"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
             <span class="subagent-grant-name">${_saEsc(name)}</span>
             <span class="subagent-grant-badges">${_saChip('core', 'core', 'Core read-only tool, always on')}${chips.join('')}</span>
         </div>
@@ -82,12 +82,11 @@ function _saGrantRow(profile, entry, grantedSet, hasVision) {
     const title = disabled && isGranted ? `${shortDesc}\nCurrently unavailable: ${disabled}` : shortDesc;
 
     return `
-        <label class="subagent-grant-row${isGranted ? ' on' : ''}" data-sa-tool="${_saEsc(entry.name)}">
-            <input type="checkbox" class="subagent-grant-check" data-sa-grant-tool="${_saEsc(entry.name)}"
-                ${isGranted ? 'checked' : ''} title="${_saEsc(title)}">
+        <div class="subagent-grant-row${isGranted ? ' on' : ''}" data-sa-tool="${_saEsc(entry.name)}">
+            <button type="button" class="s-switch subagent-grant-check${isGranted ? ' s-switch--on' : ''}" role="switch" aria-checked="${isGranted}" data-sa-grant-tool="${_saEsc(entry.name)}" title="${_saEsc(title)}"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
             <span class="subagent-grant-name${(disabled || visionGated) ? ' muted' : ''}">${_saEsc(entry.name)}</span>
             <span class="subagent-grant-badges">${chips.join('')}</span>
-        </label>
+        </div>
     `;
 }
 
@@ -200,15 +199,15 @@ function _saBindMatrix(host) {
     if (host._saMatrixBound) return;
     host._saMatrixBound = true;
 
-    host.addEventListener('change', (e) => {
-        const cb = e.target.closest('.subagent-grant-check[data-sa-grant-tool]');
-        if (!cb || cb.disabled) return;
-        const profile = cb.closest('[data-sa-profile]')?.dataset?.saProfile;
-        const toolName = cb.dataset.saGrantTool;
+    host.addEventListener('click', (e) => {
+        const sw = e.target.closest('.s-switch.subagent-grant-check[data-sa-grant-tool]');
+        if (!sw || sw.disabled) return;
+        const profile = sw.closest('[data-sa-profile]')?.dataset?.saProfile;
+        const toolName = sw.dataset.saGrantTool;
         if (!profile || !toolName) return;
-        const ok = window.subagentsCore?.setProfileGrant?.(profile, toolName, cb.checked);
+        const isOn = sw.getAttribute('aria-checked') !== 'true';
+        const ok = window.subagentsCore?.setProfileGrant?.(profile, toolName, isOn);
         if (!ok) {
-            cb.checked = !cb.checked;
             window.showToast?.('Could not save the subagent grant.', 'error');
             return;
         }

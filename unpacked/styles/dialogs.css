@@ -508,17 +508,10 @@
 #cleardata-select-links button:hover { text-decoration: underline; }
 #cleardata-modal-btns { display: flex; gap: 8px; }
 
->>>>>>> REPLACE
-<<<<<<< SEARCH
 /* Responsive Modal Overrides */
 @media (max-width: 768px) {
     #sessions-popover { width: calc(100vw - 16px); max-width: none; top: 52px; }
     #about-modal { width: 90vw; max-width: 280px; padding: 16px 14px; }
-}
-=======
-/* Responsive Modal Overrides */
-@media (max-width: 768px) {
-    #sessions-popover { width: calc(100vw - 16px); max-width: none; top: 52px; }
 }
 
 /* Message Delete Modal */

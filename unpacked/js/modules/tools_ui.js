@@ -21,47 +21,33 @@ function buildToolRow(tool) {
 
     row.innerHTML = `
         <button class="ct-icon-btn lock-btn ${tool.locked ? 'locked' : ''}" data-lock-tool="${escapeHTML(tool.name)}" title="${tool.locked ? 'Locked - the model cannot modify this tool file. Click to unlock.' : 'Unlocked - the model can modify this tool file. Click to lock.'}">
-            <span class="icon" style="font-size:15px;">${tool.locked ? 'lock' : 'lock_open'}</span>
+            <span class="icon">lock</span>
         </button>
-        <span class="${nameClass}" title="${escapeHTML(titleAttr)}" data-open-tool="${escapeHTML(tool.name)}"${hasSettings ? ' style="cursor:pointer;"' : ''}>${escapeHTML(tool.name)}${badge}</span>
+        <span class="${nameClass}" title="${escapeHTML(titleAttr)}" data-open-tool="${escapeHTML(tool.name)}" style="cursor:pointer;">${escapeHTML(tool.name)}${badge}</span>
         <div class="ct-item-actions">
             ${hasSettings
-                ? `<button class="ct-icon-btn settings-toggle" data-toggle-tool-settings="${escapeHTML(tool.name)}" title="Tool settings"><span class="icon" style="font-size:15px;">build</span></button>`
+                ? `<button class="ct-icon-btn settings-toggle" data-toggle-tool-settings="${escapeHTML(tool.name)}" title="Configure tool"><span class="icon">build</span></button>`
                 : ''
             }
             ${isRestorableAgentFile(toolFilePath(tool.fileName || tool.name))
                 ? (isToolModified(tool.name)
-                    ? `<button class="ct-icon-btn" data-reset-tool="${escapeHTML(tool.name)}" title="Restore to built-in default"><span class="icon" style="font-size:15px;">restart_alt</span></button>`
-                    : `<button class="ct-icon-btn" aria-hidden="true" style="visibility:hidden;" tabindex="-1"><span class="icon" style="font-size:15px;">restart_alt</span></button>`)
-                : `<button class="ct-icon-btn danger" data-delete-tool="${escapeHTML(tool.name)}" title="Delete this tool"><span class="icon" style="font-size:15px;">delete</span></button>`
+                    ? `<button class="ct-icon-btn" data-reset-tool="${escapeHTML(tool.name)}" title="Restore to built-in default"><span class="icon">restart_alt</span></button>`
+                    : `<button class="ct-icon-btn" aria-hidden="true" style="visibility:hidden;" tabindex="-1"><span class="icon">restart_alt</span></button>`)
+                : `<button class="ct-icon-btn danger" data-delete-tool="${escapeHTML(tool.name)}" title="Delete this tool"><span class="icon">delete</span></button>`
             }
-            <div class="tri-switch" data-tool="${escapeHTML(tool.name)}">
-                <button class="tri-btn never ${tool.permission === 'never' ? 'active never' : ''}" data-val="never">never</button>
-                <button class="tri-btn ask ${tool.permission === 'ask' ? 'active ask' : ''}" data-val="ask">ask</button>
-                <button class="tri-btn always ${tool.permission === 'always' ? 'active always' : ''}" data-val="always">always</button>
-            </div>
+            <span class="s-segmented" data-tool="${escapeHTML(tool.name)}" role="group" aria-label="Permission">
+                ${['never', 'ask', 'always'].map(v => `<button type="button" class="s-segment${tool.permission === v ? ' s-segment--active' : ''}${v === 'never' ? ' s-segment--never' : ''}" data-s-value="${v}">${v}</button>`).join('')}
+            </span>
         </div>
     `;
 
-    row.querySelector('[data-open-tool]').addEventListener('click', (e) => {
+    const openDetail = (e) => {
         e.stopPropagation();
-        if (!hasSettings) return;
-        const panel = wrap.querySelector('.ct-tool-settings-panel');
-        const toggleBtn = row.querySelector('[data-toggle-tool-settings]');
-        if (panel) {
-            const open = panel.style.display !== 'none';
-            if (open) {
-                collapseToolPanel(wrap);
-            } else {
-                toolsListEl.querySelectorAll('.ct-item-wrap').forEach(w => {
-                    if (w !== wrap) collapseToolPanel(w);
-                });
-                panel.style.display = 'flex';
-                wrap.classList.add('expanded');
-                if (toggleBtn) toggleBtn.classList.add('active');
-            }
-        }
-    });
+        if (typeof window.openToolDetail === 'function') window.openToolDetail(tool.name);
+    };
+    row.querySelector('[data-open-tool]').addEventListener('click', openDetail);
+    const gearBtn = row.querySelector('[data-toggle-tool-settings]');
+    if (gearBtn) gearBtn.addEventListener('click', openDetail);
 
     row.querySelector('[data-lock-tool]').addEventListener('click', (e) => {
         e.stopPropagation();
@@ -69,14 +55,12 @@ function buildToolRow(tool) {
         renderToolsList();
     });
 
-    row.querySelectorAll('.tri-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
+    row.querySelectorAll('.s-segment').forEach(seg => {
+        seg.addEventListener('click', (e) => {
             e.stopPropagation();
-            const val = btn.getAttribute('data-val');
-            setToolPermission(tool.name, val);
-            row.querySelectorAll('.tri-btn').forEach(b => {
-                const bVal = b.getAttribute('data-val');
-                b.className = `tri-btn ${bVal} ${bVal === val ? 'active ' + bVal : ''}`;
+            setToolPermission(tool.name, seg.dataset.sValue);
+            row.querySelectorAll('.s-segment').forEach(b => {
+                b.classList.toggle('s-segment--active', b.dataset.sValue === seg.dataset.sValue);
             });
         });
     });
@@ -105,30 +89,6 @@ function buildToolRow(tool) {
 
     wrap.appendChild(row);
 
-    if (hasSettings) {
-        const panel = document.createElement('div');
-        panel.className = 'ct-tool-settings-panel';
-        panel.style.display = 'none';
-        tool.settings.forEach(def => panel.appendChild(buildToolSettingRow(tool, def)));
-        wrap.appendChild(panel);
-
-        row.querySelector('[data-toggle-tool-settings]').addEventListener('click', (e) => {
-            e.stopPropagation();
-            const btn = e.currentTarget;
-            const open = panel.style.display !== 'none';
-            if (open) {
-                collapseToolPanel(wrap);
-            } else {
-                toolsListEl.querySelectorAll('.ct-item-wrap').forEach(w => {
-                    if (w !== wrap) collapseToolPanel(w);
-                });
-                panel.style.display = 'flex';
-                wrap.classList.add('expanded');
-                btn.classList.add('active');
-            }
-        });
-    }
-
     return wrap;
 }
 
@@ -145,10 +105,7 @@ function buildToolSettingRow(tool, def) {
 
     let controlHTML;
     if (def.type === 'boolean') {
-        controlHTML = `<div class="tri-switch duo-switch" data-setting-bool="${escapeHTML(def.key)}">
-            <button class="tri-btn off ${!value ? 'active off' : ''}" data-val="off">off</button>
-            <button class="tri-btn on ${value ? 'active on' : ''}" data-val="on">on</button>
-        </div>`;
+        controlHTML = `<button type="button" class="s-switch${value ? ' s-switch--on' : ''}" role="switch" aria-checked="${!!value}" data-setting-bool="${escapeHTML(def.key)}" aria-label="${escapeHTML(def.label)}"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>`;
     } else if (def.type === 'select') {
         controlHTML = `<select data-setting-input="${escapeHTML(def.key)}">
             ${def.options.map(o => `<option value="${escapeHTML(o)}" ${o === value ? 'selected' : ''}>${escapeHTML(o)}</option>`).join('')}
@@ -189,13 +146,12 @@ function buildToolSettingRow(tool, def) {
     }
     const boolSwitch = row.querySelector('[data-setting-bool]');
     if (boolSwitch) {
-        boolSwitch.querySelectorAll('.tri-btn').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const isOn = btn.getAttribute('data-val') === 'on';
-                setToolSettingValue(tool.name, def.key, isOn);
-                setDuoSwitch(boolSwitch, isOn);
-            });
+        boolSwitch.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const isOn = boolSwitch.getAttribute('aria-checked') !== 'true';
+            boolSwitch.setAttribute('aria-checked', String(isOn));
+            boolSwitch.classList.toggle('s-switch--on', isOn);
+            setToolSettingValue(tool.name, def.key, isOn);
         });
     }
     const input = row.querySelector('[data-setting-input]');
@@ -402,9 +358,9 @@ window.newToolShowError = newToolShowError;
 function newToolUpdateCreateLabel() {
     // Create is for the Blank pane; Browse installs per row and imports use the Install button.
     const createBtn = document.getElementById('newtool-create');
-    if (createBtn) createBtn.style.display = newToolActivePane === 'blank' ? '' : 'none';
+    if (createBtn) createBtn.hidden = newToolActivePane !== 'blank';
     const installBtn = document.getElementById('newtool-install');
-    if (installBtn) installBtn.style.display = newToolDroppedSource ? '' : 'none';
+    if (installBtn) installBtn.hidden = !newToolDroppedSource;
 }
 
 // --- AST_EXPORTS_START ---
@@ -574,9 +530,15 @@ window.saveToolSettingsState = saveToolSettingsState;
 // --- setNewToolPane.js ---
 function setNewToolPane(pane) {
     newToolActivePane = pane;
-    const tabs = document.querySelectorAll('.newtool-source-tab');
-    const panes = document.querySelectorAll('.newtool-pane');
-    tabs.forEach(tab => tab.classList.toggle('active', tab.dataset.pane === pane));
+    // Scope to the MCP pane: viewers/skills share .s-subtab and must not be toggled.
+    const mcpPane = document.getElementById('settings-pane-mcp');
+    const tabs = mcpPane ? mcpPane.querySelectorAll('.s-subtab, .newtool-source-tab') : [];
+    const panes = mcpPane ? mcpPane.querySelectorAll('.newtool-pane') : document.querySelectorAll('.newtool-pane');
+    tabs.forEach(tab => {
+        const active = tab.dataset.pane === pane;
+        tab.classList.toggle('active', active);
+        tab.classList.toggle('s-subtab--active', active);
+    });
     panes.forEach(p => p.classList.toggle('active', p.dataset.pane === pane));
     newToolShowError('');
     newToolUpdateCreateLabel();
@@ -598,6 +560,13 @@ function setNewToolPane(pane) {
         // Direct sub-tab clicks bypass the settings modal's tab hydration, so refresh
         // the advertised server list here too (cached probe, no extra round-trips).
         if (typeof renderMcpServersList === 'function') renderMcpServersList();
+    } else if (pane === 'configure') {
+        // Deep-link only: renderToolDetail is called by notifyTabActivated when
+        // opts.tool is present. A bare sub-tab click shows the last rendered
+        // detail or the empty host.
+        if (typeof window.renderToolDetail === 'function' && typeof window._toolDetailName === 'string') {
+            window.renderToolDetail(window._toolDetailName);
+        }
     }
 }
 
@@ -1506,6 +1475,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (typeof renderToolsList === 'function') renderToolsList();
                 if (typeof renderExplorerTree === 'function') renderExplorerTree();
                 if (typeof refreshMcpServerBadges === 'function') refreshMcpServerBadges();
+                if (typeof window.openToolDetail === 'function') window.openToolDetail(res.name || bundleName);
             }
         });
     }

@@ -212,7 +212,9 @@ class TestSettingsWiring(unittest.TestCase):
         # Core rows must be non-revocable and revocable rows must write through the core.
         self.assertIn("setProfileGrant", GRANTS_UI)
         self.assertIn("resetProfileGrants", GRANTS_UI)
-        self.assertIn("checked disabled", GRANTS_UI)
+        # Core rows are always-on and disabled; the control is now a kit
+        # .s-switch (aria-checked="true" disabled) instead of a checkbox.
+        self.assertIn('aria-checked="true" disabled', GRANTS_UI)
 
     def test_matrix_delegates_listeners_once(self):
         self.assertIn("_saMatrixBound", GRANTS_UI)

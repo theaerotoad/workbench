@@ -9,7 +9,9 @@ import './modules/checkpoints_core.js';
 import './modules/checkpoints_ui.js';
 import './modules/tools_registry.js';
 import './modules/tools_permissions.js';
+import './modules/settings_kit.js';
 import './modules/tools_ui.js';
+import './modules/tool_detail_ui.js';
 import './modules/workspace_core.js';
 import './modules/workspace_explorer.js';
 import './modules/workspace_transfer.js';
@@ -566,7 +568,7 @@ toolsListEl.addEventListener('click', (e) => {
     if (!panel) return;
     e.stopPropagation();
     e.preventDefault();
-    applyGroupPermission(panel, btn.getAttribute('data-val'));
+    applyGroupPermission(panel, btn.dataset.sValue);
     _permHoverBtn = btn;
     _permCtrlDown = true;
     refreshGroupPermPreview();
@@ -1163,23 +1165,6 @@ newToolDropzone.addEventListener('drop', (e) => {
 document.querySelector('#newtool-file-picked .newtool-file-clear').addEventListener('click', () => {
     newToolClearFile();
 });
-document.getElementById('newtool-install').addEventListener('click', async () => {
-    if (!newToolDroppedSource) return;
-    const name = newToolNameInput.value.trim();
-    if (!name) {
-        newToolShowError('Please enter a tool name.');
-        newToolNameInput.focus();
-        return;
-    }
-    const result = createToolFile(name, newToolDroppedSource);
-    if (!result.ok) {
-        newToolShowError(result.error);
-        return;
-    }
-    closeNewToolModal();
-    renderExplorerTree();
-    renderToolsList();
-});
 newToolNameInput.addEventListener('input', () => {
     newToolNameAutoFilled = false;
     newToolShowError('');
@@ -1205,6 +1190,7 @@ newToolCreateBtn.addEventListener('click', () => {
     closeNewToolModal();
     renderExplorerTree();
     renderToolsList();
+    if (typeof window.openToolDetail === 'function') window.openToolDetail(result.name || name);
 });
 newToolSourceEditor.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -1228,6 +1214,7 @@ newToolInstallBtn.addEventListener('click', async () => {
     closeNewToolModal();
     renderExplorerTree();
     renderToolsList();
+    if (typeof window.openToolDetail === 'function') window.openToolDetail(result.name || name);
 });
 newToolNameInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && newToolDroppedSource) { e.preventDefault(); newToolInstallBtn.click(); }

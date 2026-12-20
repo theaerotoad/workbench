@@ -1004,8 +1004,13 @@ window.currentAccent = currentAccent;
 // --- AST_EXPORTS_END ---
 
 // --- getDuoSwitch.js ---
+// Handles both the legacy `.tri-switch.duo-switch` markup and the settings
+// kit's `.s-switch` button (aria-checked / .s-switch--on).
 function getDuoSwitch(el) {
     if (!el) return false;
+    if (el.classList && el.classList.contains('s-switch')) {
+        return el.getAttribute('aria-checked') === 'true' || el.classList.contains('s-switch--on');
+    }
     const onBtn = el.querySelector('[data-val="on"]');
     return !!(onBtn && onBtn.classList.contains('active'));
 }
@@ -1117,6 +1122,12 @@ function initDuoSwitch(id, onChange) {
     const el = document.getElementById(id);
     if (!el) return;
     el.addEventListener('click', e => {
+        if (el.classList && el.classList.contains('s-switch')) {
+            const isOn = !getDuoSwitch(el);
+            setDuoSwitch(el, isOn);
+            onChange(isOn);
+            return;
+        }
         const btn = e.target.closest('[data-val]');
         if (!btn) return;
         const isOn = btn.dataset.val === 'on';
@@ -2135,6 +2146,11 @@ window.setAccent = setAccent;
 // --- setDuoSwitch.js ---
 function setDuoSwitch(el, isOn) {
     if (!el) return;
+    if (el.classList && el.classList.contains('s-switch')) {
+        el.setAttribute('aria-checked', String(!!isOn));
+        el.classList.toggle('s-switch--on', !!isOn);
+        return;
+    }
     el.querySelectorAll('[data-val]').forEach(btn => {
         const val = btn.dataset.val;
         const active = (val === 'on') === !!isOn;
@@ -3152,6 +3168,10 @@ function updateAgentFilesSwitch() {
     sw.querySelectorAll('[data-agent-val]').forEach(btn => {
         const val = btn.dataset.agentVal;
         const active = (val === 'hide' && isHidden) || (val === 'show' && !isHidden);
+        if (btn.classList.contains('s-segment')) {
+            btn.classList.toggle('s-segment--active', active);
+            return;
+        }
         btn.className = `tri-btn ${val === 'hide' ? 'never' : 'always'} ${active ? 'active ' + (val === 'hide' ? 'never' : 'always') : ''}`;
     });
 }

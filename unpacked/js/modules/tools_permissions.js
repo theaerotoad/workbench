@@ -8,9 +8,10 @@ window._isInsideToolModelPicker = _isInsideToolModelPicker;
 // --- AST_EXPORTS_END ---
 
 // --- _permSwitchBtn.js ---
+// Kit markup: .s-segment[data-s-value] inside .s-segmented[data-tool].
 function _permSwitchBtn(target) {
-    const btn = target && target.closest ? target.closest('.tri-btn') : null;
-    return (btn && btn.closest('.tri-switch[data-tool]') && toolsListEl.contains(btn)) ? btn : null;
+    const btn = target && target.closest ? target.closest('.s-segment[data-s-value]') : null;
+    return (btn && btn.closest('.s-segmented[data-tool]') && toolsListEl.contains(btn)) ? btn : null;
 }
 
 // --- AST_EXPORTS_START ---
@@ -121,12 +122,11 @@ window._tmpRender = _tmpRender;
 
 // --- applyGroupPermission.js ---
 function applyGroupPermission(panel, val) {
-    const switches = Array.from(panel.querySelectorAll('.tri-switch[data-tool]'));
+    const switches = Array.from(panel.querySelectorAll('.s-segmented[data-tool]'));
     switches.forEach(sw => {
         setToolPermission(sw.getAttribute('data-tool'), val);
-        sw.querySelectorAll('.tri-btn').forEach(b => {
-            const bVal = b.getAttribute('data-val');
-            b.className = `tri-btn ${bVal} ${bVal === val ? 'active ' + bVal : ''}`;
+        sw.querySelectorAll('.s-segment').forEach(b => {
+            b.classList.toggle('s-segment--active', b.dataset.sValue === val);
         });
     });
 }
@@ -403,12 +403,12 @@ window.openToolModelPicker = openToolModelPicker;
 
 // --- refreshGroupPermPreview.js ---
 function refreshGroupPermPreview() {
-    toolsListEl.querySelectorAll('.tri-btn.group-preview').forEach(b => b.classList.remove('group-preview'));
+    toolsListEl.querySelectorAll('.s-segment.group-preview').forEach(b => b.classList.remove('group-preview'));
     if (!_permCtrlDown || !_permHoverBtn || !_permHoverBtn.isConnected) return;
     const panel = _permHoverBtn.closest('.tool-section-panel');
     if (!panel) return;
-    const val = _permHoverBtn.getAttribute('data-val');
-    panel.querySelectorAll('.tri-switch[data-tool] .tri-btn[data-val="' + val + '"]').forEach(b => b.classList.add('group-preview'));
+    const val = _permHoverBtn.dataset.sValue;
+    panel.querySelectorAll('.s-segmented[data-tool] .s-segment[data-s-value="' + val + '"]').forEach(b => b.classList.add('group-preview'));
 }
 
 // --- AST_EXPORTS_START ---

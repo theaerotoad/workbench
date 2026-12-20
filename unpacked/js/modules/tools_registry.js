@@ -354,7 +354,7 @@ async function handler(args, api) {
     saveWorkspaceToolsState(getWorkspaceToolsKey(), cfg);
 
     rebuildToolRegistryFromFiles();
-    return { ok: true, path: fp };
+    return { ok: true, name, path: fp };
     }
 
 // --- AST_EXPORTS_START ---
@@ -649,7 +649,10 @@ function getToolsForMode(mode, hasVision = currentModelHasVision()) {
         window.AppConfig.get('subagent-allow-async', 'false') === 'true';
 
     return getAllTools()
-        .filter(t => !t.error && t.permission !== 'never' && (t.modes || []).includes(mode) && isToolAvailableForVision(t, hasVision))
+        // customTools[].enabled === false (the Tool Detail enable switch) hides
+        // the tool from the model-facing list; permission 'never' stays the
+        // hard block for the UI. Built-ins have no enabled flag and are unaffected.
+        .filter(t => !isToolDisabled(t) && !t.error && t.permission !== 'never' && (t.modes || []).includes(mode) && isToolAvailableForVision(t, hasVision))
         .map(t => {
             let params = stripSchemaExtensions(t.parameters);
             if (t.name === 'subagent' && !allowAsyncSubagents && params && typeof params === 'object') {
@@ -681,6 +684,25 @@ function getToolsForMode(mode, hasVision = currentModelHasVision()) {
 
 // --- AST_EXPORTS_START ---
 window.getToolsForMode = getToolsForMode;
+// --- AST_EXPORTS_END ---
+
+// --- isToolDisabled.js ---
+// Whether a tool is switched off via customTools[].enabled === false.
+// Built-ins have no enabled flag and are never "disabled" here.
+function isToolDisabled(tool) {
+    if (!tool || tool.builtin) return false;
+    if (typeof tool.enabled === 'boolean') return !tool.enabled;
+    try {
+        const cfg = typeof window.getWorkspaceToolsConfig === 'function' ? window.getWorkspaceToolsConfig() : null;
+        const entry = cfg && Array.isArray(cfg.customTools) ? cfg.customTools.find(t => t.name === tool.name) : null;
+        return entry ? entry.enabled === false : false;
+    } catch (e) {
+        return false;
+    }
+}
+
+// --- AST_EXPORTS_START ---
+window.isToolDisabled = isToolDisabled;
 // --- AST_EXPORTS_END ---
 
 // --- isToolAvailableForVision.js ---
@@ -849,7 +871,12 @@ function rebuildToolRegistryFromFiles() {
             code: extractHandlerBody(source),
             builtin: isBuiltin,
             locked: lockState[meta.name] !== undefined ? lockState[meta.name] : isBuiltin,
-            fileName
+            fileName,
+            enabled: isBuiltin ? true : (() => {
+                const cfg = getWorkspaceToolsConfig();
+                const entry = cfg && Array.isArray(cfg.customTools) ? cfg.customTools.find(t => t.name === meta.name) : null;
+                return entry ? entry.enabled !== false : true;
+            })()
         };
     });
     toolRegistry = next;

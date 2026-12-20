@@ -424,7 +424,13 @@ class TestSettingsPlumbing(unittest.TestCase):
     def test_tri_state_settings_are_selects_not_duo_switches(self):
         # setDuoSwitch is binary (data-val on/off), so 'turns' vs 'full' needs a <select>.
         for element_id in ("settings-subagent-budget-nudge", "settings-subagent-context-guard"):
-            block = slice_between(TEMPLATE, f'<select id="{element_id}">', "</select>", element_id)
+            # The settings kit emits <select class="s-select" id="...">; accept either order.
+            start = min(
+                (idx for idx in (TEMPLATE.find(f'<select id="{element_id}">'),
+                                 TEMPLATE.find(f'id="{element_id}"')) if idx != -1),
+                default=-1)
+            self.assertNotEqual(start, -1, f"{element_id} select not found")
+            block = TEMPLATE[start:TEMPLATE.index("</select>", start)]
             self.assertIn("<option", block)
         self.assertIn('<option value="full">', TEMPLATE,
                       "context-pressure nudges must be reachable, not just off/turns")

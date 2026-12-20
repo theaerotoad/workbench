@@ -77,45 +77,44 @@
     }
 
     function buildViewerSettingRow(viewer, def) {
+        // Shared kit setting-row markup; viewers keep their own data
+        // attributes (data-vsetting-*) and persistence path.
         const row = document.createElement('div');
-        row.className = 'ct-tool-setting-row' + (def.type === 'boolean' ? ' inline' : '');
+        row.className = def.type === 'boolean' ? 's-field s-field--row' : 's-field s-field--stacked';
         const value = window.getViewerSettingValue(viewer.id, def.key);
 
         let controlHTML;
         if (def.type === 'boolean') {
-            controlHTML = `<div class="tri-switch duo-switch" data-vsetting-bool="${esc(def.key)}">
-                <button type="button" class="tri-btn off ${!value ? 'active off' : ''}" data-val="off">off</button>
-                <button type="button" class="tri-btn on ${value ? 'active on' : ''}" data-val="on">on</button>
-            </div>`;
+            controlHTML = `<button type="button" class="s-switch${value ? ' s-switch--on' : ''}" role="switch" aria-checked="${!!value}" data-vsetting-bool="${esc(def.key)}" aria-label="${esc(def.label)}"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>`;
         } else if (def.type === 'select') {
-            controlHTML = `<select data-vsetting-input="${esc(def.key)}">
+            controlHTML = `<select class="s-select" data-vsetting-input="${esc(def.key)}">
                 ${(def.options || []).map(o => `<option value="${esc(o)}" ${o === value ? 'selected' : ''}>${esc(o)}</option>`).join('')}
             </select>`;
         } else if (def.type === 'number') {
             const minAttr = def.min !== undefined ? ` min="${def.min}"` : '';
             const maxAttr = def.max !== undefined ? ` max="${def.max}"` : '';
-            controlHTML = `<input type="number" data-vsetting-input="${esc(def.key)}" value="${esc(String(value))}"${minAttr}${maxAttr}>`;
+            const stepAttr = def.step !== undefined ? ` step="${esc(String(def.step))}"` : '';
+            controlHTML = `<input type="number" class="s-input" data-vsetting-input="${esc(def.key)}" value="${esc(String(value))}"${minAttr}${maxAttr}${stepAttr}>`;
         } else {
-            controlHTML = `<input type="text" data-vsetting-input="${esc(def.key)}" value="${esc(String(value ?? ''))}">`;
+            controlHTML = `<input type="text" class="s-input" data-vsetting-input="${esc(def.key)}" value="${esc(String(value ?? ''))}">`;
         }
 
         row.innerHTML = `
-            <div class="ct-tool-setting-label" title="${esc(def.description || '')}">
-                <span class="name">${esc(def.label)}</span>
-                ${def.description ? `<span class="desc">${esc(def.description)}</span>` : ''}
+            <div class="s-field-label" title="${esc(def.description || '')}">
+                <span>${esc(def.label)}</span>
+                ${def.description ? `<span class="s-field-hint">${esc(def.description)}</span>` : ''}
             </div>
             ${controlHTML}
         `;
 
         const boolSwitch = row.querySelector('[data-vsetting-bool]');
         if (boolSwitch) {
-            boolSwitch.querySelectorAll('.tri-btn').forEach(btn => {
-                btn.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    const isOn = btn.getAttribute('data-val') === 'on';
-                    window.setViewerSettingValue(viewer.id, def.key, isOn);
-                    if (typeof window.setDuoSwitch === 'function') window.setDuoSwitch(boolSwitch, isOn);
-                });
+            boolSwitch.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const isOn = boolSwitch.getAttribute('aria-checked') !== 'true';
+                boolSwitch.setAttribute('aria-checked', String(isOn));
+                boolSwitch.classList.toggle('s-switch--on', isOn);
+                window.setViewerSettingValue(viewer.id, def.key, isOn);
             });
         }
         const input = row.querySelector('[data-vsetting-input]');
@@ -175,10 +174,7 @@
                 }
                 <button type="button" class="ct-icon-btn" data-edit-viewer="${esc(viewer.id)}" title="Edit viewer source in Monaco"><span class="icon" style="font-size:15px;">code</span></button>
                 <button type="button" class="ct-icon-btn danger" data-delete-viewer="${esc(viewer.id)}" title="Uninstall viewer"><span class="icon" style="font-size:15px;">delete</span></button>
-                <div class="tri-switch duo-switch" data-enable-viewer="${esc(viewer.id)}">
-                    <button type="button" class="tri-btn off ${!viewer.enabled ? 'active off' : ''}" data-val="off">off</button>
-                    <button type="button" class="tri-btn on ${viewer.enabled ? 'active on' : ''}" data-val="on">on</button>
-                </div>
+                <button type="button" class="s-switch${viewer.enabled ? ' s-switch--on' : ''}" role="switch" aria-checked="${!!viewer.enabled}" data-enable-viewer="${esc(viewer.id)}" aria-label="Enable viewer"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
             </div>
         `;
 
@@ -211,15 +207,14 @@
         });
 
         const enableSwitch = row.querySelector('[data-enable-viewer]');
-        enableSwitch.querySelectorAll('.tri-btn').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const isOn = btn.getAttribute('data-val') === 'on';
-                window.setViewerEnabled(viewer.id, isOn);
-                if (typeof window.setDuoSwitch === 'function') window.setDuoSwitch(enableSwitch, isOn);
-                const nameEl = row.querySelector('[data-viewer-name]');
-                if (nameEl && !viewer.error) nameEl.classList.toggle('faint', !isOn);
-            });
+        enableSwitch.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const isOn = enableSwitch.getAttribute('aria-checked') !== 'true';
+            enableSwitch.setAttribute('aria-checked', String(isOn));
+            enableSwitch.classList.toggle('s-switch--on', isOn);
+            window.setViewerEnabled(viewer.id, isOn);
+            const nameEl = row.querySelector('[data-viewer-name]');
+            if (nameEl && !viewer.error) nameEl.classList.toggle('faint', !isOn);
         });
 
         wrap.appendChild(row);
@@ -600,7 +595,9 @@
         if (!paneRoot) return;
 
         paneRoot.querySelectorAll('.viewer-source-tab').forEach(tab => {
-            tab.classList.toggle('active', tab.dataset.pane === activePane);
+            const active = tab.dataset.pane === activePane;
+            tab.classList.toggle('active', active);
+            tab.classList.toggle('s-subtab--active', active);
         });
         paneRoot.querySelectorAll('.viewer-subpane').forEach(p => {
             p.classList.toggle('active', p.dataset.pane === activePane);

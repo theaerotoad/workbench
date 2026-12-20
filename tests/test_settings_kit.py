@@ -1,0 +1,178 @@
+"""Structural tests for the unified settings design kit and Tool Detail.
+
+Browser behaviour (DOM interaction, focus trap, theme rendering) needs a
+real browser; this file asserts the invariants that keep the kit honest:
+
+- settings_kit.js exports every builder with AST_EXPORTS markers;
+- the template panes no longer use tri-switch/duo-switch markup or inline
+  styles (except the allow-listed background thumbnail / slider value
+  containers and the hidden file inputs that use `hidden` instead);
+- tool_detail_ui.js persists through the existing save paths only;
+- all four install call sites route to openToolDetail;
+- settings-kit.css uses no hardcoded hex colors;
+- customTools[].enabled is honoured by getToolsForMode (step 17).
+"""
+
+import os
+import re
+import sys
+import unittest
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, _ROOT)
+
+JS = lambda *p: os.path.join(_ROOT, "unpacked/js", *p)
+CSS = lambda *p: os.path.join(_ROOT, "unpacked/styles", *p)
+
+
+def read(path):
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+TEMPLATE = read(os.path.join(_ROOT, "unpacked/index.template.html"))
+KIT_JS = read(JS("modules/settings_kit.js"))
+KIT_CSS = read(CSS("settings-kit.css"))
+DETAIL_JS = read(JS("modules/tool_detail_ui.js"))
+SETTINGS_MODAL_JS = read(JS("modules/settings_modal.js"))
+TOOLS_UI = read(JS("modules/tools_ui.js"))
+REGISTRY = read(JS("modules/tools_registry.js"))
+GITHUB_JS = read(JS("github.js"))
+UI_CHAT = read(JS("ui_chat.js"))
+
+
+def slice_between(src, start_marker, end_marker, name):
+    start = src.index(start_marker)
+    end = src.index(end_marker, start) + len(end_marker)
+    return src[start:end]
+
+
+def settings_panes(template):
+    """Slice from the first settings pane to the end of the modal body."""
+    start = template.index('<section class="settings-pane')
+    end = template.index('<!-- Compatibility anchors')
+    return template[start:end]
+
+
+class TestKitExports(unittest.TestCase):
+    def test_builders_exported_with_markers(self):
+        self.assertIn("// --- AST_EXPORTS_START ---", KIT_JS)
+        self.assertIn("// --- AST_EXPORTS_END ---", KIT_JS)
+        exports = slice_between(KIT_JS, "// --- AST_EXPORTS_START ---", "// --- AST_EXPORTS_END ---", "exports")
+        for name in ("sSection", "sField", "sSwitch", "sSegmented", "sNumberField",
+                     "sTextField", "sSelect", "sSlider", "sButton", "sBadge",
+                     "sListRow", "sEmptyState", "sBanner", "sSubtabs", "sSettingRow",
+                     "wireSettingsSwitch", "wireSettingsSegmented", "wireSettingsSlider",
+                     "escapeHtml"):
+            self.assertIn(f"window.{name}", exports, f"window.{name} must be exported")
+
+    def test_kit_does_not_touch_storage(self):
+        # Only the code body matters: the header comment names AppConfig.set
+        # as an *example* caller callback.
+        body = KIT_JS.split("*/", 1)[1].split("// --- AST_EXPORTS_START ---")[0]
+        self.assertNotIn("localStorage", body)
+        self.assertNotIn("AppConfig", body)
+        self.assertNotIn("saveWorkspaceToolsState", body)
+
+
+class TestTemplateKitMigration(unittest.TestCase):
+    def test_no_tri_or_duo_switch_in_settings_panes(self):
+        panes = settings_panes(TEMPLATE)
+        self.assertNotIn("tri-switch", panes)
+        self.assertNotIn("duo-switch", panes)
+        self.assertNotIn("tri-btn", panes)
+
+    def test_no_inline_styles_in_migrated_panes(self):
+        # Phase 2 migrated Workspace / Appearance / Subagents / Security /
+        # Data / About; the MCP / Viewers / Skills browse panes keep their
+        # legacy inline styles until Phase 5's purge.
+        migrated_ids = ("settings-pane-workspace", "settings-pane-appearance",
+                        "settings-pane-subagents", "settings-pane-security",
+                        "settings-pane-data", "settings-pane-about")
+        for pane_id in migrated_ids:
+            start = TEMPLATE.index(f'id="{pane_id}"')
+            end = TEMPLATE.index('</section>', start)
+            block = TEMPLATE[start:end]
+            # Tolerated: the models-modal-close compat button's display:none
+            # lives outside these panes; the Data button row's flex container.
+            allowed = re.compile(r'style="(?:display:flex; gap:8px; flex-wrap:wrap;)"')
+            for match in re.finditer(r'style="[^"]*"', block):
+                self.assertTrue(allowed.search(match.group(0)),
+                                f"unexpected inline style in {pane_id}: {match.group(0)}")
+
+    def test_kit_stylesheet_linked_after_settings_modal(self):
+        kit_pos = TEMPLATE.index('href="./styles/settings-kit.css"')
+        modal_pos = TEMPLATE.index('href="./styles/settings-modal.css"')
+        subagents_pos = TEMPLATE.index('href="./styles/subagents.css"')
+        self.assertLess(modal_pos, kit_pos)
+        self.assertLess(kit_pos, subagents_pos)
+
+    def test_kit_and_detail_modules_registered(self):
+        self.assertIn('src="./js/modules/settings_kit.js"', TEMPLATE)
+        # tool_detail_ui.js is pulled in by the three host entry points.
+        for host in ("ui_chat.js", "ui_editor.js", "ui_explorer.js"):
+            self.assertIn("./modules/tool_detail_ui.js", read(JS(host)), host)
+
+    def test_configure_pane_present(self):
+        self.assertIn('id="newtool-pane-configure"', TEMPLATE)
+        self.assertIn('id="newtool-pane-configure-body"', TEMPLATE)
+        self.assertIn('data-pane="configure"', TEMPLATE)
+
+
+class TestToolDetailWiring(unittest.TestCase):
+    def test_detail_uses_existing_persistence_paths(self):
+        self.assertIn("setToolSettingValue", DETAIL_JS)
+        self.assertIn("setToolPermission", DETAIL_JS)
+        self.assertIn("setProfileGrant", DETAIL_JS)
+        self.assertIn("getProfileGrants", DETAIL_JS)
+        self.assertIn("isEligibleForSubagent", DETAIL_JS)
+        self.assertIn("saveWorkspaceToolsState", DETAIL_JS)
+        self.assertIn("setToolLocked", DETAIL_JS)
+
+    def test_detail_never_explains_never_as_grantable(self):
+        # Permission 'never' must render an explanation banner, not dead checkboxes.
+        self.assertIn("Permission is set to", DETAIL_JS)
+
+    def test_install_paths_route_to_detail(self):
+        # Each handler guards with typeof window.openToolDetail and calls it,
+        # so two mentions per handler (import + blank).
+        self.assertEqual(UI_CHAT.count("window.openToolDetail(result.name || name)"), 2,
+                         "import + blank install handlers")
+        self.assertIn("window.openToolDetail(result.name || name)", GITHUB_JS, "browse install")
+        self.assertIn("window.openToolDetail(res.name || bundleName)", TOOLS_UI, "MCP create bundle")
+
+    def test_controller_hydrates_configure(self):
+        self.assertIn("subTab === 'configure'", SETTINGS_MODAL_JS)
+        self.assertIn("renderToolDetail", SETTINGS_MODAL_JS)
+        self.assertIn("typeof window.renderToolDetail === 'function'", SETTINGS_MODAL_JS)
+
+    def test_security_rows_deep_link(self):
+        self.assertIn("openToolDetail", TOOLS_UI)
+
+
+class TestEnableSemantics(unittest.TestCase):
+    def test_get_tools_for_mode_honors_enabled(self):
+        fn = slice_between(REGISTRY, "function getToolsForMode", "function isToolDisabled", "getToolsForMode")
+        self.assertIn("isToolDisabled", fn)
+
+    def test_create_tool_file_returns_name(self):
+        fn = slice_between(REGISTRY, "function createToolFile", "window.createToolFile", "createToolFile")
+        self.assertIn("return { ok: true, name", fn)
+
+
+class TestKitCss(unittest.TestCase):
+    def test_no_hardcoded_hex(self):
+        # The kit must be token-only; hex literals are the stale-palette smell.
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", KIT_CSS), "kit CSS must not hardcode hex colors")
+
+    def test_slider_is_styled(self):
+        self.assertIn('input[type="range"]', KIT_CSS)
+        self.assertIn(".s-slider-value", KIT_CSS)
+
+    def test_aliases_present(self):
+        for cls in (".settings-panel-group", ".settings-panel-header", ".tri-switch", ".newtool-source-tab"):
+            self.assertIn(cls, KIT_CSS, f"alias for {cls} must exist")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -385,7 +385,9 @@
         if (!paneRoot) return;
 
         paneRoot.querySelectorAll('.skills-source-tab').forEach(tab => {
-            tab.classList.toggle('active', tab.dataset.pane === activePane);
+            const active = tab.dataset.pane === activePane;
+            tab.classList.toggle('active', active);
+            tab.classList.toggle('s-subtab--active', active);
         });
         paneRoot.querySelectorAll('.skills-subpane').forEach(p => {
             p.classList.toggle('active', p.dataset.pane === activePane);

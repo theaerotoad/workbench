@@ -5,6 +5,8 @@
 
 let _activeSettingsTab = 'workspace';
 let _isInitialized = false;
+let _settingsFocusRestoreEl = null;
+let _settingsTrapHandler = null;
 
 /**
  * Open the Settings Modal focused on a specific category tab.
@@ -17,12 +19,57 @@ export function openSettingsModal(tabId = 'workspace', opts = {}) {
     const overlay = document.getElementById('settings-modal-overlay');
     if (!overlay) return;
 
+    if (overlay.style.display === 'none' || !overlay.style.display) {
+        _settingsFocusRestoreEl = document.activeElement;
+    }
     switchSettingsTab(tabId, opts);
     overlay.style.display = 'flex';
 
     document.dispatchEvent(new CustomEvent('workbench:settings-open', {
         detail: { tabId, opts }
     }));
+
+    // Focus management: land on the active pane's first focusable control,
+    // falling back to the close button. Tab is trapped inside the modal.
+    const pane = overlay.querySelector(`.settings-pane[data-pane="${targetTab(tabId)}"].active`);
+    const focusable = pane
+        ? pane.querySelector('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
+        : null;
+    const target = focusable || overlay.querySelector('#settings-modal-close');
+    if (target) target.focus();
+    installSettingsFocusTrap();
+}
+
+function targetTab(tabId) {
+    return ['workspace', 'appearance', 'models', 'subagents', 'mcp', 'viewers', 'skills', 'security', 'data', 'about'].includes(tabId) ? tabId : 'workspace';
+}
+
+function installSettingsFocusTrap() {
+    const overlay = document.getElementById('settings-modal-overlay');
+    if (!overlay || _settingsTrapHandler) return;
+    _settingsTrapHandler = (e) => {
+        if (e.key !== 'Tab' || overlay.style.display === 'none') return;
+        const focusable = Array.from(overlay.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])'))
+            .filter(el => !el.disabled && el.offsetParent !== null);
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+        }
+    };
+    document.addEventListener('keydown', _settingsTrapHandler);
+}
+
+function removeSettingsFocusTrap() {
+    if (_settingsTrapHandler) {
+        document.removeEventListener('keydown', _settingsTrapHandler);
+        _settingsTrapHandler = null;
+    }
 }
 
 /**
@@ -33,6 +80,11 @@ export function closeSettingsModal() {
     if (!overlay) return;
 
     overlay.style.display = 'none';
+    removeSettingsFocusTrap();
+    if (_settingsFocusRestoreEl && document.contains(_settingsFocusRestoreEl)) {
+        _settingsFocusRestoreEl.focus();
+    }
+    _settingsFocusRestoreEl = null;
 
     document.dispatchEvent(new CustomEvent('workbench:settings-close', {
         detail: { tabId: _activeSettingsTab }
@@ -87,6 +139,16 @@ function notifyTabActivated(tabId, opts = {}) {
         }
     } else if (tabId === 'mcp') {
         const subTab = (opts && opts.subTab) || (typeof newToolActivePane !== 'undefined' && newToolActivePane ? newToolActivePane : 'browse');
+        if (subTab === 'configure' && opts && opts.tool) {
+            window._toolDetailName = opts.tool;
+            if (typeof window.setNewToolPane === 'function') {
+                window.setNewToolPane('configure');
+            }
+            if (typeof window.renderToolDetail === 'function') {
+                window.renderToolDetail(opts.tool);
+            }
+            return;
+        }
         if (typeof window.setNewToolPane === 'function') {
             window.setNewToolPane(subTab);
         }
@@ -200,7 +262,7 @@ export function initSettingsModal() {
     const mcpPane = document.getElementById('settings-pane-mcp');
     if (mcpPane) {
         mcpPane.addEventListener('click', (e) => {
-            const subTabBtn = e.target.closest('.newtool-source-tab');
+            const subTabBtn = e.target.closest('.s-subtab, .newtool-source-tab');
             if (subTabBtn && subTabBtn.dataset.pane) {
                 if (typeof window.setNewToolPane === 'function') {
                     window.setNewToolPane(subTabBtn.dataset.pane);
@@ -213,7 +275,7 @@ export function initSettingsModal() {
     const viewersPane = document.getElementById('settings-pane-viewers');
     if (viewersPane) {
         viewersPane.addEventListener('click', (e) => {
-            const subTabBtn = e.target.closest('.viewer-source-tab');
+            const subTabBtn = e.target.closest('.s-subtab, .viewer-source-tab');
             if (subTabBtn && subTabBtn.dataset.pane) {
                 if (typeof window.setViewerSettingsPane === 'function') {
                     window.setViewerSettingsPane(subTabBtn.dataset.pane);
@@ -377,7 +439,8 @@ export function initSettingsModal() {
     if (btnDownloadBackup) {
         btnDownloadBackup.addEventListener('click', async () => {
             if (typeof window.downloadBackup !== 'function') return;
-            const includeSecrets = !!(includeSecretsCb && includeSecretsCb.checked);
+            // The kit switch carries state in aria-checked, not .checked.
+            const includeSecrets = !!(includeSecretsCb && (includeSecretsCb.getAttribute('aria-checked') === 'true' || includeSecretsCb.classList.contains('s-switch--on')));
             btnDownloadBackup.disabled = true;
             try {
                 const filename = await window.downloadBackup({ includeSecrets });
@@ -448,13 +511,26 @@ export function initSettingsModal() {
         });
     }
 
-    // Shield agent switch inside Security tab
+    // Data tab: "include secrets" kit switch (was a native checkbox).
+    if (includeSecretsCb && includeSecretsCb.classList.contains('s-switch')) {
+        includeSecretsCb.addEventListener('click', () => {
+            const isOn = includeSecretsCb.getAttribute('aria-checked') !== 'true';
+            includeSecretsCb.setAttribute('aria-checked', String(isOn));
+            includeSecretsCb.classList.toggle('s-switch--on', isOn);
+        });
+    }
+
+    // Shield agent switch inside Security tab (kit .s-segmented)
     const agentSwitch = document.getElementById('shield-agent-switch');
     if (agentSwitch) {
         agentSwitch.addEventListener('click', (e) => {
             const btn = e.target.closest('[data-agent-val]');
             if (!btn) return;
             const hide = btn.dataset.agentVal === 'hide';
+            agentSwitch.querySelectorAll('.s-segment').forEach(s => {
+                const active = s.dataset.agentVal === btn.dataset.agentVal;
+                s.classList.toggle('s-segment--active', active);
+            });
             if (typeof AppConfig !== 'undefined' && AppConfig.set) {
                 AppConfig.set('hide-agent-files', hide ? 'true' : 'false');
             }
@@ -546,7 +622,7 @@ function updateBackgroundSettingsUI() {
  if (brightnessLabel) brightnessLabel.textContent = `${brightnessVal}%`;
 
     if (enabled && bgPath) {
-        if (clearBtn) clearBtn.style.display = 'inline-flex';
+        if (clearBtn) clearBtn.hidden = false;
         if (thumb) {
             thumb.innerHTML = '';
             (async () => {
@@ -560,15 +636,15 @@ function updateBackgroundSettingsUI() {
                     thumb.style.backgroundImage = `url("${src}")`;
                 } else {
                     thumb.style.backgroundImage = 'none';
-                    thumb.innerHTML = '<span class="icon" style="font-size:24px;">image</span>';
+                    thumb.innerHTML = '<span class="icon">image</span>';
                 }
             })();
         }
     } else {
-        if (clearBtn) clearBtn.style.display = 'none';
+        if (clearBtn) clearBtn.hidden = true;
         if (thumb) {
             thumb.style.backgroundImage = 'none';
-            thumb.innerHTML = '<span class="icon" style="font-size:24px;">image</span>';
+            thumb.innerHTML = '<span class="icon">image</span>';
         }
     }
 }

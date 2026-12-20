@@ -12,6 +12,17 @@
     --bg-input: #222222;
     --bg-sidebar: #121212;
     --bg-secondary: #1a1a1a;
+    /* Guaranteed tokens used by the settings kit (settings-kit.css) and
+       settings-modal.css; modern-theme.css already defines --bg-card. */
+    --bg: #181818;
+    --bg-card: #1a1a1a;
+    --accent: #56b6c2;
+    --accent-rgb: 86,182,194;
+    --accent-2: #56b6c2;
+    --success: #98c379;
+    --warning: #e5c07b;
+    --danger: #e06c75;
+    --on-accent: #181818;
     --bg-hover: rgba(255, 255, 255, 0.05);
     --border: #2e2e2e;
     --border-highlight: #3d3d3d;
@@ -45,6 +56,13 @@ html.theme-light {
     --border-highlight: rgba(0, 0, 0, 0.15);
     --fg: #24242c;
     --dim: #717182;
+    /* Light-mode values for the tokens added above (no existing values changed). */
+    --bg: #ffffff;
+    --bg-card: #ffffff;
+    --accent: #56b6c2;
+    --accent-rgb: 86,182,194;
+    --accent-2: #56b6c2;
+    --on-accent: #ffffff;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }

@@ -711,10 +711,11 @@ html.theme-light body.has-custom-bg #subagent-view-container {
     text-decoration: line-through;
 }
 
-.subagent-grant-row input[type="checkbox"] {
+.subagent-grant-row .s-switch {
     margin: 0;
     flex: 0 0 auto;
 }
+.subagent-grant-row .s-switch[disabled] { opacity: 0.6; cursor: default; }
 
 .subagent-grant-name {
     font-variant-ligatures: none;
