@@ -276,7 +276,7 @@
    theme-variable driven and consistent across dark/light/medium. */
 li.md-task-item {
     display: flex; align-items: flex-start; gap: 7px;
-    list-style: none; margin-left: -18px;
+    list-style: none;
 }
 li.md-task-item > .md-task-checkbox {
     -webkit-appearance: none; appearance: none;
@@ -590,8 +590,11 @@ html.theme-light .svg-box.show-code .btn-toggle-svg {
 .tool-group-body { display: flex; flex-direction: column; gap: 1px; }
 .tool-group.collapsed .tool-group-body { display: none; }
 .tool-group-header {
-    display: flex; align-items: center; gap: 6px;
-    padding: 2px 6px; cursor: pointer; user-select: none;
+    /* gap/padding match .tool-box-header (8px / 3px 6px) so the group's
+       result icon lines up with the status icons of the tool boxes nested
+       inside it (which sit 16px in via .tool-group-body > .tool-box). */
+    display: flex; align-items: center; gap: 8px;
+    padding: 3px 6px; cursor: pointer; user-select: none;
     background: transparent; border-radius: 2px; transition: all 0.12s ease;
 }
 .tool-group-header:hover { background: var(--bg-hover); }
@@ -600,16 +603,18 @@ html.theme-light .svg-box.show-code .btn-toggle-svg {
 .tool-group.failed .tool-group-header { background: rgba(229, 192, 123, 0.08); }
 .tool-group.failed .tool-group-header:hover { background: rgba(229, 192, 123, 0.15); }
 /* Group result icon: sits right after the fold chevron. Empty/neutral while
-   the batch runs, green 'check' when all calls succeeded, red 'error' glyph
-   (with the failure tooltip) otherwise. Set by the runner's
-   finalizeToolGroupResult / subagents_ui's onSubagentToolDone. */
+   the batch runs, 'check' when all calls succeeded, 'error' glyph otherwise.
+   Set by the runner's finalizeToolGroupResult / subagents_ui's
+   onSubagentToolDone. Colors match the per-tool-box status icons
+   (chat_tool_boxes.js: statusColor = var(--dim) on success, var(--red) on
+   error) so grouped and single tool calls read identically. */
 .tool-group-result-icon {
     font-size: 14px;
     flex-shrink: 0;
     min-width: 14px;
     color: var(--dim);
 }
-.tool-group-result-icon.success { color: var(--green); }
+.tool-group-result-icon.success { color: var(--dim); }
 .tool-group.failed .tool-group-result-icon,
 .tool-group-result-icon.failed { color: var(--red, #e06c75); }
 .tool-group-fail-indicator {

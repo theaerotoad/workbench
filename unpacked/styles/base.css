@@ -284,7 +284,11 @@ body {
 @property --glow-angle { syntax: '<angle>'; inherits: true; initial-value: 0deg; }
 #dock-glow {
     --glow-rgb: var(--primary-rgb);
-    position: absolute; inset: -1px; z-index: 5; pointer-events: none;
+    /* z-index raised above the dock's positioned children (#prompt-bar,
+       #model-group, #prompt-input-row, ... which are all position:relative
+       with auto z-index and were painting over the glow ring). pointer-events
+       stays none, so it never blocks clicks. */
+    position: absolute; inset: -1px; z-index: 40; pointer-events: none;
     border-radius: inherit; opacity: 0; visibility: hidden;
     transition: opacity 1.2s ease, visibility 0s linear 1.2s;
     animation: dockGlowSpin 9s linear infinite; animation-play-state: paused;
