@@ -136,7 +136,7 @@ body.split-view-active .editor-tab[data-tab-id="chat"] {
     font-size: 12px; font-weight: 500; white-space: nowrap;
     flex: 0 1 168px; min-width: 78px; max-width: 180px;
     box-sizing: border-box;
-    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, flex-basis 0.15s ease;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 .editor-tab[data-tab-id="chat"] {
     flex: 0 0 auto; min-width: 0; max-width: none; padding: 0 10px;
@@ -157,7 +157,11 @@ body.split-view-active .editor-tab[data-tab-id="chat"] {
     border-bottom: 2px solid var(--primary);
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
     font-weight: 500;
-    flex: 0 1 215px; min-width: 96px; max-width: 225px;
+    /* No geometry override: the active tab keeps the same width as its
+       siblings (flex: 0 1 168px from .editor-tab) so selecting a tab never
+       reshuffles the bar. Tabs still shrink together when the bar is full
+       (min-width: 78px), beyond which the #btn-tabs-overflow dropdown lists
+       them. */
 }
 .editor-tab[data-tab-id="chat"].active {
     flex: 0 0 auto; min-width: 0; max-width: none;
