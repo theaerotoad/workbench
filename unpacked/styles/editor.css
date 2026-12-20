@@ -8,8 +8,63 @@
 /* Split View Grid Layout */
 body.split-view-active #main-pane {
     display: grid !important;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    /* Left column is user-resizable via #split-resizer; --split-left-px is set
+       inline by applySplitLeftWidth() and defaults to a 50/50 split. The right
+       column keeps minmax(0,1fr) so it always absorbs the remainder. */
+    grid-template-columns: var(--split-left-px, 50%) minmax(0, 1fr);
     grid-template-rows: auto auto 1fr auto;
+}
+
+/* Split-view pane resizer (chat | editor/subagent). Hidden unless split view
+   is active and the viewport is wide enough; mirrors #sidebar-resizer's
+   pointer-drag pattern (see applySplitView in ui_layout.js). */
+#split-resizer {
+    display: none;
+    position: absolute;
+    /* #main-pane becomes a grid in split view; keep the resizer out of the
+       grid flow so it doesn't claim a column track. */
+    grid-column: 1 / -1;
+    grid-row: 1;
+    top: 0; bottom: 0;
+    left: var(--split-left-px, 50%);
+    width: 7px;
+    margin-left: -3.5px;
+    cursor: col-resize;
+    z-index: 60;
+    touch-action: none;
+}
+body.split-view-active #split-resizer { display: block; }
+@media (max-width: 768px) { #split-resizer { display: none !important; } }
+
+/* Shared subtle drag grip: a small vertical pill centered on the divider.
+   Rests faint, brightens to the accent on hover/drag. */
+.resize-grip {
+    position: absolute;
+    left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    width: 4px; height: 36px;
+    border-radius: 2px;
+    background: var(--dim);
+    opacity: 0.35;
+    /* Interactive, not decorative: the grip is a child of the resizer, so
+       pointer events on it bubble to the resizer's drag handler. This widens
+       the grab area — #sidebar-resizer is only 1px wide under modern-theme. */
+    pointer-events: auto;
+    transition: opacity 0.15s ease, background 0.15s ease;
+}
+/* Hover/drag states: the grip extends past the (1px-wide, under
+   modern-theme) resizer strips, so hovering the grip itself must also count —
+   hence the :hover-on-grip and :has() selectors alongside the parent ones. */
+#split-resizer:hover .resize-grip,
+#split-resizer .resize-grip:hover,
+#split-resizer.dragging .resize-grip,
+#sidebar-resizer:hover .resize-grip,
+#sidebar-resizer .resize-grip:hover,
+#sidebar-resizer.dragging .resize-grip,
+#sidebar-resizer:has(.resize-grip:hover) .resize-grip,
+#split-resizer:has(.resize-grip:hover) .resize-grip {
+    opacity: 0.9;
+    background: var(--accent);
 }
 body.split-view-active #workspace-lease-banner {
     grid-column: 1 / -1;

@@ -49,6 +49,7 @@ const CONFIG_DEFAULTS = {
     'show-code-preview': 'true',
     'msg-timestamps-always': 'false',
     'split-view-enabled': 'false',
+    'split-left-px': '',
     'bg-image-enabled': 'false',
     'bg-image-path': '',
     'bg-image-blur': '10',

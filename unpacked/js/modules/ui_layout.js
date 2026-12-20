@@ -226,6 +226,71 @@ window.applyWindowMode = applyWindowMode;
 // --- AST_EXPORTS_END ---
 
 // --- applySplitView.js ---
+// Minimum width (px) for each pane when dragging the split-view resizer.
+const SPLIT_MIN_PANE_PX = 280;
+
+function applySplitLeftWidth(px) {
+    const mainPane = document.getElementById('main-pane');
+    if (!mainPane) return;
+    const total = mainPane.getBoundingClientRect().width;
+    if (!total) return;
+    const w = Math.round(Math.min(Math.max(px, SPLIT_MIN_PANE_PX), total - SPLIT_MIN_PANE_PX));
+    mainPane.style.setProperty('--split-left-px', w + 'px');
+    return w;
+}
+window.applySplitLeftWidth = applySplitLeftWidth;
+
+function initSplitResizer() {
+    const resizer = document.getElementById('split-resizer');
+    const mainPane = document.getElementById('main-pane');
+    if (!resizer || !mainPane || resizer._splitResizerBound) return;
+    resizer._splitResizerBound = true;
+
+    resizer.addEventListener('pointerdown', (e) => {
+        if (!document.body.classList.contains('split-view-active')) return;
+        e.preventDefault();
+        let dragging = false;
+        let startX = 0, startW = 0;
+        // Seed with the CURRENT LEFT COLUMN WIDTH (px), not the resizer's page
+        // position: applySplitLeftWidth() takes a pane width. Seeding with the
+        // page offset made every drag overshoot by main-pane's left edge and
+        // clamp to the maximum.
+        const total = mainPane.getBoundingClientRect().width;
+        const cur = parseInt(mainPane.style.getPropertyValue('--split-left-px'), 10);
+        startW = cur || Math.round(total / 2);
+        const onMove = (ev) => {
+            if (!dragging) {
+                // First movement past the threshold starts the drag.
+                if (Math.abs(ev.clientX - startX) < 2) return;
+                dragging = true;
+                resizer.classList.add('dragging');
+                document.body.classList.add('resizing');
+            }
+            applySplitLeftWidth(startW + (ev.clientX - startX));
+        };
+        const onUp = () => {
+            if (dragging) {
+                const w = parseInt(mainPane.style.getPropertyValue('--split-left-px'), 10);
+                if (w) AppConfig.set('split-left-px', String(w));
+            }
+            dragging = false;
+            resizer.classList.remove('dragging');
+            document.body.classList.remove('resizing');
+            resizer.releasePointerCapture(e.pointerId);
+            document.removeEventListener('pointermove', onMove);
+            document.removeEventListener('pointerup', onUp);
+            document.removeEventListener('pointercancel', onUp);
+            if (window.monacoEditor) window.monacoEditor.layout();
+            if (window.monacoDiffEditor) window.monacoDiffEditor.layout();
+        };
+        startX = e.clientX;
+        resizer.setPointerCapture(e.pointerId);
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', onUp);
+        document.addEventListener('pointercancel', onUp);
+    });
+}
+
 function applySplitView() {
     const isSplit = AppConfig.get('split-view-enabled') === 'true';
     if (isSplit) {
@@ -236,6 +301,10 @@ function applySplitView() {
                 switchTab(fileTabs[fileTabs.length - 1]);
             }
         }
+        // Restore the user's saved pane split (empty string = never dragged,
+        // so the CSS 50% default applies).
+        const saved = parseInt(AppConfig.get('split-left-px', ''), 10);
+        if (saved > 0) applySplitLeftWidth(saved);
     } else {
         document.body.classList.remove('split-view-active');
     }
@@ -249,6 +318,25 @@ function applySplitView() {
 // --- AST_EXPORTS_START ---
 window.applySplitView = applySplitView;
 // --- AST_EXPORTS_END ---
+
+// Bind the split resizer once the DOM is ready. The element lives in the static
+// template, but this module can load before the document finishes parsing.
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initSplitResizer);
+} else {
+    initSplitResizer();
+}
+
+// Re-clamp the saved split if the window shrinks below it (same pattern as the
+// sidebar resizer in ui_explorer.js).
+window.addEventListener('resize', () => {
+    if (!document.body.classList.contains('split-view-active')) return;
+    const mainPane = document.getElementById('main-pane');
+    const cur = parseInt(mainPane?.style.getPropertyValue('--split-left-px'), 10);
+    if (!cur) return;
+    const clamped = applySplitLeftWidth(cur);
+    if (clamped !== cur) AppConfig.set('split-left-px', String(clamped));
+});
 
 // --- docRenderers.js ---
 const DOCUMENT_RENDERERS = [
