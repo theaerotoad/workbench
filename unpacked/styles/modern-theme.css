@@ -117,6 +117,13 @@ body.has-custom-bg #prompt-input-row {
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
 }
+/* backdrop-filter makes #prompt-input-row a stacking context, which traps
+   #autocomplete-popup (z-index 100) and .attach-menu (1000) inside it — the
+   status glow (#dock-glow / #dock-glow-bottom, z-index 40 in the dock's own
+   layer) would then paint OVER both menus. Raise the two menus above the glow
+   within the input row's context so they always render on top. */
+body.has-custom-bg #prompt-input-row #autocomplete-popup { z-index: 1040; }
+body.has-custom-bg #prompt-input-row .attach-menu { z-index: 1041; }
 body.has-custom-bg #cmd {
     background: transparent !important;
 }
@@ -325,7 +332,7 @@ transition:transform .15s,background .15s}
 
 /* Bottom dock / prompt */
 #bottom-dock-area{background:transparent;border:none;border-radius:0;
- margin:0;padding:10px 18px 14px;box-shadow:none}
+ margin:0;padding:10px 18px 22px 26px;box-shadow:none}
 #statusbar{display:none}
 #status-model{display:none!important}
 .status-badge{border-radius:3px;padding:2px 6px}
@@ -422,7 +429,7 @@ padding:7px 14px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
 @media (max-width:768px){
  #window{border-radius:0;border:none}
  #sidebar{border-radius:0 4px 4px 0;background:#0e0e10;margin-right:0}
- #bottom-dock-area{margin:0 8px 8px;border-radius:4px}
+ #bottom-dock-area{margin:0 8px 8px;border-radius:4px;padding:10px 12px 16px 12px}
  #chat{padding:14px}
  .chat-prompt-wrap{max-width:92%}
  .chat-bubble{max-width:100%}

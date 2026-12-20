@@ -287,8 +287,13 @@ body {
     /* z-index raised above the dock's positioned children (#prompt-bar,
        #model-group, #prompt-input-row, ... which are all position:relative
        with auto z-index and were painting over the glow ring). pointer-events
-       stays none, so it never blocks clicks. */
-    position: absolute; inset: -1px; z-index: 40; pointer-events: none;
+       stays none, so it never blocks clicks.
+       inset: 0 (not -1px): the dock is the LAST flex child of #main-pane and
+       is flush against its overflow:hidden edge on desktop, so an outset ring
+       would be clipped off on the bottom/left. The ring is drawn inside the
+       dock's padding box instead; the gutter comes from #bottom-dock-area's
+       padding (see prompt.css / modern-theme.css). */
+    position: absolute; inset: 0; z-index: 40; pointer-events: none;
     border-radius: inherit; opacity: 0; visibility: hidden;
     transition: opacity 1.2s ease, visibility 0s linear 1.2s;
     animation: dockGlowSpin 9s linear infinite; animation-play-state: paused;
@@ -345,6 +350,74 @@ body {
 #dock-glow::after { padding: 1px; filter: blur(2.5px); opacity: 0.7; }
 @keyframes dockGlowSpin { to { --glow-angle: 360deg; } }
 @media (prefers-reduced-motion: reduce) { #dock-glow { animation-duration: 28s; } }
+/* Bottom-gutter compensation: the dock has extra bottom padding (22px vs 14px
+   sides) as the glow's bottom/left gutter, so the orbiting ring's bright
+   180deg phase travels a much longer path along the bottom edge and reads as
+   dimmer than the sides. This overlay draws a second ring at inset:0 that is
+   masked to a ~60px band above the dock's bottom edge; its ::after inherits
+   the same spin animation and delay, so the bright spot on the overlay is
+   always at the same angle as the real ring's spot. Where the two coincide
+   (the bottom edge) their light sums back up to match the sides; elsewhere
+   the overlay is masked out. pointer-events: none, and like #dock-glow it is
+   hidden unless .on is set (ui_layout.js toggles it on both elements). */
+#dock-glow-bottom {
+    position: absolute; inset: 0; z-index: 40; pointer-events: none;
+    opacity: 0; visibility: hidden;
+    transition: opacity 1.2s ease, visibility 0s linear 1.2s;
+    animation: dockGlowSpin 9s linear infinite; animation-play-state: paused;
+    -webkit-mask: linear-gradient(to top, #000 0, #000 30px, transparent 60px);
+    mask: linear-gradient(to top, #000 0, #000 30px, transparent 60px);
+}
+#dock-glow-bottom.on {
+    opacity: 1; visibility: visible; animation-play-state: running;
+    transition: opacity 0.5s ease, visibility 0s;
+}
+#dock-glow-bottom::before, #dock-glow-bottom::after {
+    content: ""; position: absolute; inset: 0; border-radius: inherit;
+    padding: 0.75px;
+    background: conic-gradient(from var(--glow-angle),
+        rgba(var(--primary-rgb), 1.000) 0deg,
+        rgba(var(--primary-rgb), 0.932) 10deg,
+        rgba(var(--primary-rgb), 0.754) 20deg,
+        rgba(var(--primary-rgb), 0.528) 30deg,
+        rgba(var(--primary-rgb), 0.323) 40deg,
+        rgba(var(--primary-rgb), 0.181) 50deg,
+        rgba(var(--primary-rgb), 0.109) 60deg,
+        rgba(var(--primary-rgb), 0.084) 70deg,
+        rgba(var(--primary-rgb), 0.080) 80deg,
+        rgba(var(--primary-rgb), 0.080) 90deg,
+        rgba(var(--primary-rgb), 0.080) 100deg,
+        rgba(var(--primary-rgb), 0.084) 110deg,
+        rgba(var(--primary-rgb), 0.109) 120deg,
+        rgba(var(--primary-rgb), 0.181) 130deg,
+        rgba(var(--primary-rgb), 0.323) 140deg,
+        rgba(var(--primary-rgb), 0.528) 150deg,
+        rgba(var(--primary-rgb), 0.754) 160deg,
+        rgba(var(--primary-rgb), 0.932) 170deg,
+        rgba(var(--primary-rgb), 1.000) 180deg,
+        rgba(var(--primary-rgb), 0.932) 190deg,
+        rgba(var(--primary-rgb), 0.754) 200deg,
+        rgba(var(--primary-rgb), 0.528) 210deg,
+        rgba(var(--primary-rgb), 0.323) 220deg,
+        rgba(var(--primary-rgb), 0.181) 230deg,
+        rgba(var(--primary-rgb), 0.109) 240deg,
+        rgba(var(--primary-rgb), 0.084) 250deg,
+        rgba(var(--primary-rgb), 0.080) 260deg,
+        rgba(var(--primary-rgb), 0.080) 270deg,
+        rgba(var(--primary-rgb), 0.080) 280deg,
+        rgba(var(--primary-rgb), 0.084) 290deg,
+        rgba(var(--primary-rgb), 0.109) 300deg,
+        rgba(var(--primary-rgb), 0.181) 310deg,
+        rgba(var(--primary-rgb), 0.323) 320deg,
+        rgba(var(--primary-rgb), 0.528) 330deg,
+        rgba(var(--primary-rgb), 0.754) 340deg,
+        rgba(var(--primary-rgb), 0.932) 350deg,
+        rgba(var(--primary-rgb), 1.000) 360deg);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+#dock-glow-bottom::after { padding: 1px; filter: blur(2.5px); opacity: 0.7; }
 
 /* Accent color swatches in the settings panel */
 #settings-accent-swatches {

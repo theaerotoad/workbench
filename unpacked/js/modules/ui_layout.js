@@ -3076,6 +3076,10 @@ window.updateAgentFilesSwitch = updateAgentFilesSwitch;
 function updateGenGlow() {
     const glowEl = document.getElementById('dock-glow');
     if (!glowEl) return;
+    // #dock-glow-bottom is a masked overlay that re-brightens the dock's
+    // bottom edge (the bottom gutter stretches the orbiting ring's bright
+    // phase). Drive it exactly like the main ring.
+    const glowBottomEl = document.getElementById('dock-glow-bottom');
 
     const activeGen = getGenState(state.activeSessionId);
     const enabled = AppConfig.get('glow-enabled', 'true') !== 'false';
@@ -3088,6 +3092,12 @@ function updateGenGlow() {
     glowEl.classList.toggle('on', enabled && !!status);
     if (status) glowEl.style.setProperty('--glow-rgb', GLOW_STATUS_COLORS[status]);
     else glowEl.style.removeProperty('--glow-rgb');
+
+    if (glowBottomEl) {
+        glowBottomEl.classList.toggle('on', enabled && !!status);
+        if (status) glowBottomEl.style.setProperty('--glow-rgb', GLOW_STATUS_COLORS[status]);
+        else glowBottomEl.style.removeProperty('--glow-rgb');
+    }
 
     const anyViewerBusy = !!(window.viewerHost && typeof window.viewerHost.isAnyBusy === 'function' && window.viewerHost.isAnyBusy());
     const anySubagentBusy = !!(window.subagentsCore && typeof window.subagentsCore.hasActiveSubagents === 'function' && window.subagentsCore.hasActiveSubagents());

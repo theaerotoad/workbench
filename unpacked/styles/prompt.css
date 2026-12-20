@@ -34,7 +34,11 @@
     position: relative;
     background: transparent; border: none;
     box-shadow: none; margin: 0;
-    padding: 10px 18px 14px;
+    /* Bottom/left gutter: #dock-glow draws its ring at inset:0 inside this box,
+       and the dock is the LAST flex child of #main-pane, so without this the ring
+       would sit on #main-pane's overflow:hidden bottom edge and on the
+       #sidebar / #main-pane seam. Keep in sync with modern-theme.css. */
+    padding: 10px 18px 22px 26px;
     display: flex; flex-direction: column;
     flex-shrink: 0;
 }
