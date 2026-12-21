@@ -1,5 +1,8 @@
 // Subagents core engine: registry, concurrency semaphore, wall-clock timeout,
 // tool filtering, read-only execution loop, and host tool interception.
+// Side-effect import: registers window.subagentsPersist. Persist call sites use optional
+// chaining so the browser harnesses that import this module directly keep working.
+import './subagents_persist.js';
 
 const SUBAGENT_PROFILES = new Set(['explore', 'research']);
 
@@ -682,8 +685,22 @@ function formatSubagentReport(sa) {
     const caveat = (_reported === 0 && _estimated > 0)
         ? '\n(note: token figures are chars/4 estimates — the provider reported no usage for this run)'
         : '';
-    const body = sa.summary || (sa.error ? `Error: ${sa.error}` : '(No summary produced)');
-    return `[SUBAGENT REPORT: ${sa.id} (${sa.profile})]\n${meta}${caveat}\n\n${body}`;
+    const body = buildSubagentReportBody(sa);
+    // Pointer into the meta block (right under the header, inside the head clip that
+    // compression preserves), gated on a positive persisted flag: a status/wait call
+    // during persist-in-flight must never promise a file that is not written yet.
+    const pointer = (sa._logReportPersisted && sa._logReportPath)
+        ? `\nFull report saved to ${sa._logReportPath} — not listed by list_files; read it directly by path if this report is no longer in your context.`
+        : '';
+    return `[SUBAGENT REPORT: ${sa.id} (${sa.profile})]\n${meta}${caveat}${pointer}\n\n${body}`;
+}
+
+// Single source of the report body, shared by formatSubagentReport and (mirrored in
+// subagents_persist.js) renderSubagentReportFile. The fallback path matters: a file
+// written from sa.summary verbatim would lose the 'Error:' / '(No summary produced)'
+// text that the parent actually received.
+function buildSubagentReportBody(sa) {
+    return sa.summary || (sa.error ? `Error: ${sa.error}` : '(No summary produced)');
 }
 
 function _removePendingCompletion(sessionId, id) {
@@ -1002,6 +1019,11 @@ function createSubagentRecord({ parentSessionId, profile, task, rationale, scope
         _holdsSlot: false,
         _usageAttributed: false,
         deliveredToParent: false,
+        // Run-log persistence (subagents_persist.js); set only at finalization.
+        _logReportPath: null,
+        _logTracePath: null,
+        _logReportPersisted: false,
+        _logPersistError: null,
         completionPromise,
         resolveCompletion,
         uiRoot: null
@@ -1735,17 +1757,51 @@ async function _runSubagentLoop(sa, onProgress = null) {
         }
         return sa;
     } finally {
-        if (sa.wallClockTimerId !== null) {
-            clearTimeout(sa.wallClockTimerId);
-            sa.wallClockTimerId = null;
-        }
-        sa.endedAt = Date.now();
-        _releaseSlot(sa);
-        window.terminateWorkerPool?.(`subagent:${sa.id}`, { reason: 'Subagent finished', failPending: true });
-        window.cancelPendingPermissionsForSubagent?.(sa.id, 'Subagent ended');
-        sa.resolveCompletion(sa);
-        _notifySubagentState(sa);
+        // `return await` (not a fire-and-forget call): wait/auto-wake and the sync caller
+        // must see the run only after persistence has settled, so a delivered report
+        // never points at a not-yet-written file. _finalizeSubagent never throws.
+        return await _finalizeSubagent(sa);
     }
+}
+
+// Single terminal chokepoint for every exit path (done, error, timeout, cancel, and the
+// cancelled-before-starting early return, which flows through the finally above).
+// Order matters: the slot is released before persisting so a slow disk write does not
+// throttle the concurrency queue, and completion is resolved only after persist settles.
+async function _finalizeSubagent(sa) {
+    if (sa.wallClockTimerId !== null) {
+        clearTimeout(sa.wallClockTimerId);
+        sa.wallClockTimerId = null;
+    }
+    sa.endedAt = Date.now();
+    _releaseSlot(sa);
+    try {
+        window.terminateWorkerPool?.(`subagent:${sa.id}`, { reason: 'Subagent finished', failPending: true });
+    } catch (_) {}
+    try {
+        window.cancelPendingPermissionsForSubagent?.(sa.id, 'Subagent ended');
+    } catch (_) {}
+    // Persist against the captured record object, never a _subagents re-lookup:
+    // clearSubagentsForSession/clearAllSubagents delete records synchronously before the
+    // loop unwinds. turn === 0 means the run never got a slot — no signal, no file.
+    // The write is raced against a timeout so a hung handle write cannot wedge wait or
+    // auto-wake; the writer itself never throws and sets the positive flag only after
+    // the report write succeeds.
+    if ((sa.turn || 0) > 0 && window.subagentsPersist?.persistSubagentRun) {
+        try {
+            let timer;
+            await Promise.race([
+                Promise.resolve(window.subagentsPersist.persistSubagentRun(sa)).catch((e) => {
+                    sa._logPersistError = e?.message || String(e);
+                }),
+                new Promise((resolve) => { timer = setTimeout(resolve, 1500); })
+            ]);
+            clearTimeout(timer);
+        } catch (_) { /* persistence must never fail the run */ }
+    }
+    sa.resolveCompletion(sa);
+    _notifySubagentState(sa);
+    return sa;
 }
 
 function cancelSubagent(id, reason = 'Cancelled by user', opts = {}) {
@@ -2116,7 +2172,7 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
             ? ` Run-granted tools: ${requested.accepted.join(', ')}.`
             : '';
         const out = `Launched background subagent ${sa.id} (${sa.profile} #${sa.seq}) on model "${modelEntry.displayName || modelEntry.name}".${grantedNote}\n` +
-            `You may continue working, check progress with subagent(action="status", subagent_id="${sa.id}"), block with subagent(action="wait"), cancel with subagent(action="cancel", subagent_id="${sa.id}"), or finish your turn to be woken automatically when background subagents complete.`;
+            `You may continue working, check progress with subagent(action="status", subagent_id="${sa.id}"), block with subagent(action="wait"), cancel with subagent(action="cancel", subagent_id="${sa.id}"), or finish your turn to be woken automatically when background subagents complete. When it finishes, its full report is saved under .agent/subagent/runs/ and the wake report includes the file path.`;
         return {
             output: out,
             displayHtml: buildParentCardHtml(sa),
@@ -2215,6 +2271,7 @@ const subagentsCore = {
     isSubagentRunning,
     hasActiveSubagents,
     formatSubagentReport,
+    buildSubagentReportBody,
     formatSubagentCompletions,
     buildWakeNoticeHtml,
     peekPendingCompletions,

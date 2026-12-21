@@ -186,7 +186,7 @@ function checkPdfPathAccess(fp) {
     if (window.shouldHideFromTools?.(fp)) {
         return `ERROR: ${fp} has .agent extension and is hidden from tool access. You can enable access in Settings > Explorer > Show .agent files to tools.`;
     }
-    if (window.isAgentPath?.(fp) && !window.isAttachmentPath?.(fp) && !window.isSkillPath?.(fp)) {
+    if (window.isAgentPath?.(fp) && !window.isAttachmentPath?.(fp) && !window.isSkillPath?.(fp) && !window.isSubagentLogPath?.(fp)) {
         return `ERROR: ${fp} is inside .agent and cannot be read by a tool call.`;
     }
     const meta = window.registry?.meta?.[fp];

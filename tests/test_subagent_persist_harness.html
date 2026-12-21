@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Subagent Persist Harness</title>
+<style>
+  :root { --bg:#111318; --panel:#191d26; --border:#2a3140; --fg:#e6ebf5; --dim:#8b95a8; --green:#4ade80; --red:#f87171; }
+  body { margin:0; padding:20px; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--fg); }
+  h1 { margin:0 0 6px 0; font-size:18px; }
+  .note { font-size:12px; color:var(--dim); margin-bottom:14px; max-width:900px; line-height:1.5; }
+  .bar { display:flex; gap:8px; align-items:center; margin-bottom:16px; padding:12px; background:var(--panel); border:1px solid var(--border); border-radius:8px; }
+  button { background:#263148; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:7px 12px; cursor:pointer; font-size:13px; }
+  button.primary { background:#2563eb; border-color:#3b82f6; }
+  .summary { margin-left:auto; font-size:13px; color:var(--dim); }
+  .suite { background:var(--panel); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; overflow:hidden; }
+  .suite-hdr { padding:10px 14px; font-weight:600; font-size:13px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; }
+  .case { padding:7px 14px; border-bottom:1px solid #202533; font-size:12.5px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .case:last-child { border-bottom:none; }
+  .pass { color:var(--green); } .fail { color:var(--red); }
+  pre { margin:6px 0 0 0; padding:8px; background:#0d1016; border:1px solid #222838; border-radius:4px; white-space:pre-wrap; max-height:240px; overflow:auto; color:var(--dim); font-size:11.5px; }
+  .missing { padding:14px; border:1px solid var(--red); border-radius:8px; color:var(--red); font-size:13px; }
+</style>
+</head>
+<body>
+  <h1>Subagent run persistence — runtime harness</h1>
+  <div class="note">
+    Exercises the real <code>subagents_persist.js</code> + <code>subagents_core.js</code> with a
+    stubbed <code>window.rawWrite</code>: file naming, trace allow-listing and size cap,
+    report rendering, the <code>formatSubagentReport</code> pointer gate, and best-effort
+    failure behaviour. No model endpoint or real workspace is needed. Companion to
+    <code>test_subagent_persist.py</code> / <code>test_subagent_log_paths.py</code>.
+  </div>
+  <div class="bar"><button id="btn-run-all" class="primary">Run All</button><span class="summary" id="summary">not run</span></div>
+  <div id="results"></div>
+  <div id="boot-error"></div>
+
+<script type="module">
+import '../unpacked/js/constants.js';
+import '../unpacked/js/modules/prompt_compression.js';
+import '../unpacked/js/modules/ui_dialogs.js';
+import '../unpacked/js/modules/chat_render.js';
+import '../unpacked/js/modules/subagents_core.js';
+import '../unpacked/js/modules/subagents_ui.js';
+
+const P = window.subagentsPersist;
+const CORE = window.subagentsCore;
+const resultsEl = document.getElementById('results');
+const summaryEl = document.getElementById('summary');
+const pending = [];
+let passCount = 0, failCount = 0;
+
+if (!P || !CORE) {
+    document.getElementById('boot-error').innerHTML =
+        `<div class="missing">Could not load subagents_persist / subagents_core as ES modules. Serve the repo (e.g. <code>python3 server.py</code>) and open this page from <code>tests/</code>.</div>`;
+}
+
+function suite(name) {
+    const el = document.createElement('div');
+    el.className = 'suite';
+    el.innerHTML = `<div class="suite-hdr"><span>${name}</span><span class="cnt" style="color:var(--dim);font-weight:400;"></span></div>`;
+    resultsEl.appendChild(el);
+    return { el, tally: () => el.querySelector('.cnt') };
+}
+function check(s, label, fn) { pending.push({ s, label, fn }); }
+function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed'); }
+async function runAll() {
+    resultsEl.querySelectorAll('.case').forEach(n => n.remove());
+    passCount = 0; failCount = 0;
+    const per = new Map();
+    for (const { s, label, fn } of pending) {
+        const div = document.createElement('div');
+        div.className = 'case';
+        let detail;
+        try {
+            detail = await fn();
+            if (detail && detail.ok === false) throw new Error(detail.msg || 'failed');
+            passCount++;
+            div.innerHTML = `<span class="pass">PASS</span> ${label}` + (detail && detail.note ? `<pre>${String(detail.note).replace(/</g, '&lt;')}</pre>` : '');
+        } catch (e) {
+            failCount++;
+            div.innerHTML = `<span class="fail">FAIL</span> ${label}<pre>${String((e && e.message) || e).replace(/</g, '&lt;')}</pre>`;
+        }
+        s.el.appendChild(div);
+        per.set(s.el, (per.get(s.el) || 0) + 1);
+    }
+    for (const [el, n] of per) el.querySelector('.cnt').textContent = `${n} checks`;
+    summaryEl.textContent = `${passCount} pass · ${failCount} fail · ${pending.length} checks`;
+    summaryEl.style.color = failCount ? 'var(--red)' : 'var(--green)';
+}
+
+// ---- fixtures -----------------------------------------------------------
+
+function fakeSA(over = {}) {
+    return Object.assign({
+        id: 'sa_7', seq: 7, profile: 'explore', status: 'done',
+        parentSessionId: 'sess-1', task: 'Explore the Subagent Loop!! (find it)', rationale: 'need proof',
+        scope: 'unpacked/js/modules/', isAsync: false,
+        modelEntry: { displayName: 'Test Model', name: 'test-model', hasVision: true, contextWindow: 128000 },
+        extraTools: [], rejectedExtraTools: [],
+        turn: 4, maxTurns: 15, toolCallCount: 12,
+        // 1705316625123 ms = 2024-01-15T11:03:45.123Z (verified); endedAt is +60s.
+        createdAt: 1705316625123, startedAt: 1705316625200, endedAt: 1705316685123, deadlineAt: 1705317225200,
+        usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
+        usageSrc: { reportedTurns: 4, estimatedTurns: 0 },
+        readChars: 12345, readCharsByTool: null, peakPromptTokens: 9999,
+        summary: 'Found the loop at :1615.', error: null,
+        incomplete: false, _lengthContinues: 0, _finalTruncated: false, _pressureElided: 0,
+        messages: [
+            { role: 'user', content: 'Task: explore the loop' },
+            { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'grep', arguments: '{}' } }] },
+            { role: 'tool', tool_call_id: 'c1', name: 'grep', content: 'grep output' },
+            { role: 'user', content: [{ type: 'text', text: '(1 image result from preview_image)' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'A'.repeat(5000) } }] }
+        ],
+        toolLog: [{ tool: 'grep', desc: 'grep loop', error: false, outChars: 1234 }],
+        // Runtime-only fields that must never be serialized:
+        abortCtrl: new AbortController(), completionPromise: Promise.resolve(), resolveCompletion: () => {},
+        uiRoot: document.createElement('div'), wallClockTimerId: 42,
+        _liveTurnUsage: { total_tokens: 1 }, _turnUsageSnapshot: {}, _reportParts: ['x']
+    }, over);
+}
+
+const writes = new Map();
+function stubRawWrite() {
+    window.rawWrite = async (path, content) => { writes.set(path, content); };
+    window.registry = { files: { sentinel: 'keep' }, meta: {} };
+    window.fs = { ensureParentDirs: async () => {} };
+    window.rootHandle = null;
+    window.AppConfig = { get: (k, d) => ({ 'subagent-persist-logs': 'true', 'subagent-persist-traces': 'true', 'subagent-log-slug': 'true', 'webdav-sync-agent': 'false' }[k] ?? d) };
+}
+
+if (P && CORE) {
+    // ------------------------------------------------------------ naming
+    {
+        const s = suite('Paths & slugs');
+        check(s, 'timestamp is dash-form, UTC, millisecond precision', () => {
+            const { reportPath } = P.subagentLogPaths(fakeSA());
+            assert(/^\.agent\/subagent\/runs\/2024-01-15T11-04-45-123Z__[0-9a-f]{8}__explore__/.test(reportPath), reportPath);
+        });
+        check(s, 'report and trace share a basename, differ only by extension', () => {
+            const { reportPath, tracePath } = P.subagentLogPaths(fakeSA());
+            assert(reportPath.replace(/\.md$/, '') === tracePath.replace(/\.json$/, ''), `${reportPath} vs ${tracePath}`);
+        });
+        check(s, 'same-millisecond runs get distinct names', () => {
+            const a = P.subagentLogPaths(fakeSA()).reportPath, b = P.subagentLogPaths(fakeSA()).reportPath;
+            assert(a !== b, 'random suffix missing — collision possible');
+        });
+        check(s, 'hostile slug is allow-list sanitized and bounded', () => {
+            const slug = P.slugifySubagentTask('../../etc/passwd :weird? <tag> "quote" ' + 'x'.repeat(80));
+            assert(/^[a-z0-9-]+$/.test(slug), slug);
+            assert(slug.length <= 40, slug);
+            assert(!slug.includes('..') && !slug.includes('/'), slug);
+            assert(P.slugifySubagentTask('!!!') === '', 'empty slug must drop, not emit __');
+        });
+    }
+
+    // ------------------------------------------------------------ trace
+    {
+        const s = suite('Trace serialization');
+        check(s, 'allow-list: runtime fields stripped, model mapped', () => {
+            const t = JSON.parse(P.serializeSubagentTrace(fakeSA()));
+            assert(t.schemaVersion === 1 && t.id === 'sa_7' && t.profile === 'explore', 'header wrong');
+            assert(t.model.name === 'test-model' && t.model.displayName === 'Test Model' && t.model.contextWindow === 128000, JSON.stringify(t.model));
+            assert(t.readCharsByTool && typeof t.readCharsByTool === 'object' && Object.keys(t.readCharsByTool).length === 0, 'null readCharsByTool must become {}');
+            assert(t.traceTruncated === false);
+            for (const bad of ['abortCtrl', 'completionPromise', 'resolveCompletion', 'uiRoot', 'wallClockTimerId', '_liveTurnUsage', '_turnUsageSnapshot', '_reportParts']) {
+                assert(!(bad in t), `${bad} leaked into trace`);
+            }
+            assert(t.toolLog[0].outChars === 1234, 'toolLog outChars dropped');
+        });
+        check(s, 'base64 image data URLs are replaced, not stored', () => {
+            const json = P.serializeSubagentTrace(fakeSA());
+            assert(!json.includes('data:image/png;base64'), 'base64 leaked');
+            assert(json.includes('[image omitted:'), 'image placeholder missing');
+        });
+        check(s, 'oversized trace truncates string contents and flags it', () => {
+            const sa = fakeSA({ messages: [{ role: 'tool', tool_call_id: 'c1', name: 'read', content: 'x'.repeat(600 * 1024) }] });
+            const json = P.serializeSubagentTrace(sa);
+            assert(json.length <= P.SUBAGENT_LOG_MAX_TRACE_BYTES + 512, `still ${json.length} bytes`);
+            const t = JSON.parse(json);
+            assert(t.traceTruncated === true, 'truncation not flagged');
+            assert(t.toolLog[0].outChars === 1234, 'outChars must stay accurate after truncation');
+        });
+    }
+
+    // ------------------------------------------------------------ report file
+    {
+        const s = suite('Report file');
+        check(s, 'body is byte-identical to buildSubagentReportBody', () => {
+            const sa = fakeSA();
+            assert(P.renderSubagentReportFile(sa).endsWith(sa.summary + '\n'), 'body mismatch');
+        });
+        check(s, 'fallback path: empty summary + error renders Error: line in both places', () => {
+            const sa = fakeSA({ summary: '', error: 'provider exploded' });
+            assert(CORE.buildSubagentReportBody(sa) === 'Error: provider exploded');
+            assert(P.renderSubagentReportFile(sa).endsWith('Error: provider exploded\n'));
+            assert(CORE.formatSubagentReport(sa).includes('Error: provider exploded'));
+        });
+        check(s, 'header carries status, model, task and parent session', () => {
+            const md = P.renderSubagentReportFile(fakeSA());
+            assert(md.startsWith('# Subagent report — sa_7 (explore)'), md.split('\n')[0]);
+            assert(md.includes('- Status: done') && md.includes('- Model: Test Model'), 'meta missing');
+            assert(md.includes('- Parent session: sess-1') && md.includes('Explore the Subagent Loop'), 'provenance missing');
+        });
+    }
+
+    // ------------------------------------------------------------ persist
+    {
+        const s = suite('persistSubagentRun (stubbed rawWrite)');
+        check(s, 'writes trace then report and sets the positive flag', async () => {
+            stubRawWrite(); writes.clear();
+            const sa = fakeSA();
+            await P.persistSubagentRun(sa);
+            assert(sa._logReportPersisted === true, 'flag not set');
+            assert(sa._logReportPath.endsWith('.md') && sa._logTracePath.endsWith('.json'), 'paths not set');
+            assert(writes.has(sa._logReportPath) && writes.has(sa._logTracePath), 'writes missing');
+            assert(writes.get(sa._logReportPath).includes('Found the loop at :1615.'), 'report content wrong');
+            // Cache-drop: registry.files must not retain the log content.
+            assert(window.registry.files[sa._logReportPath] === undefined, 'registry cache not dropped');
+        });
+        check(s, 'master switch off writes nothing', async () => {
+            stubRawWrite(); writes.clear();
+            window.AppConfig = { get: (k, d) => k === 'subagent-persist-logs' ? 'false' : d };
+            const sa = fakeSA();
+            await P.persistSubagentRun(sa);
+            assert(!sa._logReportPersisted && writes.size === 0, 'persisted despite switch off');
+        });
+        check(s, 'traces default off, reports still written', async () => {
+            stubRawWrite(); writes.clear();
+            window.AppConfig = { get: (k, d) => ({ 'subagent-persist-logs': 'true', 'subagent-persist-traces': 'false', 'subagent-log-slug': 'true' }[k] ?? d) };
+            const sa = fakeSA();
+            await P.persistSubagentRun(sa);
+            assert(sa._logReportPersisted === true && sa._logTracePath === undefined, 'trace written when disabled');
+            assert([...writes.keys()].every(p => p.endsWith('.md')), 'only the report should be written');
+        });
+        check(s, 'rawWrite rejection is swallowed, flag stays unset, status untouched', async () => {
+            stubRawWrite(); writes.clear();
+            window.rawWrite = async () => { throw new Error('Workspace is read-only'); };
+            const sa = fakeSA();
+            await P.persistSubagentRun(sa); // must not throw
+            assert(sa._logReportPersisted !== true, 'flag set on failed write');
+            assert(sa.status === 'done' && sa.summary === 'Found the loop at :1615.', 'run state mutated by persist failure');
+            assert(typeof sa._logPersistError === 'string', 'failure not recorded');
+        });
+        check(s, 'WebDAV root without agent sync skips trace but writes report', async () => {
+            stubRawWrite(); writes.clear();
+            window.rootHandle = { isWebDAV: true };
+            window.AppConfig = { get: (k, d) => ({ 'subagent-persist-logs': 'true', 'subagent-persist-traces': 'true', 'subagent-log-slug': 'true', 'webdav-sync-agent': 'false' }[k] ?? d) };
+            const sa = fakeSA();
+            await P.persistSubagentRun(sa);
+            assert(sa._logReportPersisted === true && sa._logTracePath === undefined, 'WebDAV gate broken');
+        });
+    }
+
+    // ------------------------------------------------------------ pointer
+    {
+        const s = suite('formatSubagentReport pointer gate');
+        check(s, 'pointer appears in meta block only after a successful persist', async () => {
+            stubRawWrite(); writes.clear();
+            const sa = fakeSA();
+            const before = CORE.formatSubagentReport(sa);
+            assert(!before.includes('Full report saved to'), 'pointer leaked before persist');
+            await P.persistSubagentRun(sa);
+            const after = CORE.formatSubagentReport(sa);
+            const lines = after.split('\n');
+            assert(lines[2].startsWith('Full report saved to ' + sa._logReportPath), `pointer not in meta block: ${lines[2]}`);
+            assert(lines[2].includes('not listed by list_files') && lines[2].includes('read it directly by path'));
+            assert(after.endsWith(sa.summary), 'body changed by pointer insertion');
+        });
+        check(s, 'no pointer when _logReportPersisted is false even if a path is set', () => {
+            const sa = fakeSA({ _logReportPath: '.agent/subagent/runs/x.md', _logReportPersisted: false });
+            assert(!CORE.formatSubagentReport(sa).includes('Full report saved to'));
+        });
+    }
+}
+
+document.getElementById('btn-run-all').addEventListener('click', () => location.reload());
+if (P && CORE) runAll();
+</script>
+</body>
+</html>

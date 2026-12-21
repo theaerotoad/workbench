@@ -73,6 +73,11 @@ const CONFIG_DEFAULTS = {
     'subagent-context-guard': 'on',
     // How much of a finished report the parent chat card renders (600-20000 chars).
     'subagent-report-preview-chars': '6000',
+    // Finished subagent runs are written as workspace files under .agent/subagent/runs/
+    // (see modules/subagents_persist.js). Traces hold raw tool output, so they default off.
+    'subagent-persist-logs': 'true',
+    'subagent-persist-traces': 'false',
+    'subagent-log-slug': 'true',
     'office-viewer-enabled': 'false'
     };
 
@@ -270,6 +275,8 @@ Preserve in your summary:
 
 - Tool calls that produced important results.
 
+- Any "Full report saved to .agent/subagent/runs/..." pointer that appears in a subagent report. Copy the path verbatim; the file on disk is the full report and may be re-read by path.
+
 
 Format your output as plain text (markdown allowed) with clear sections.
 Be thorough on facts, terse on prose. Do NOT omit file paths or identifiers.
@@ -281,6 +288,10 @@ Conversation to compress:
 
 Write the summary now.`;
 const CUSTOM_TOOLS_DIR = '.agent';
+// Host-written subagent run logs (report .md + optional trace .json). Readable by exact
+// path only — see isSubagentLogPath in fs_utils.js for the policy matrix.
+const SUBAGENT_LOG_DIR = '.agent/subagent';
+const SUBAGENT_LOG_RUNS_DIR = '.agent/subagent/runs';
 const DB_NAME = 'CodeAgentStore_v34';
 const DEFAULT_ACCENT = '#ff7a50';
 const DEFAULT_CONTEXT_WINDOW = 32768;
@@ -928,7 +939,7 @@ const TOOL_API_METHODS = {
         if (window.shouldHideFromTools(fp)) {
             return { error: `ERROR: ${fp} has .agent extension and is hidden from tool access. You can enable access in Settings > Explorer > Show .agent files to tools.` };
         }
-        if (window.isAgentPath(fp) && !window.isVirtualAgentFile(fp) && !window.isSkillPath?.(fp)) {
+        if (window.isAgentPath(fp) && !window.isVirtualAgentFile(fp) && !window.isSkillPath?.(fp) && !window.isSubagentLogPath?.(fp)) {
             return { error: `ERROR: ${fp} is inside .agent and cannot be read by a tool call.` };
         }
         const dataUrl = await window.readImageDataUrl(fp);
@@ -958,7 +969,7 @@ const TOOL_API_METHODS = {
             if (window.isSecurityProtectedPath(fp)) guard = { error: `ERROR: ${fp} is a protected path and cannot be read by a tool call.` };
             else if (window.isSensitiveUserFile(fp)) guard = { error: `ERROR: ${fp} is a private user settings file and cannot be read by a tool call.` };
             else if (window.shouldHideFromTools(fp)) guard = { error: `ERROR: ${fp} has .agent extension and is hidden from tool access.` };
-            else if (window.isAgentPath(fp) && !window.isVirtualAgentFile(fp) && !window.isSkillPath?.(fp)) guard = { error: `ERROR: ${fp} is inside .agent and cannot be read by a tool call.` };
+            else if (window.isAgentPath(fp) && !window.isVirtualAgentFile(fp) && !window.isSkillPath?.(fp) && !window.isSubagentLogPath?.(fp)) guard = { error: `ERROR: ${fp} is inside .agent and cannot be read by a tool call.` };
             if (guard) { entries.push({ label: fp, caption, error: guard.error }); continue; }
             try {
                 const dataUrl = await window.readImageDataUrl(fp);
@@ -1011,7 +1022,7 @@ const TOOL_API_METHODS = {
         if (window.shouldHideFromTools(fp)) {
             return `ERROR: ${fp} has .agent extension and is hidden from tool access. You can enable access in Settings > Explorer > Show .agent files to tools.`;
         }
-        if (window.isAgentPath(fp) && !window.isToolFilePath(fp) && !window.isVirtualAgentFile(fp) && !window.isSkillPath?.(fp)) {
+        if (window.isAgentPath(fp) && !window.isToolFilePath(fp) && !window.isVirtualAgentFile(fp) && !window.isSkillPath?.(fp) && !window.isSubagentLogPath?.(fp)) {
             return `ERROR: ${fp} is inside .agent and cannot be read by a tool call.`;
         }
         try {
@@ -2070,6 +2081,8 @@ window.SENSITIVE_USER_FILES = SENSITIVE_USER_FILES;
 window.SIDEBAR_BASE_W = SIDEBAR_BASE_W;
 window.SKILLS_DIR = SKILLS_DIR;
 window.SIDEBAR_MAX_EXTRA = SIDEBAR_MAX_EXTRA;
+window.SUBAGENT_LOG_DIR = SUBAGENT_LOG_DIR;
+window.SUBAGENT_LOG_RUNS_DIR = SUBAGENT_LOG_RUNS_DIR;
 window.SIDEBAR_MAX_W = SIDEBAR_MAX_W;
 window.SIDEBAR_MIN_W = SIDEBAR_MIN_W;
 window.SLASH_COMMANDS = SLASH_COMMANDS;
@@ -2117,5 +2130,5 @@ window.viewersDefaults = viewersDefaults;
 window.VIRTUAL_AGENT_FILES = VIRTUAL_AGENT_FILES;
 
 export {
-    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE, THEMES, THEME_CLASSES, THEME_COLOR_SCHEME, normalizeTheme, nextTheme, toolsDefaults, viewersDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, DEFAULT_VIEWERS_SOURCE, DEFAULT_SKILLS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, OFFICE_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, newViewerDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, SUBAGENT_TOOL_DENYLIST, SUBAGENT_NETWORK_TOOLS, SUBAGENT_BASELINE_TOOLS, SUBAGENT_TOOL_CATALOG, SUBAGENT_DEFAULT_GRANTS, SUBAGENT_PROFILE_LIST, TOOLS_DIR, VIEWERS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
+    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE, THEMES, THEME_CLASSES, THEME_COLOR_SCHEME, normalizeTheme, nextTheme, toolsDefaults, viewersDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, SUBAGENT_LOG_DIR, SUBAGENT_LOG_RUNS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, DEFAULT_VIEWERS_SOURCE, DEFAULT_SKILLS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, OFFICE_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, newViewerDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, SUBAGENT_TOOL_DENYLIST, SUBAGENT_NETWORK_TOOLS, SUBAGENT_BASELINE_TOOLS, SUBAGENT_TOOL_CATALOG, SUBAGENT_DEFAULT_GRANTS, SUBAGENT_PROFILE_LIST, TOOLS_DIR, VIEWERS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
 };

@@ -791,7 +791,11 @@ async function runSyncWorkspace(silent = true) {
                                 registerGitignoreRules(entry.path, entry.content);
                             }
                         }
-                        if (entry.path.startsWith('.agent/') || entry.path.startsWith('.agent\\')) {
+                        // Subagent logs are excluded: their content is re-read on demand and
+                        // caching every .md/.json here would pin up to 256 KB per run forever.
+                        const _isLog = (typeof isSubagentLogPath === 'function' && isSubagentLogPath(entry.path))
+                            || entry.path.startsWith('.agent/subagent/') || entry.path.startsWith('.agent\\subagent\\');
+                        if ((entry.path.startsWith('.agent/') || entry.path.startsWith('.agent\\')) && !_isLog) {
                             registry.files[entry.path] = entry.content;
                         }
                     }

@@ -401,6 +401,11 @@ class TestSettingsPlumbing(unittest.TestCase):
         'subagent-budget-nudge': ('settings-subagent-budget-nudge', 'turns'),
         'subagent-context-guard': ('settings-subagent-context-guard', 'on'),
         'subagent-report-preview-chars': ('settings-subagent-report-preview-chars', '6000'),
+        # Run-log persistence (Subagent Trace Persistence plan v2). Traces default OFF:
+        # they hold raw tool output and persist forever.
+        'subagent-persist-logs': ('settings-subagent-persist-logs', 'true'),
+        'subagent-persist-traces': ('settings-subagent-persist-traces', 'false'),
+        'subagent-log-slug': ('settings-subagent-log-slug', 'true'),
     }
 
     def test_defaults_exist_in_config_defaults(self):

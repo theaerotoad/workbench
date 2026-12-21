@@ -112,7 +112,7 @@ async function readFileContentForTool(filepath) {
     if (shouldHideFromTools(filepath)) {
         return { error: `ERROR: ${filepath} has .agent extension and is hidden from tool access. You can enable access in Settings > Explorer > Show .agent files to tools.` };
     }
-    if (isAgentPath(filepath) && !isToolFilePath(filepath) && !isVirtualAgentFile(filepath)) {
+    if (isAgentPath(filepath) && !isToolFilePath(filepath) && !isVirtualAgentFile(filepath) && !isSubagentLogPath(filepath)) {
         return { error: `ERROR: ${filepath} is inside .agent and cannot be read by a tool call.` };
     }
     if (!isVirtualAgentFile(filepath)) {

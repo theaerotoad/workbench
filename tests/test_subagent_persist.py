@@ -1,0 +1,199 @@
+"""Phase 1 source-structure tests for subagent run persistence (plan v2).
+
+The writer's behaviour is exercised by test_subagent_persist_harness.html in a real browser
+(stubbed rawWrite). What is pinned here is the wiring the behaviour depends on: the single
+_finalizeSubagent chokepoint and its ordering, the positive-flag pointer gate, the canonical
+report-body builder, and the best-effort / never-throws writer contract.
+"""
+
+import os
+import re
+import sys
+import unittest
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, _ROOT)
+
+JS = lambda *p: os.path.join(_ROOT, "unpacked/js", *p)
+
+
+def read(path):
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def slice_between(src, start_marker, end_marker, name):
+    try:
+        start = src.index(start_marker)
+        end = src.index(end_marker, start) + len(end_marker)
+    except ValueError as e:
+        raise AssertionError(f"cannot slice {name}: {e}") from e
+    return src[start:end]
+
+
+CORE = read(JS("modules/subagents_core.js"))
+PERSIST = read(JS("modules/subagents_persist.js"))
+CONSTANTS = read(JS("constants.js"))
+TEMPLATE = read(os.path.join(_ROOT, "unpacked/index.template.html"))
+DIALOGS = read(JS("modules/ui_dialogs.js"))
+
+FORMAT_REPORT = slice_between(CORE, "function formatSubagentReport", "\nfunction _removePendingCompletion", "report formatter")
+FINALIZE = slice_between(CORE, "async function _finalizeSubagent(sa)", "\nfunction cancelSubagent", "finalizer")
+LOOP = slice_between(CORE, "async function _runSubagentLoop", "\nasync function _finalizeSubagent", "loop driver")
+
+
+class TestFinalizer(unittest.TestCase):
+    def test_loop_routes_through_finalizer_in_finally(self):
+        self.assertIn("return await _finalizeSubagent(sa);", LOOP)
+        self.assertNotIn("sa.resolveCompletion(sa);", LOOP, "completion must resolve only from the finalizer")
+
+    def test_finalizer_order(self):
+        idx = [FINALIZE.index(x) for x in (
+            "sa.endedAt = Date.now();",
+            "_releaseSlot(sa);",
+            "persistSubagentRun(sa)",
+            "sa.resolveCompletion(sa);",
+            "_notifySubagentState(sa);",
+        )]
+        self.assertEqual(idx, sorted(idx), "slot release before persist, resolve only after persist settles")
+
+    def test_persist_is_optional_chained_and_bounded(self):
+        self.assertIn("window.subagentsPersist?.persistSubagentRun", FINALIZE)
+        self.assertIn("Promise.race", FINALIZE)
+        self.assertIn("setTimeout(resolve, 1500)", FINALIZE)
+        self.assertIn("(sa.turn || 0) > 0", FINALIZE, "turn === 0 runs (cancelled before starting) get no file")
+
+    def test_finalizer_never_throws(self):
+        # Both the worker-pool cancel and the persist race are guarded; the body must not
+        # let a persistence failure escape into the loop's caller.
+        self.assertIn("try {\n            let timer;", FINALIZE)
+        self.assertIn("catch (_) { /* persistence must never fail the run */ }", FINALIZE)
+
+    def test_record_fields(self):
+        self.assertIn("_logReportPath: null", CORE)
+        self.assertIn("_logTracePath: null", CORE)
+        self.assertIn("_logReportPersisted: false", CORE)
+        self.assertIn("_logPersistError: null", CORE)
+
+
+class TestReportPointer(unittest.TestCase):
+    def test_single_body_builder(self):
+        body = slice_between(CORE, "function buildSubagentReportBody(sa)", "\nfunction _removePendingCompletion", "body builder")
+        self.assertIn("return sa.summary || (sa.error ? `Error: ${sa.error}` : '(No summary produced)');", body)
+        # FORMAT_REPORT runs on to _removePendingCompletion, which now includes the
+        # builder itself — assert against the formatter alone.
+        formatter_only = FORMAT_REPORT[:FORMAT_REPORT.index("\n// Single source of the report body")]
+        self.assertIn("buildSubagentReportBody(sa)", formatter_only)
+        self.assertNotIn("(No summary produced)", formatter_only,
+                         "the fallback must live in the builder, not inline in the formatter")
+        self.assertIn("buildSubagentReportBody", slice_between(CORE, "const subagentsCore = {", "};", "exports"))
+
+    def test_pointer_gated_on_positive_flag(self):
+        self.assertIn("(sa._logReportPersisted && sa._logReportPath)", FORMAT_REPORT)
+        self.assertIn("Full report saved to ${sa._logReportPath}", FORMAT_REPORT)
+
+    def test_pointer_wording_avoids_banned_words(self):
+        pointer = FORMAT_REPORT[FORMAT_REPORT.index("Full report saved to"):]
+        pointer = pointer[:pointer.index("`")]
+        for bad in ("INCOMPLETE", "TRUNCATED", "elided", "truncations"):
+            self.assertNotIn(bad, pointer, f"pointer must not use {bad} — report-integrity harness greps for these")
+        self.assertIn("not listed by list_files", pointer)
+        self.assertIn("read it directly by path", pointer)
+
+    def test_async_launch_acknowledgment_promises_no_path(self):
+        exec_fn = slice_between(CORE, "async function executeSubagentTool(", "\nconst subagentsCore", "executeSubagentTool")
+        ack = exec_fn[exec_fn.index("const out = `Launched background subagent"):exec_fn.index("return {\n            output: out")]
+        self.assertIn(".agent/subagent/runs/", ack)
+        self.assertNotIn("Full report saved to", ack, "no concrete path may be promised before finalization")
+
+
+class TestPersistModule(unittest.TestCase):
+    def test_imported_by_core_and_exported(self):
+        self.assertIn("import './subagents_persist.js';", CORE)
+        self.assertIn("window.subagentsPersist = subagentsPersist;", PERSIST)
+        self.assertIn("export { subagentsPersist };", PERSIST)
+        self.assertNotIn("from './subagents_core", PERSIST, "persist must not import core (cycle)")
+
+    def test_functions_present(self):
+        for name in ("function subagentLogPaths(sa)", "function serializeSubagentTrace(sa)",
+                     "function renderSubagentReportFile(sa)", "async function persistSubagentRun(sa)",
+                     "function slugifySubagentTask(text)"):
+            self.assertIn(name, PERSIST)
+
+    def test_writer_is_best_effort_and_never_throws(self):
+        fn = slice_between(PERSIST, "async function persistSubagentRun(sa)", "const subagentsPersist", "persistSubagentRun")
+        self.assertIn("try {", fn)
+        self.assertIn("catch (e) {", fn)
+        self.assertIn("sa._logPersistError", fn)
+        # No executable throw: strip line comments first (the "never throw" comment
+        # itself contains the word).
+        code = "\n".join(ln for ln in fn.split("\n") if not ln.lstrip().startswith("//"))
+        self.assertNotIn("throw", code)
+        # Flag set only after the report write succeeds.
+        self.assertLess(fn.index("await _writeLogFile(paths.reportPath"), fn.index("sa._logReportPersisted = true"))
+
+    def test_settings_defaults_and_gates(self):
+        self.assertIn("'subagent-persist-logs': 'true'", CONSTANTS)
+        self.assertIn("'subagent-persist-traces': 'false'", CONSTANTS, "traces default OFF (raw tool output)")
+        self.assertIn("'subagent-log-slug': 'true'", CONSTANTS)
+        self.assertIn("!_cfgBool('subagent-persist-logs', 'true')", PERSIST)
+        self.assertIn("_cfgBool('subagent-persist-traces', 'false')", PERSIST)
+        self.assertIn("isWebDAV && !syncAgent", PERSIST, "WebDAV trace gate")
+
+    def test_trace_allow_list_strips_runtime_fields(self):
+        fn = slice_between(PERSIST, "function serializeSubagentTrace(sa)", "// ---------------------------------------------------------------- writer", "serialize")
+        for runtime in ("abortCtrl", "completionPromise", "resolveCompletion", "uiRoot", "wallClockTimerId",
+                        "_liveTurnUsage", "_turnUsageSnapshot", "_reportParts"):
+            self.assertNotIn(runtime, fn, f"runtime field {runtime} must never be serialized")
+        self.assertIn("function _mapModel(modelEntry)", PERSIST)
+        self.assertIn("schemaVersion: 1", PERSIST)
+        self.assertIn("SUBAGENT_LOG_MAX_TRACE_BYTES = 512 * 1024", PERSIST)
+        self.assertIn("traceTruncated: false", PERSIST)
+        self.assertIn("[image omitted:", PERSIST, "base64 data URLs must be replaced, never stored")
+
+    def test_report_file_uses_canonical_body(self):
+        fn = slice_between(PERSIST, "function renderSubagentReportFile(sa)", "// ---------------------------------------------------------------- trace", "render")
+        self.assertIn("_reportBody(sa)", fn)
+        body = slice_between(PERSIST, "function _reportBody(sa)", "// ---------------------------------------------------------------- paths", "_reportBody")
+        self.assertIn("return sa.summary || (sa.error ? `Error: ${sa.error}` : '(No summary produced)');", body)
+
+    def test_paths_are_timestamp_dash_form_with_random_suffix(self):
+        self.assertIn("function _formatTimestampDash(ms)", PERSIST)
+        self.assertIn("getUTCHours", PERSIST)
+        self.assertIn("_randomHex8()", PERSIST)
+        self.assertIn("getRandomValues", PERSIST)
+        self.assertIn("crypto", PERSIST.lower())
+        self.assertNotIn("index.json", PERSIST)
+        self.assertNotIn("_subagentSeq", PERSIST)
+
+    def test_compress_prompt_preserves_pointer_paths(self):
+        self.assertIn("Full report saved to .agent/subagent/runs/", CONSTANTS)
+        self.assertIn("Copy the path verbatim", CONSTANTS)
+
+
+class TestSettingsPlumbing(unittest.TestCase):
+    KEYS = {
+        'subagent-persist-logs': ('settings-subagent-persist-logs', 'true'),
+        'subagent-persist-traces': ('settings-subagent-persist-traces', 'false'),
+        'subagent-log-slug': ('settings-subagent-log-slug', 'true'),
+    }
+
+    def test_markup_and_wiring(self):
+        for key, (element_id, default) in self.KEYS.items():
+            with self.subTest(key=key):
+                self.assertIn(f'id="{element_id}"', TEMPLATE)
+                self.assertIn(f"AppConfig.get('{key}', '{default}')", DIALOGS)
+                self.assertIn(f"AppConfig.set('{key}'", DIALOGS)
+
+
+class TestNoNewStatusValues(unittest.TestCase):
+    def test_finalizer_and_persist_add_no_status_literals(self):
+        statuses = set(re.findall(r"sa\.status = '([a-z]+)'", CORE))
+        self.assertTrue(statuses)
+        for status in sorted(statuses):
+            self.assertIn(status, {'queued', 'running', 'done', 'error', 'timeout', 'cancelled'})
+        self.assertNotIn("sa.status =", PERSIST, "persist must never assign a status")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

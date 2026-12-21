@@ -1323,6 +1323,10 @@ export const fs = (() => {
     async function write(path, content, opts = {}) {
         const sid = opts.sessionId || state.activeSessionId;
         if (isSecurityProtectedPath(path)) return { error: `ERROR: ${path} is a protected path.` };
+        // Subagent logs are host-written via rawWrite only; fs.write must never create or
+        // overwrite them (writeDisk's isAgentPath block is bypassed by track:false callers,
+        // so this guard is what keeps the policy matrix closed here).
+        if (typeof isSubagentLogPath === 'function' && isSubagentLogPath(path)) return { error: `ERROR: ${path} is a subagent log and is read-only.` };
         await ensureParentDirs(path, opts);
         const track = opts.track !== false;
         let existed = false;
@@ -1378,6 +1382,11 @@ export const fs = (() => {
         const sid = opts.sessionId || state.activeSessionId;
         const resolved = resolveRenamePaths(from, to, opts);
         if (resolved.error) return resolved;
+        // Rename guard uses isAgentPath below, but make the subagent-log case explicit so
+        // the refusal does not depend on the isAgentPath prefix test staying as-is.
+        if (typeof isSubagentLogPath === 'function' && (isSubagentLogPath(resolved.oldPath) || isSubagentLogPath(resolved.newPath))) {
+            return { error: `ERROR: Subagent log paths can't be renamed or moved.` };
+        }
 
         const normFrom = resolved.oldPath;
         const normTo = resolved.newPath;
@@ -1417,6 +1426,9 @@ export const fs = (() => {
 
     async function del(path, opts = {}) {
         const sid = opts.sessionId || state.activeSessionId;
+        if (typeof isSubagentLogPath === 'function' && isSubagentLogPath(path)) {
+            return { error: `ERROR: ${path} is a subagent log and cannot be deleted.` };
+        }
         if (window.isVirtualAgentFile(path) || path === window.CUSTOM_TOOLS_DIR || path === window.PROMPTS_DIR) {
             return { error: `ERROR: ${path} is a virtual settings file/folder and can't be deleted.` };
         }
@@ -1543,6 +1555,9 @@ export const fs = (() => {
 
     async function mkdir(path, opts = {}) {
         const sid = opts.sessionId || state.activeSessionId;
+        if (typeof isSubagentLogPath === 'function' && isSubagentLogPath(path)) {
+            return { error: `ERROR: ${path} is a subagent log path and cannot be created.` };
+        }
         await window.rawMkdir(path);
         if (opts.track !== false) {
             await record({ kind: 'mkdir', path, mode: opts.mode || 'ui' }, sid);

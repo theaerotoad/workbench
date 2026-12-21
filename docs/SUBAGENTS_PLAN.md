@@ -15,7 +15,7 @@ This document specifies the architecture, UX, settings, prerequisite concurrency
 3. **Async Wait, Check & Auto-Wake:** When async is enabled, the parent agent can continue working, poll via `status`, block via `wait`, or finish its turn—automatically waking the parent session once pending background subagents finish.
 4. **Read-Only Permissions (`ask` Mode + `load_skill`):** Subagents inherit the tool set and permissions configured for Ion's `"ask"` mode, strictly filtered to read-only non-interactive tools, while explicitly permitting `load_skill`.
 5. **Live Read-Only Thread Tabs:** Each subagent gets a dedicated read-only tab (`subagent:<id>`) in `#tabs-bar`, rendered inside `#editor-view` so it works seamlessly side-by-side in Split View with zero CSS grid changes.
-6. **In-Memory Only (v1):** Subagent transcripts and tabs are ephemeral (not persisted to IndexedDB); only the compressed summary and token stats returned to the parent persist inside the parent chat's tool result card.
+6. **In-Memory Only (v1) — superseded for run logs:** Subagent transcripts and tabs are ephemeral (not persisted to IndexedDB); only the compressed summary and token stats returned to the parent persist inside the parent chat's tool result card. Finished runs are additionally written as workspace files under `.agent/subagent/runs/` (`.md` report, plus an optional `.json` trace when enabled) by `modules/subagents_persist.js` — see `.agent_plan.md` (Subagent Trace Persistence, v2).
 
 ---
 
@@ -428,7 +428,7 @@ Each subagent lazily creates a detached `<div class="subagent-thread-root">` con
 
 - **No `py_run` in subagents (v1):** `py_run` declares `interactive: true`, syncs workspace file mutations/deletions, and loads Pyodide per isolated worker. It is intentionally excluded from v1 `research` subagents. A future phase can introduce a read-only, headless `py_run` mode (or dedicated compute worker) for data analysis inside `research` subagents.
 - **Per-subagent worker overhead:** Each active subagent spawns its own sandboxed iframe + Blob Worker (capped at `subagent-max-concurrent`, max 8). Base worker startup is lightweight compared to Pyodide/just-bash, and pools are torn down immediately on completion so idle subagents hold zero workers.
-- **Ephemeral transcripts (v1):** Subagent transcripts and `subagent:*` tabs live in memory only and disappear on page reload; persistent subagent logs can be layered onto IndexedDB later without changing the tool schema.
+- **Ephemeral transcripts (v1):** Subagent transcripts and `subagent:*` tabs live in memory only and disappear on page reload. Finished runs are written as workspace files under `.agent/subagent/runs/` (`.md` report; `.json` trace only when `subagent-persist-traces` is on) — see `.agent_plan.md` (Subagent Trace Persistence, v2). No IndexedDB log store.
 
 ---
 

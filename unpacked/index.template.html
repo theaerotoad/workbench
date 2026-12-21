@@ -541,6 +541,22 @@
                                     </select>
                                     <p class="s-field-hint">When a long exploration approaches the model's window, older tool results are replaced with short stubs (the newest six stay intact) instead of the run dying with <code>request too large</code>. The report then notes how many results were elided.</p>
                                 </div>
+                                <div class="s-field s-field--row">
+                                    <span class="s-field-label">Save finished reports to <code>.agent/subagent/runs/</code>
+                                        <span class="s-field-hint">Writes each run's full Markdown report as a workspace file (hidden from file listings; readable by exact path). Reports appear as untracked files in git. The pointer to the file is included in the report returned to the model.</span>
+                                    </span>
+                                    <button type="button" class="s-switch" id="settings-subagent-persist-logs" role="switch" aria-checked="true" aria-label="Save finished reports to .agent/subagent/runs"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
+                                </div>
+                                <div class="s-field s-field--row">
+                                    <span class="s-field-label">Also save full run traces (<code>.json</code>)
+                                        <span class="s-field-hint">Persists the raw stored transcript including tool results. Traces may contain secrets and large payloads; they are kept forever and are not listed or advertised. On WebDAV workspaces they are skipped unless agent-file sync is enabled.</span>
+                                    </span>
+                                    <button type="button" class="s-switch" id="settings-subagent-persist-traces" role="switch" aria-checked="false" aria-label="Also save full run traces"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
+                                </div>
+                                <div class="s-field s-field--row">
+                                    <span class="s-field-label">Include task slug in log file names</span>
+                                    <button type="button" class="s-switch" id="settings-subagent-log-slug" role="switch" aria-checked="true" aria-label="Include task slug in log file names"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
+                                </div>
                                 <div class="s-field s-field--stacked">
                                     <label class="s-field-label" for="settings-subagent-report-preview-chars">Report preview in chat card (600-20000 chars)</label>
                                     <input type="number" class="s-input" id="settings-subagent-report-preview-chars" value="6000" min="600" max="20000" step="500">

@@ -346,10 +346,12 @@ async function runWorkspaceSearch() {
             const size = registry.meta[p]?.size || 0;
             return size === 0 || size <= SEARCH_MAX_FILE_SIZE;
         });
+    // shouldHideFromTools exempts subagent logs (direct reads only); sidebar search is
+    // discovery, so logs stay out here via the explicit predicate.
     const paths = (rootHandle
         ? allPaths.sort()
         : allPaths.filter(p => registry.meta[p]?.virtual).sort()
-    ).filter(p => !shouldHideFromTools(p));
+    ).filter(p => !shouldHideFromTools(p) && !(typeof isSubagentLogPath === 'function' && isSubagentLogPath(p)));
 
     let totalMatches = 0;
     let fileCount = 0;

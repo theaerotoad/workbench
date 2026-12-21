@@ -135,7 +135,7 @@
         if (window.isSensitiveUserFile?.(fp)) {
             return `Access denied: ${fp} is a private settings file.`;
         }
-        if (window.isAgentPath?.(fp)) {
+        if (window.isAgentPath?.(fp) && !window.isSubagentLogPath?.(fp)) {
             return `Access denied: ${fp} is inside .agent/.`;
         }
         return null;

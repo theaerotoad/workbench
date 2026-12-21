@@ -134,6 +134,9 @@ function applyConfigToUI() {
     // 'ask' is the default (switch on); 'auto' turns subagent prompts off.
     setDuoSwitch(document.getElementById('settings-subagent-perm-mode'),
         AppConfig.get('subagent-perm-mode', 'ask') !== 'auto');
+    setDuoSwitch(document.getElementById('settings-subagent-persist-logs'), AppConfig.get('subagent-persist-logs', 'true') === 'true');
+    setDuoSwitch(document.getElementById('settings-subagent-persist-traces'), AppConfig.get('subagent-persist-traces', 'false') === 'true');
+    setDuoSwitch(document.getElementById('settings-subagent-log-slug'), AppConfig.get('subagent-log-slug', 'true') === 'true');
 
     const syncSubagentParallelUI = (isParallel) => {
         if (saMaxConcurrentEl) saMaxConcurrentEl.disabled = !isParallel;
@@ -261,6 +264,15 @@ function applyConfigToUI() {
         });
         window.initDuoSwitch('settings-subagent-perm-mode', (isOn) => {
             AppConfig.set('subagent-perm-mode', isOn ? 'ask' : 'auto');
+        });
+        window.initDuoSwitch('settings-subagent-persist-logs', (isOn) => {
+            AppConfig.set('subagent-persist-logs', isOn ? 'true' : 'false');
+        });
+        window.initDuoSwitch('settings-subagent-persist-traces', (isOn) => {
+            AppConfig.set('subagent-persist-traces', isOn ? 'true' : 'false');
+        });
+        window.initDuoSwitch('settings-subagent-log-slug', (isOn) => {
+            AppConfig.set('subagent-log-slug', isOn ? 'true' : 'false');
         });
         window.initDuoSwitch('settings-office-viewer-enabled', (isOn) => {
             AppConfig.set('office-viewer-enabled', isOn ? 'true' : 'false');

@@ -492,6 +492,24 @@ function isAttachmentPath(path) {
 window.isAttachmentPath = isAttachmentPath;
 // --- AST_EXPORTS_END ---
 
+// --- isSubagentLogPath.js ---
+// Host-written subagent run logs under .agent/subagent/ (report .md + optional trace .json;
+// see modules/subagents_persist.js). POLICY INVARIANT: this predicate is exempted ONLY at
+// direct-read guards (shouldHideFromTools, readFileContentForTool, image/PDF/viewer guards).
+// It must never be folded into isVirtualAgentFile or isToolOrAgentPath: those predicates
+// also drive listFiles/statFile/fileExists and the workspace_changes snapshot filter, so
+// adding it there would un-hide the logs in discovery. Log paths stay blocked from writes
+// via the plain isAgentPath prefix test.
+function isSubagentLogPath(path) {
+    if (typeof path !== 'string') return false;
+    const dir = (typeof SUBAGENT_LOG_DIR !== 'undefined' ? SUBAGENT_LOG_DIR : (window.SUBAGENT_LOG_DIR || '.agent/subagent'));
+    return path.startsWith(dir + '/');
+}
+
+// --- AST_EXPORTS_START ---
+window.isSubagentLogPath = isSubagentLogPath;
+// --- AST_EXPORTS_END ---
+
 // --- isDeletableAgentFile.js ---
 function isDeletableAgentFile(path) {
     const kind = agentFileKind(path);
@@ -765,6 +783,7 @@ window.registerGitignoreRules = registerGitignoreRules;
 function shouldHideFromTools(path) {
     if (isAttachmentPath(path)) return false; // attachments are always readable by tools
     if (isSkillPath(path)) return false; // skills are always readable by tools
+    if (typeof isSubagentLogPath === 'function' && isSubagentLogPath(path)) return false; // host-written subagent reports/traces: readable by exact path only (see isSubagentLogPath)
     if (AppConfig.get('hide-agent-files', 'true') !== 'true') {
         return false;
     }

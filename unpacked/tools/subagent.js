@@ -6,7 +6,7 @@
 // permission; editing the fallback handler body will not affect host execution.
 const TOOL_META = {
     "name": "subagent",
-    "description": "Delegate a self-contained read-only repository exploration ('explore') or deep research ('research') task to an isolated subagent with its own context window. Subagents cannot see the parent conversation, so provide a complete brief.",
+    "description": "Delegate a self-contained read-only repository exploration ('explore') or deep research ('research') task to an isolated subagent with its own context window. Subagents cannot see the parent conversation, so provide a complete brief. Finished reports are saved as Markdown under .agent/subagent/runs/; the report returned to you includes the file path.",
     "parameters": {
         "type": "object",
         "properties": {
