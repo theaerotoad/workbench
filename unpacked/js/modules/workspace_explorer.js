@@ -246,7 +246,13 @@ function renderTreeNodeChildren(childrenMap, containerEl, depth = 0) {
         const node = childrenMap[key];
         const isDir = node.kind === 'directory';
         const isExpanded = state.expandedFolders.has(node.path);
-        const isFaint = node.path === CUSTOM_TOOLS_DIR || node.path === TOOLS_DIR || node.path === PROMPTS_DIR || isVirtualAgentFile(node.path);
+        // Subagent run logs are host-written and read-only (see fs_utils.isSubagentLogPath);
+        // faint the whole .agent/subagent subtree like the other app-owned .agent entries,
+        // instead of rendering it like ordinary user files.
+        const subagentLogDir = (typeof SUBAGENT_LOG_DIR !== 'undefined' ? SUBAGENT_LOG_DIR : (window.SUBAGENT_LOG_DIR || '.agent/subagent'));
+        const isSubagentLog = node.path === subagentLogDir
+            || (typeof isSubagentLogPath === 'function' && isSubagentLogPath(node.path));
+        const isFaint = node.path === CUSTOM_TOOLS_DIR || node.path === TOOLS_DIR || node.path === PROMPTS_DIR || isVirtualAgentFile(node.path) || isSubagentLog;
 
         const nodeEl = document.createElement('div');
         nodeEl.className = `tree-node ${isExpanded ? 'expanded' : ''} ${isExplorerNodeSelected(node.path) ? 'selected' : ''} ${isFaint ? 'tree-node-faint' : ''}`;

@@ -120,6 +120,18 @@ class TestDiscoveryStaysBlind(unittest.TestCase):
                       "the WebDAV fast-tree scan must exclude .agent/subagent/ from registry inlining")
 
 
+class TestExplorerFainting(unittest.TestCase):
+    def test_subagent_log_subtree_renders_faint(self):
+        # Plan §2.1: log files render faint like other .agent files. The predicate is
+        # display-only — it must NOT feed discovery or write guards.
+        block = slice_between(EXPLORER, "function renderTreeNodeChildren", "// --- AST_EXPORTS_START ---\nwindow.renderTreeNodeChildren", "renderTreeNodeChildren")
+        self.assertIn("isSubagentLogPath", block)
+        self.assertIn("SUBAGENT_LOG_DIR", block)
+        self.assertIn("|| isSubagentLog", block)
+        # The bare .agent/subagent directory itself must faint too (not just its files).
+        self.assertIn("node.path === subagentLogDir", block)
+
+
 class TestWritesStayBlocked(unittest.TestCase):
     def test_write_disk_block_unchanged(self):
         block = slice_between(FS_CORE, "export async function writeDisk", "    if (window.isToolFilePath(filePath)) {", "writeDisk")
