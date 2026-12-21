@@ -367,6 +367,11 @@
    e.g. "Runni…") while the stats overflow instead of wrapping. Let both sides
    wrap within the card only — wide screens render identically because nothing
    wraps when there is room. */
+/* .tool-box-body / #chat set white-space: pre-wrap, which would otherwise render the
+   indented card template's newlines as blank bands. Reset it on the card root; the
+   escaped-plaintext preview below opts back into pre-wrap. */
+.subagent-parent-card { white-space: normal; }
+
 .subagent-parent-card .tool-ui-bar { flex-wrap: wrap; row-gap: 4px; }
 .subagent-parent-card .tool-ui-header-stats { flex-wrap: wrap; min-width: 0; }
 .subagent-parent-card .tool-ui-header-stats > span:first-child {

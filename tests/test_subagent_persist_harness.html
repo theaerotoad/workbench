@@ -282,6 +282,54 @@ if (P && CORE) {
             const run = await P.findPersistedSubagentRun('sa_7');
             assert(run && run.reportPath === sa._logReportPath && run.trace === null, JSON.stringify(run));
         });
+        check(s, 'duplicate id from an earlier reload epoch resolves to the newest run', async () => {
+            stubRawWrite(); writes.clear();
+            window.AppConfig = { get: (k, d) => ({ 'subagent-persist-logs': 'true', 'subagent-persist-traces': 'true', 'subagent-log-slug': 'true' }[k] ?? d) };
+            // Two runs sharing sa_7 (counter reset between page loads). The later
+            // timestamp sorts after the earlier one; newest must win.
+            const older = fakeSA({ summary: 'OLDER run' });
+            older.endedAt = 1705316685123; // 2024-01-15T11:04:45.123Z
+            await P.persistSubagentRun(older);
+            const newer = fakeSA({ summary: 'NEWER run' });
+            newer.endedAt = 1705317285123; // ten minutes later
+            await P.persistSubagentRun(newer);
+            assert(older._logReportPath < newer._logReportPath, 'fixture timestamps must order older < newer');
+            const run = await P.findPersistedSubagentRun('sa_7');
+            assert(run && run.tracePath === newer._logTracePath && run.reportPath === newer._logReportPath, JSON.stringify(run));
+            assert((await window.readFileContent(run.reportPath)).includes('NEWER run'), 'stale earlier run won the lookup');
+        });
+    }
+
+    // ------------------------------------------------------------ seed
+    {
+        const s = suite('maxPersistedSubagentSeq / _seedSubagentSeq');
+        check(s, 'seed scans trace ids and report headers, traces off included', async () => {
+            stubRawWrite(); writes.clear();
+            window.AppConfig = { get: (k, d) => ({ 'subagent-persist-logs': 'true', 'subagent-persist-traces': 'false', 'subagent-log-slug': 'true' }[k] ?? d) };
+            await P.persistSubagentRun(fakeSA({ id: 'sa_3', seq: 3 }));
+            await P.persistSubagentRun(fakeSA({ id: 'sa_11', seq: 11 }));
+            assert(await P.maxPersistedSubagentSeq() === 11, 'header-only scan missed the max');
+            window.AppConfig = { get: (k, d) => ({ 'subagent-persist-logs': 'true', 'subagent-persist-traces': 'true', 'subagent-log-slug': 'true' }[k] ?? d) };
+            await P.persistSubagentRun(fakeSA({ id: 'sa_9', seq: 9 }));
+            assert(await P.maxPersistedSubagentSeq() === 11, 'trace scan must not lower the max');
+        });
+        check(s, 'seed returns 0 with no runs, no registry, or no reader', async () => {
+            stubRawWrite(); writes.clear();
+            assert(await P.maxPersistedSubagentSeq() === 0, 'empty runs dir must seed 0');
+            window.registry = undefined;
+            assert(await P.maxPersistedSubagentSeq() === 0, 'missing registry must seed 0, not throw');
+            window.registry = { files: {}, meta: {} };
+            window.readFileContent = undefined;
+            assert(await P.maxPersistedSubagentSeq() === 0, 'missing reader must seed 0, not throw');
+        });
+        check(s, 'createSubagentRecord never reuses an id already in the registry', () => {
+            // A live record squatting on the next seq must be bumped past, even when
+            // the disk seed has not landed yet (launch raced the scan).
+            CORE.createSubagentRecord({ parentSessionId: 's', profile: 'explore', task: 'first', modelEntry: null });
+            const second = CORE.createSubagentRecord({ parentSessionId: 's', profile: 'explore', task: 'second', modelEntry: null });
+            assert(CORE.getSubagent(second.id) === second, 'second record not registered under its id');
+            assert(second.id !== 'sa_1' && second.seq > 1, 'second record reused the first id: ' + second.id);
+        });
     }
 
     // ------------------------------------------------------------ pointer

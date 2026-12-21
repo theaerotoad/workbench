@@ -949,7 +949,10 @@ function _updateParentRunningBox(sa, runningBox, headerText) {
     const cardEl = runningBox.querySelector('.subagent-parent-card');
     if (cardEl) {
         const tmp = document.createElement('div');
-        tmp.innerHTML = buildParentCardHtml(sa);
+        const html = buildParentCardHtml(sa);
+        tmp.innerHTML = typeof window.normalizeBlockHTML === 'function'
+            ? window.normalizeBlockHTML(html)
+            : html;
         const fresh = tmp.firstElementChild;
         if (fresh) cardEl.replaceWith(fresh);
     }
@@ -962,8 +965,27 @@ function _notifySubagentState(sa) {
     if (typeof window.remoteLeaseBusyMaybeChanged === 'function') window.remoteLeaseBusyMaybeChanged();
 }
 
+// The sa_N counter is page-lifetime only, so a hard refresh would restart it at
+// sa_1 and collide with runs already persisted on disk (findPersistedSubagentRun
+// would then resolve a stale earlier run). Seed it from disk once, best-effort and
+// never-throws; createSubagentRecord's collision bump below covers a launch that
+// races ahead of this scan. Re-seeding only ever raises the counter.
+let _seqSeeded = false;
+async function _seedSubagentSeq() {
+    if (_seqSeeded) return;
+    _seqSeeded = true;
+    try {
+        const max = await window.subagentsPersist?.maxPersistedSubagentSeq?.();
+        if (Number.isInteger(max) && max > _subagentSeq) _subagentSeq = max;
+    } catch (_) { /* no registry yet / read failed — keep the in-memory counter */ }
+}
+
 function createSubagentRecord({ parentSessionId, profile, task, rationale, scope, isAsync, modelEntry, extraTools, rejectedExtraTools }) {
-    const seq = ++_subagentSeq;
+    _seedSubagentSeq();
+    let seq = ++_subagentSeq;
+    // Never reuse an id held by a live record — a launch that raced the seed scan
+    // (or any other path that consumed a seq) must not overwrite it in _subagents.
+    while (_subagents.has(`sa_${seq}`)) seq = ++_subagentSeq;
     const id = `sa_${seq}`;
     let resolveCompletion;
     const completionPromise = new Promise(res => { resolveCompletion = res; });
@@ -2332,7 +2354,11 @@ const subagentsCore = {
     _salvageNotes,
     _salvageCancelSummary,
     _isDeliverableStatus,
-    _contextOverflowish
+    _contextOverflowish,
+    // Exposed for tests (tests/test_subagent_persist.py / harness): the seq seed
+    // and the collision-bump allocation.
+    _seedSubagentSeq,
+    createSubagentRecord
 };
 
 // --- AST_EXPORTS_START ---

@@ -198,6 +198,35 @@ class TestPhase2PersistedViews(unittest.TestCase):
         self.assertIn("# Subagent report", fn, "report fallback must key off the rendered header")
         self.assertIn("window.readFileContent", fn, "UI lookup reads via readFileContent, not the tool guard")
         self.assertIn("findPersistedSubagentRun", slice_between(PERSIST, "const subagentsPersist = {", "};", "persist exports"))
+        # Duplicate ids (one per reload epoch, pre-seed) must resolve to the newest
+        # run: file names lead with the end timestamp, so scans run reverse-sorted.
+        self.assertEqual(fn.count(".sort().reverse()"), 2,
+                         "both trace and report scans must prefer the newest file")
+        self.assertIn("maxPersistedSubagentSeq", slice_between(PERSIST, "const subagentsPersist = {", "};", "persist exports"),
+                      "the seed scan must be exported for subagents_core")
+
+    def test_seed_scan_reads_headers_so_traces_off_still_works(self):
+        # Traces default off: the seed must learn the max sa_N from .md headers too,
+        # not only from trace JSONs.
+        fn = slice_between(PERSIST, "async function maxPersistedSubagentSeq", "async function findPersistedSubagentRun", "seed scan")
+        self.assertIn("JSON.parse(text)?.id", fn, "seed must read trace ids")
+        self.assertIn("# Subagent report — ", fn, "seed must fall back to report headers")
+        helper = slice_between(PERSIST, "function _seqFromPersistedId", "async function maxPersistedSubagentSeq", "seq parser")
+        self.assertIn("/^sa_(\\d+)$/", helper, "seed must parse only well-formed sa_N ids")
+        self.assertIn("try {", fn, "seed scan must never throw into module startup")
+
+    def test_core_seeds_counter_from_disk_and_bumps_on_collision(self):
+        seed = slice_between(CORE, "async function _seedSubagentSeq", "function createSubagentRecord", "seed")
+        self.assertIn("window.subagentsPersist?.maxPersistedSubagentSeq?.()", seed,
+                      "the counter must be seeded from persisted runs")
+        self.assertIn("max > _subagentSeq", seed, "seeding must only ever raise the counter")
+        self.assertIn("let _seqSeeded = false", CORE, "seeding must run at most once per page load")
+        fn = slice_between(CORE, "function createSubagentRecord", "\nasync function _executeSubagentToolCall", "createSubagentRecord")
+        self.assertIn("_seedSubagentSeq();", fn, "allocation must kick off the seed scan")
+        self.assertIn("while (_subagents.has(`sa_${seq}`))", fn,
+                      "allocation must bump past ids already held by a live record")
+        self.assertIn("_seedSubagentSeq", slice_between(CORE, "const subagentsCore = {", "};", "core exports"))
+        self.assertIn("createSubagentRecord", slice_between(CORE, "const subagentsCore = {", "};", "core exports"))
 
     def test_mount_dispatcher_prefers_live_then_persisted(self):
         mount = slice_between(SUBAGENTS_UI, "// Read-only rendering of a persisted run", "function hideSubagentView", "mount")
@@ -250,6 +279,12 @@ class TestPhase2PersistedViews(unittest.TestCase):
         fn = slice_between(CORE, "function _updateParentRunningBox(sa, runningBox, headerText)", "function _notifySubagentState", "updateParentRunningBox")
         self.assertIn("querySelector('.subagent-parent-card')", fn)
         self.assertIn("cardEl.replaceWith(fresh)", fn)
+        # The static refresh must strip indented template whitespace like the live-frame
+        # branch above it — assigning the raw template let inherited pre-wrap render it
+        # as blank bands in the card.
+        self.assertIn("tmp.innerHTML = typeof window.normalizeBlockHTML === 'function'", fn)
+        self.assertIn("window.normalizeBlockHTML(html)", fn)
+        self.assertNotIn("tmp.innerHTML = buildParentCardHtml(sa);", fn)
         gate = slice_between(CORE, "if (args.async === true) {", "// Link synchronous subagent cancellation", "async launch")
         self.assertIn("_runSubagentLoop(sa, onAsyncProgress)", gate)
         self.assertIn("if (runningBox && runningBox.isConnected) _updateParentRunningBox(sa, runningBox);", gate)

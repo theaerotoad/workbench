@@ -259,17 +259,60 @@ async function _readLogFile(path) {
     return null;
 }
 
-async function findPersistedSubagentRun(id) {
-    if (!id || typeof id !== 'string') return null;
+async function _logRunCandidatePaths() {
     const dir = _logRunsDir();
     const candidates = new Set([
         ...Object.keys(window.registry?.meta || {}),
         ...Object.keys(window.registry?.files || {})
     ]);
-    const paths = [...candidates].filter(p =>
+    return [...candidates].filter(p =>
         p.startsWith(dir + '/') && (p.endsWith('.json') || p.endsWith('.md')));
+}
+
+// The numeric suffix of a persisted id ("sa_12" -> 12), or 0 for anything else.
+function _seqFromPersistedId(id) {
+    const m = typeof id === 'string' ? /^sa_(\d+)$/.exec(id) : null;
+    return m ? Number(m[1]) : 0;
+}
+
+// Highest sa_N ever written to disk, or 0 when there is nothing to learn from.
+// Traces carry `id` in JSON; the .md header (`# Subagent report — sa_N (...)`) is
+// the fallback, so this works with traces disabled — the default. Best-effort:
+// unreadable files, missing registry and missing readFileContent all yield 0.
+async function maxPersistedSubagentSeq() {
+    let max = 0;
+    try {
+        const paths = await _logRunCandidatePaths();
+        for (const p of paths.filter(p => p.endsWith('.json'))) {
+            try {
+                const text = await _readLogFile(p);
+                if (typeof text !== 'string') continue;
+                max = Math.max(max, _seqFromPersistedId(JSON.parse(text)?.id));
+            } catch (_) { /* unreadable / not JSON — not our run */ }
+        }
+        for (const p of paths.filter(p => p.endsWith('.md'))) {
+            try {
+                const text = await _readLogFile(p);
+                if (typeof text !== 'string') continue;
+                const first = text.split('\n', 1)[0];
+                if (/^# Subagent report — \S+ \(/.test(first)) {
+                    max = Math.max(max, _seqFromPersistedId(first.slice('# Subagent report — '.length).split(' ')[0]));
+                }
+            } catch (_) { /* unreadable — not our run */ }
+        }
+    } catch (_) { /* registry not ready yet — counter stays at its in-memory value */ }
+    return max;
+}
+
+async function findPersistedSubagentRun(id) {
+    if (!id || typeof id !== 'string') return null;
+    const paths = await _logRunCandidatePaths();
+    // Newest first: file names lead with the end timestamp, so a reverse sort
+    // prefers the most recent run. Legacy duplicates (one id per reload epoch,
+    // before the counter was seeded from disk) must resolve to the newest, not
+    // the earliest — the old first-match order opened a stale earlier run.
     // Traces first: an id match inside the JSON is unambiguous.
-    for (const p of paths.filter(p => p.endsWith('.json')).sort()) {
+    for (const p of paths.filter(p => p.endsWith('.json')).sort().reverse()) {
         try {
             const text = await _readLogFile(p);
             if (typeof text !== 'string') continue;
@@ -280,7 +323,7 @@ async function findPersistedSubagentRun(id) {
             }
         } catch (_) { /* unreadable / not JSON — not our run */ }
     }
-    for (const p of paths.filter(p => p.endsWith('.md')).sort()) {
+    for (const p of paths.filter(p => p.endsWith('.md')).sort().reverse()) {
         try {
             const text = await _readLogFile(p);
             if (typeof text !== 'string') continue;
@@ -348,7 +391,8 @@ const subagentsPersist = {
     renderSubagentReportFile,
     serializeSubagentTrace,
     persistSubagentRun,
-    findPersistedSubagentRun
+    findPersistedSubagentRun,
+    maxPersistedSubagentSeq
 };
 
 // --- AST_EXPORTS_START ---

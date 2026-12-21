@@ -116,6 +116,19 @@ class TestReportReachesTheHuman(unittest.TestCase):
         self.assertGreaterEqual(int(fallback), 4000,
                                 "the load-order fallback default must stay high, not revert to 1200")
 
+    def test_parent_card_resets_inherited_pre_wrap(self):
+        # .tool-box-body / #chat set white-space: pre-wrap; without a root reset, the
+        # indented card template's newlines render as blank bands in the card.
+        css = read(os.path.join(_ROOT, "unpacked/styles/subagents.css"))
+        card = slice_between(css, ".subagent-parent-card {", "}", "parent card css")
+        self.assertIn("white-space: normal;", card,
+                      "the card root must reset inherited pre-wrap")
+        # The plaintext fallback must still keep its intentional line breaks.
+        fallback = slice_between(
+            css, ".subagent-parent-card .subagent-card-preview-body:not(.md-content) {",
+            "}", "plaintext fallback css")
+        self.assertIn("white-space: pre-wrap;", fallback)
+
     def test_preview_body_is_taller_than_thirteen_lines(self):
         css = read(os.path.join(_ROOT, "unpacked/styles/subagents.css"))
         body = slice_between(css, ".subagent-parent-card .subagent-card-preview-body {", "}", "preview body css")
