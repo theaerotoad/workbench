@@ -227,6 +227,44 @@ class TestPhase2PersistedViews(unittest.TestCase):
         self.assertIn("openSubagentTab?.(saId, 'report')", UI_CHAT)
         self.assertIn("openSubagentTab?.(saId, 'thread')", UI_CHAT)
 
+    def test_async_launch_gate_reserves_then_rechecks(self):
+        # Reserve-then-recheck: task_runner batches read-only calls via Promise.all and
+        # executeTool awaits checkPermission, so two async launches can interleave. The
+        # record must be inserted BEFORE the gate runs, and a loser must delete its
+        # reservation (never launch, never linger in the registry).
+        gate = slice_between(CORE, "if (args.async === true) {", "// Fire-and-forget execution", "async launch gate")
+        self.assertLess(gate.index("const sa = createSubagentRecord("), gate.index("const activeInSession"),
+                        "reservation must precede the gate check")
+        self.assertIn("s !== sa && isSubagentActiveStatus(s.status)", gate,
+                      "the gate must exclude the just-reserved record itself")
+        self.assertEqual(gate.count("_subagents.delete(sa.id);"), 2,
+                         "both rejection branches must remove the reservation")
+        self.assertIn("Multiple concurrent subagents are disabled", gate)
+        self.assertIn("Maximum concurrent subagents", gate)
+
+    def test_async_launch_refreshes_card_like_sync(self):
+        # Regression: the async launch path used to call _runSubagentLoop without
+        # onProgress, so the launch card froze at "Queued" / Turn 0 forever. The async
+        # box is finalized immediately (no .tool-live-frame), so _updateParentRunningBox
+        # must refresh the static .subagent-parent-card in place, plus once at completion.
+        fn = slice_between(CORE, "function _updateParentRunningBox(sa, runningBox, headerText)", "function _notifySubagentState", "updateParentRunningBox")
+        self.assertIn("querySelector('.subagent-parent-card')", fn)
+        self.assertIn("cardEl.replaceWith(fresh)", fn)
+        gate = slice_between(CORE, "if (args.async === true) {", "// Link synchronous subagent cancellation", "async launch")
+        self.assertIn("_runSubagentLoop(sa, onAsyncProgress)", gate)
+        self.assertIn("if (runningBox && runningBox.isConnected) _updateParentRunningBox(sa, runningBox);", gate)
+        self.assertIn("!runningBox || !runningBox.isConnected", gate)
+
+    def test_batch_group_expands_for_subagent_calls(self):
+        # Live parent-card progress is written into the running box; a collapsed
+        # tool-group hides it for the whole run (a lone subagent call has no group).
+        runner = read(JS("modules/task_runner.js"))
+        early = slice_between(runner, "// Tools marked expanded", "const resObj = await executeTool", "early auto-expand")
+        self.assertIn("call.function.name === 'subagent'", early)
+        self.assertIn("toolGroupContainer.classList.remove('collapsed')", early)
+        self.assertIn("An explicit autoExpand=false setting still wins", early,
+                      "the setting override must stay authoritative over the subagent default")
+
     def test_subagent_tabs_stay_ephemeral(self):
         # The persisted-view tab kind decision: subagent: tabs must stay out of
         # persistTabState, or a saved report resurrects as a stale tab after reload.

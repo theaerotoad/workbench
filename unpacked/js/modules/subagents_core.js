@@ -941,6 +941,17 @@ function _updateParentRunningBox(sa, runningBox, headerText) {
         liveFrame.innerHTML = typeof window.normalizeBlockHTML === 'function'
             ? window.normalizeBlockHTML(html)
             : html;
+        return;
+    }
+    // Async launches finalize their box immediately (the launch returns at once), so
+    // there is no live frame to update. Refresh the static parent card in place instead,
+    // so expanding the group later shows current status, not the launch-time snapshot.
+    const cardEl = runningBox.querySelector('.subagent-parent-card');
+    if (cardEl) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = buildParentCardHtml(sa);
+        const fresh = tmp.firstElementChild;
+        if (fresh) cardEl.replaceWith(fresh);
     }
 }
 
@@ -2138,17 +2149,14 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
     if (args.async === true) {
         const parallelAllowed = window.AppConfig?.get('subagent-allow-parallel', 'false') === 'true';
         const cap = getEffectiveConcurrency();
-        const activeInSession = getAllSubagents(sid).filter(s => isSubagentActiveStatus(s.status));
-        if (!parallelAllowed && activeInSession.length > 0) {
-            const msg = `ERROR: Multiple concurrent subagents are disabled in Settings. Wait for ${activeInSession[0].id} to finish or cancel it first.`;
-            return { output: msg, summary: window.summarizeToolError?.(msg) || 'concurrency disabled' };
-        }
-        if (parallelAllowed && activeInSession.length >= cap) {
-            const idsStr = activeInSession.map(s => s.id).join(', ');
-            const msg = `ERROR: Maximum concurrent subagents (${cap}) reached (${idsStr}). Wait for a running subagent to finish or cancel one first.`;
-            return { output: msg, summary: window.summarizeToolError?.(msg) || 'concurrency limit' };
-        }
-
+        // Reserve-then-recheck, not check-then-insert: task_runner batches read-only
+        // calls via Promise.all, and executeTool's `await checkPermission` lets two
+        // async launches interleave, so a pre-check alone can pass twice before either
+        // record exists. createSubagentRecord is synchronous (the _subagents.set is
+        // atomic in JS), so reserving first and re-checking against the registry makes
+        // exactly one launch win; the loser deletes its reservation and gets the same
+        // error a solo call would. (The slot queue in _acquireSlot is the backstop for
+        // sync runs, which have no gate here.)
         const sa = createSubagentRecord({
             parentSessionId: sid,
             profile,
@@ -2159,9 +2167,39 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
             modelEntry,
             extraTools: requested.accepted
         });
+        const activeInSession = getAllSubagents(sid)
+            .filter(s => s !== sa && isSubagentActiveStatus(s.status));
+        if (!parallelAllowed && activeInSession.length > 0) {
+            _subagents.delete(sa.id);
+            const msg = `ERROR: Multiple concurrent subagents are disabled in Settings. Wait for ${activeInSession[0].id} to finish or cancel it first.`;
+            return { output: msg, summary: window.summarizeToolError?.(msg) || 'concurrency disabled' };
+        }
+        if (parallelAllowed && activeInSession.length >= cap) {
+            _subagents.delete(sa.id);
+            const idsStr = activeInSession.map(s => s.id).join(', ');
+            const msg = `ERROR: Maximum concurrent subagents (${cap}) reached (${idsStr}). Wait for a running subagent to finish or cancel one first.`;
+            return { output: msg, summary: window.summarizeToolError?.(msg) || 'concurrency limit' };
+        }
 
         // Fire-and-forget execution; completion enters pending queue and triggers wake when ready.
-        _runSubagentLoop(sa).then(() => {
+        // Pass onProgress like the sync path: without it the launch card stays a frozen
+        // launch-time snapshot ("Queued", Turn 0) for the whole run, because the only
+        // thing that re-renders the running box's live frame is _updateParentRunningBox.
+        // The box can be removed when the parent turn ends, so guard on isConnected and
+        // drop the callback once detached (the loop keeps running regardless).
+        let lastAsyncUiTick = 0;
+        const onAsyncProgress = (rec, hdr) => {
+            if (!runningBox || !runningBox.isConnected) return;
+            const now = performance.now();
+            if (now - lastAsyncUiTick < 120 && rec.status === 'running') return;
+            lastAsyncUiTick = now;
+            _updateParentRunningBox(rec, runningBox, hdr);
+        };
+        _runSubagentLoop(sa, onAsyncProgress).then(() => {
+            // One final refresh so the card shows the terminal status, not the last
+            // turn's progress tick (no emitProgress fires between the final turn and
+            // finalization).
+            if (runningBox && runningBox.isConnected) _updateParentRunningBox(sa, runningBox);
             if (!sa.deliveredToParent && _isDeliverableStatus(sa)) {
                 _enqueuePendingCompletion(sa);
                 _maybeTriggerAutoWake(sa.parentSessionId);

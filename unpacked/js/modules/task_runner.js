@@ -695,9 +695,14 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
 
                     // Tools marked expanded (TOOL_META.expanded or the autoExpand setting) open their
                     // group right away so live content isn't hidden while the tool is running.
+                    // Subagents always count: their live parent-card progress is written into the
+                    // running box, and a collapsed group hides it for the whole run (a lone
+                    // subagent call has no group, so it streams visibly — batching must not
+                    // change that). An explicit autoExpand=false setting still wins.
                     if (runningBox && toolGroupContainer) {
                         const earlyAuto = getToolSettingValue(call.function.name, 'autoExpand');
-                        if (earlyAuto !== undefined ? !!earlyAuto : !!(matchingTool && matchingTool.expanded)) {
+                        if (earlyAuto !== undefined ? !!earlyAuto
+                            : !!(matchingTool && matchingTool.expanded) || call.function.name === 'subagent') {
                             toolGroupContainer.classList.remove('collapsed');
                         }
                     }
