@@ -549,6 +549,17 @@ function withCfg(k, v, fn) {
         assert(/3 stale tool results elided to fit context/.test(m2), `bad: ${m2}`);
     });
 
+    check(s, 'cancelled reports name who stopped the run', () => {
+        const user = CORE.formatSubagentReport(fakeSA({ status: 'cancelled', cancelReason: 'Cancelled by user', summary: '[Cancelled by user] No findings were collected before the run ended.' }));
+        assert(/Status: cancelled \| .* \| Cancelled: Cancelled by user/.test(user), `user cancel reason missing: ${user.split('\n')[1]}`);
+        const parent = CORE.formatSubagentReport(fakeSA({ status: 'cancelled', cancelReason: 'Cancelled by parent agent', summary: 'partial' }));
+        assert(parent.includes('Cancelled: Cancelled by parent agent'), 'parent cancel reason missing');
+        const done = CORE.formatSubagentReport(fakeSA({ status: 'done', cancelReason: 'Cancelled by user', summary: 'ok' }));
+        assert(!/Cancelled:/.test(done), 'non-cancelled run carries a Cancelled: segment');
+        const noReason = CORE.formatSubagentReport(fakeSA({ status: 'cancelled', cancelReason: null, summary: 'cancelled before starting' }));
+        assert(!/Cancelled:/.test(noReason), 'reason invented when none was recorded');
+    });
+
     check(s, 'a report cut with no continuation left is flagged', () => {
         const meta = CORE.formatSubagentReport(fakeSA({ status: 'done', summary: 'and then the', _finalTruncated: true }));
         assert(/TRUNCATED: report ends mid-way/.test(meta), 'a half-sentence report shipped clean');

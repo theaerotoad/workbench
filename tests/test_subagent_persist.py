@@ -154,6 +154,13 @@ class TestPersistModule(unittest.TestCase):
         self.assertIn("traceTruncated: false", PERSIST)
         self.assertIn("[image omitted:", PERSIST, "base64 data URLs must be replaced, never stored")
 
+    def test_report_file_records_cancel_reason_for_parity(self):
+        # The saved .md is the durable record of the same event formatSubagentReport
+        # describes to the parent, so it must say who stopped a cancelled run too.
+        fn = slice_between(PERSIST, "function renderSubagentReportFile(sa)", "// ---------------------------------------------------------------- trace", "render")
+        self.assertIn("if (sa.status === 'cancelled' && sa.cancelReason) lines.push(`- Cancelled: ${sa.cancelReason}`);",
+                      fn, "saved reports must record the cancel reason")
+
     def test_report_file_uses_canonical_body(self):
         fn = slice_between(PERSIST, "function renderSubagentReportFile(sa)", "// ---------------------------------------------------------------- trace", "render")
         self.assertIn("_reportBody(sa)", fn)
@@ -312,7 +319,10 @@ class TestNoNewStatusValues(unittest.TestCase):
         self.assertTrue(statuses)
         for status in sorted(statuses):
             self.assertIn(status, {'queued', 'running', 'done', 'error', 'timeout', 'cancelled'})
-        self.assertNotIn("sa.status =", PERSIST, "persist must never assign a status")
+        # Assignment only: a read-only `sa.status === 'cancelled'` comparison
+        # (e.g. gating the Cancelled: line) is fine; writing a status is not.
+        self.assertIsNone(re.search(r"sa\.status\s*=(?!=)", PERSIST),
+                          "persist must never assign a status")
 
 
 if __name__ == "__main__":

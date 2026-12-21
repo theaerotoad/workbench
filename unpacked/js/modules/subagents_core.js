@@ -668,6 +668,11 @@ function formatSubagentReport(sa) {
     // and refused names must not be silently swallowed.
     if (sa.extraTools?.length) meta += ` | Run-granted: ${sa.extraTools.join(', ')}`;
     if (sa.rejectedExtraTools?.length) meta += ` | Requested but not grantable: ${sa.rejectedExtraTools.join(', ')}`;
+    // Who stopped it matters as much as that it stopped: a bare 'cancelled' leaves the
+    // parent guessing whether the user, the parent itself, or a bulk abort ended the
+    // run. cancelReason is set by every cancelSubagent caller; only surface it for
+    // cancelled runs, where it is the distinguishing fact.
+    if (sa.status === 'cancelled' && sa.cancelReason) meta += ` | Cancelled: ${sa.cancelReason}`;
     // Loud by design: the parent quotes the meta line verbatim, and a partial answer must
     // never read like a finished one.
     if (sa.incomplete) meta += ' | INCOMPLETE: budget exhausted without final synthesis — treat as partial notes';

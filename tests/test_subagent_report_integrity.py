@@ -277,6 +277,15 @@ class TestSalvageOnErrorAndCancel(unittest.TestCase):
         self.assertNotIn("_buildTimeoutFallbackSummary(sa)", ERROR_BRANCH,
                          "that helper asserts 'before timing out' — wrong on this path")
 
+    def test_cancelled_report_meta_names_who_stopped_it(self):
+        # The meta line is what the parent quotes verbatim; a bare 'Status: cancelled'
+        # leaves it guessing whether the user, the parent itself, or a bulk abort
+        # ended the run. cancelReason (set by every cancelSubagent caller) must be
+        # surfaced — and only for cancelled runs, where it is the distinguishing fact.
+        self.assertIn("if (sa.status === 'cancelled' && sa.cancelReason) meta += ` | Cancelled: ${sa.cancelReason}`;",
+                      FORMAT_REPORT,
+                      "cancelled reports must say who stopped the run")
+
     def test_cancel_branch_salvages_like_timeout(self):
         # Two assignment sites (post-loop and catch) plus the definition itself.
         self.assertEqual(CORE.count("sa.summary = _salvageCancelSummary(sa);"), 2,

@@ -207,6 +207,12 @@ if (P && CORE) {
             assert(md.includes('- Status: done') && md.includes('- Model: Test Model'), 'meta missing');
             assert(md.includes('- Parent session: sess-1') && md.includes('Explore the Subagent Loop'), 'provenance missing');
         });
+        check(s, 'cancelled reports record who stopped the run, like formatSubagentReport', () => {
+            const md = P.renderSubagentReportFile(fakeSA({ status: 'cancelled', cancelReason: 'Cancelled by user', summary: 'partial' }));
+            assert(md.includes('- Cancelled: Cancelled by user'), 'cancel reason missing from saved report');
+            assert(!P.renderSubagentReportFile(fakeSA({ status: 'done', cancelReason: 'Cancelled by user' })).includes('- Cancelled:'), 'non-cancelled run carries a Cancelled line');
+            assert(!P.renderSubagentReportFile(fakeSA({ status: 'cancelled', cancelReason: null })).includes('- Cancelled:'), 'reason invented when none was recorded');
+        });
     }
 
     // ------------------------------------------------------------ persist

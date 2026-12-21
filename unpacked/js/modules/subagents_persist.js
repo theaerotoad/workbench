@@ -133,6 +133,9 @@ function renderSubagentReportFile(sa) {
     if (sa.scope) lines.push(`- Scope: ${sa.scope}`);
     if (sa.extraTools?.length) lines.push(`- Run-granted tools: ${sa.extraTools.join(', ')}`);
     if (sa.rejectedExtraTools?.length) lines.push(`- Requested but not grantable: ${sa.rejectedExtraTools.join(', ')}`);
+    // Parity with formatSubagentReport's meta line: the saved file is the durable
+    // record of the same event, so it must say who stopped the run, too.
+    if (sa.status === 'cancelled' && sa.cancelReason) lines.push(`- Cancelled: ${sa.cancelReason}`);
     if (sa.error) lines.push(`- Error: ${sa.error}`);
     lines.push('', '---', '', _reportBody(sa));
     return lines.join('\n') + '\n';
