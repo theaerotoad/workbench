@@ -2693,7 +2693,7 @@ async function switchTab(tabId, opts = {}) {
         editorImagePreview.style.display = 'none';
         showImgZoomBar(false);
         attachmentTextPreview.style.display = 'none';
-        window.subagentsUI?.mountSubagentView?.(subagentIdFromTab(tabId));
+        window.subagentsUI?.mountSubagentView?.(subagentIdFromTab(tabId), opts.subagentViewMode || 'live');
         if (focusChat && !opts.keepFocus && window.focusPrompt) {
             window.focusPrompt();
         }

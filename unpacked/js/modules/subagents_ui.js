@@ -506,28 +506,123 @@ function onSubagentToolDone(sa, turnGroupEl, runningBoxEl, info) {
     return box;
 }
 
-function mountSubagentView(id) {
+// Read-only rendering of a persisted run (Phase 2). The tab is a `subagent:<id>` pseudo-tab,
+// which persistTabState() already excludes — so opening a saved report never resurrects a
+// stale tab after reload; only the file survives. Report view renders the .md with the same
+// markdown fallback chain as the parent card; trace view ("View thread" after reload, the
+// one place the unadvertised .json becomes user-visible) shows the stored trace as
+// pretty-printed JSON. Both are display-only: no Monaco model, no editing.
+function _renderPersistedHeader(run, kindLabel) {
+    const trace = run.trace;
+    const meta = trace
+        ? `Status: ${trace.status}${trace.incomplete ? ' (incomplete)' : ''} · Turns: ${trace.turn}/${trace.maxTurns} · ${trace.toolCallCount} tool calls`
+        : '';
+    const profile = trace?.profile || '';
+    const icon = profile === 'research' ? 'travel_explore' : 'account_tree';
+    return `
+        <div class="subagent-header-bar">
+            <div class="subagent-header-left">
+                <span class="subagent-badge profile-${_esc(profile)}">
+                    <span class="icon" style="font-size:13px;">${icon}</span>
+                    <span>${_esc(profile)} ${run.id}</span>
+                </span>
+                <span class="subagent-status-pill status-${_esc(trace?.status || 'done')}">${_esc(trace?.status || 'saved')}</span>
+            </div>
+            <div class="subagent-header-right">
+                <span class="subagent-meta-stats">${_esc(meta)} · ${kindLabel}</span>
+            </div>
+        </div>
+        <div class="subagent-persisted-path" title="${_esc(run.reportPath)}">${_esc(run.reportPath)}</div>
+    `;
+}
+
+function _renderPersistedReport(run) {
+    const container = document.getElementById('subagent-view-container');
+    if (!container) return;
+    const read = async () => {
+        if (window.registry?.files?.[run.reportPath] !== undefined) return window.registry.files[run.reportPath];
+        return typeof window.readFileContent === 'function' ? window.readFileContent(run.reportPath) : null;
+    };
+    read().then((text) => {
+        if (!container.isConnected) return;
+        if (typeof text !== 'string') {
+            container.innerHTML = `<div class="subagent-empty-state"><span class="icon" style="font-size:28px; opacity:0.6;">history</span><div>Saved report not found: ${_esc(run.reportPath)}</div></div>`;
+            container.style.display = 'flex';
+            return;
+        }
+        let body;
+        if (typeof window.formatMarkdownSnippet === 'function' && typeof window.normalizeBlockHTML === 'function') {
+            try { body = window.normalizeBlockHTML(window.formatMarkdownSnippet(text)); } catch (_) { body = null; }
+        }
+        container.innerHTML = _renderPersistedHeader(run, 'Saved report') +
+            `<div class="subagent-persisted-body md-content">${body || _esc(text)}</div>`;
+        container.style.display = 'flex';
+    }).catch(() => {
+        if (container.isConnected) {
+            container.innerHTML = `<div class="subagent-empty-state"><span class="icon" style="font-size:28px; opacity:0.6;">history</span><div>Could not load saved report: ${_esc(run.reportPath)}</div></div>`;
+            container.style.display = 'flex';
+        }
+    });
+}
+
+function _renderPersistedTrace(run) {
+    const container = document.getElementById('subagent-view-container');
+    if (!container) return;
+    if (!run.trace) {
+        // No trace saved (traces disabled) — the report is the best available record.
+        _renderPersistedReport(run);
+        return;
+    }
+    container.innerHTML = _renderPersistedHeader(run, 'Saved trace') +
+        `<pre class="subagent-persisted-json">${_esc(JSON.stringify(run.trace, null, 2))}</pre>`;
+    container.style.display = 'flex';
+}
+
+async function _mountPersistedSubagentView(id, mode) {
+    const container = document.getElementById('subagent-view-container');
+    if (!container) return;
+    container.innerHTML = `<div class="subagent-empty-state"><span class="icon" style="font-size:28px; opacity:0.6;">history</span><div>Loading saved run…</div></div>`;
+    container.style.display = 'flex';
+    let run = null;
+    try { run = await window.subagentsPersist?.findPersistedSubagentRun?.(id); } catch (_) { run = null; }
+    if (!container.isConnected) return;
+    if (!run) {
+        container.innerHTML = `
+            <div class="subagent-empty-state">
+                <span class="icon" style="font-size:28px; opacity:0.6;">history</span>
+                <div>Subagent transcript is only kept in memory for the current session, and no saved run was found for ${_esc(id)}.</div>
+            </div>
+        `;
+        return;
+    }
+    // 'thread' is the post-reload "View thread": prefer the transcript (trace) when one
+    // was saved, else the report is the best durable record available.
+    if (mode === 'trace' || (mode === 'thread' && run.trace)) _renderPersistedTrace(run);
+    else _renderPersistedReport(run);
+}
+
+// mode: 'live' (default), 'thread' (live transcript if in memory, else saved trace/report),
+// 'report' (always the saved .md), 'trace' (always the saved .json). 'report'/'trace' force
+// the persisted rendering even when an in-memory record exists, so the "Saved report"
+// button shows the file itself, not the live view.
+function mountSubagentView(id, mode = 'live') {
     const container = document.getElementById('subagent-view-container');
     if (!container) return;
     container.innerHTML = '';
 
     const sa = window.subagentsCore?.getSubagent?.(id);
-    if (!sa) {
-        container.innerHTML = `
-            <div class="subagent-empty-state">
-                <span class="icon" style="font-size:28px; opacity:0.6;">history</span>
-                <div>Subagent transcript is only kept in memory for the current session.</div>
-            </div>
-        `;
+    if (sa && (mode === 'live' || mode === 'thread')) {
+        const root = ensureSubagentRoot(sa);
+        container.appendChild(root);
         container.style.display = 'flex';
+        _refreshHeader(sa);
+        requestAnimationFrame(() => _scrollTranscriptIfPinned(sa));
         return;
     }
-
-    const root = ensureSubagentRoot(sa);
-    container.appendChild(root);
-    container.style.display = 'flex';
-    _refreshHeader(sa);
-    requestAnimationFrame(() => _scrollTranscriptIfPinned(sa));
+    if (mode === 'report') { _mountPersistedSubagentView(id, 'report'); return; }
+    if (mode === 'trace') { _mountPersistedSubagentView(id, 'trace'); return; }
+    // No in-memory record: a saved run on disk is the durable fallback (thread semantics).
+    _mountPersistedSubagentView(id, 'thread');
 }
 
 function hideSubagentView() {
@@ -550,17 +645,24 @@ function disposeSubagentView(id) {
     }
 }
 
-function openSubagentTab(id) {
+async function openSubagentTab(id, mode = 'live') {
     const sa = window.subagentsCore?.getSubagent?.(id);
-    if (!sa) {
-        window.showToast?.('Subagent transcript is only kept in memory for the current session', 'info', 3000);
-        return false;
+    if (!sa && mode !== 'report' && mode !== 'trace') {
+        // No live record: a persisted run may still exist on disk. Open the tab and let
+        // mountSubagentView fall back to the saved trace/report instead of toasting.
+        // Only toast when there is genuinely nothing to show.
+        let hasPersisted = false;
+        try { hasPersisted = !!(await window.subagentsPersist?.findPersistedSubagentRun?.(id)); } catch (_) {}
+        if (!hasPersisted) {
+            window.showToast?.('Subagent transcript is only kept in memory for the current session', 'info', 3000);
+            return false;
+        }
     }
     const tabId = `subagent:${id}`;
     if (!window.state.openTabs.includes(tabId)) {
         window.state.openTabs.push(tabId);
     }
-    window.switchTab?.(tabId);
+    window.switchTab?.(tabId, { subagentViewMode: mode });
     return true;
 }
 
@@ -617,6 +719,11 @@ function buildParentCardHtml(sa) {
                         <span class="icon" style="font-size:12px;">open_in_new</span>
                         <span>View thread</span>
                     </button>
+                    ${sa._logReportPersisted && sa._logReportPath ? `
+                    <button type="button" class="pill-btn subagent-open-report-btn" data-open-subagent-report-id="${_esc(sa.id)}" title="Open the saved report file: ${_esc(sa._logReportPath)}">
+                        <span class="icon" style="font-size:12px;">description</span>
+                        <span>Saved report</span>
+                    </button>` : ''}
                 </div>
             </div>
             <div class="tool-ui-box" style="padding:8px 10px;">

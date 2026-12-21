@@ -121,7 +121,13 @@ function fakeSA(over = {}) {
 
 const writes = new Map();
 function stubRawWrite() {
-    window.rawWrite = async (path, content) => { writes.set(path, content); };
+    // Mirror rawWrite's registry side-effects: meta is registered, then the writer drops
+    // the registry.files cache — so lookups must read via window.readFileContent.
+    window.rawWrite = async (path, content) => {
+        writes.set(path, content);
+        window.registry.meta[path] = { kind: 'file' };
+    };
+    window.readFileContent = async (path) => writes.get(path);
     window.registry = { files: { sentinel: 'keep' }, meta: {} };
     window.fs = { ensureParentDirs: async () => {} };
     window.rootHandle = null;
@@ -248,6 +254,33 @@ if (P && CORE) {
             const sa = fakeSA();
             await P.persistSubagentRun(sa);
             assert(sa._logReportPersisted === true && sa._logTracePath === undefined, 'WebDAV gate broken');
+        });
+    }
+
+    // ------------------------------------------------------------ lookup
+    {
+        const s = suite('findPersistedSubagentRun');
+        check(s, 'finds a run by trace id, with sibling report path', async () => {
+            stubRawWrite(); writes.clear();
+            const sa = fakeSA();
+            await P.persistSubagentRun(sa);
+            const run = await P.findPersistedSubagentRun('sa_7');
+            assert(run && run.tracePath === sa._logTracePath && run.reportPath === sa._logReportPath, JSON.stringify(run));
+            assert(run.trace.id === 'sa_7', 'trace not parsed');
+        });
+        check(s, 'unknown id finds nothing', async () => {
+            stubRawWrite(); writes.clear();
+            await P.persistSubagentRun(fakeSA());
+            assert(await P.findPersistedSubagentRun('sa_404') === null);
+        });
+        check(s, 'finds a report-only run (traces disabled) by its header', async () => {
+            stubRawWrite(); writes.clear();
+            window.AppConfig = { get: (k, d) => ({ 'subagent-persist-logs': 'true', 'subagent-persist-traces': 'false', 'subagent-log-slug': 'true' }[k] ?? d) };
+            const sa = fakeSA();
+            await P.persistSubagentRun(sa);
+            assert(sa._logTracePath === undefined, 'fixture should be report-only');
+            const run = await P.findPersistedSubagentRun('sa_7');
+            assert(run && run.reportPath === sa._logReportPath && run.trace === null, JSON.stringify(run));
         });
     }
 

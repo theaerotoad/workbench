@@ -33,6 +33,9 @@ def slice_between(src, start_marker, end_marker, name):
 
 CORE = read(JS("modules/subagents_core.js"))
 PERSIST = read(JS("modules/subagents_persist.js"))
+SUBAGENTS_UI = read(JS("modules/subagents_ui.js"))
+UI_LAYOUT = read(JS("modules/ui_layout.js"))
+UI_CHAT = read(JS("ui_chat.js"))
 CONSTANTS = read(JS("constants.js"))
 TEMPLATE = read(os.path.join(_ROOT, "unpacked/index.template.html"))
 DIALOGS = read(JS("modules/ui_dialogs.js"))
@@ -184,6 +187,50 @@ class TestSettingsPlumbing(unittest.TestCase):
                 self.assertIn(f'id="{element_id}"', TEMPLATE)
                 self.assertIn(f"AppConfig.get('{key}', '{default}')", DIALOGS)
                 self.assertIn(f"AppConfig.set('{key}'", DIALOGS)
+
+
+class TestPhase2PersistedViews(unittest.TestCase):
+    """Saved-report / post-reload thread views ride the ephemeral subagent: tab."""
+
+    def test_lookup_matches_trace_by_id_then_report_header(self):
+        fn = slice_between(PERSIST, "// ---------------------------------------------------------------- lookup", "// ---------------------------------------------------------------- writer", "lookup")
+        self.assertIn("trace.id === id", fn, "trace lookup must be an exact id match")
+        self.assertIn("# Subagent report", fn, "report fallback must key off the rendered header")
+        self.assertIn("window.readFileContent", fn, "UI lookup reads via readFileContent, not the tool guard")
+        self.assertIn("findPersistedSubagentRun", slice_between(PERSIST, "const subagentsPersist = {", "};", "persist exports"))
+
+    def test_mount_dispatcher_prefers_live_then_persisted(self):
+        mount = slice_between(SUBAGENTS_UI, "// Read-only rendering of a persisted run", "function hideSubagentView", "mount")
+        self.assertIn("ensureSubagentRoot(sa)", mount)
+        self.assertIn("_mountPersistedSubagentView(id, 'thread')", mount)
+        self.assertIn("_mountPersistedSubagentView(id, 'report')", mount)
+        self.assertIn("_renderPersistedTrace", mount)
+        self.assertIn("_renderPersistedReport", mount)
+
+    def test_open_tab_is_async_and_falls_back_to_persisted(self):
+        fn = slice_between(SUBAGENTS_UI, "async function openSubagentTab", "function buildParentCardHtml", "openSubagentTab")
+        self.assertIn("await window.subagentsPersist?.findPersistedSubagentRun?.(id)", fn)
+        self.assertIn("subagentViewMode: mode", fn)
+
+    def test_switch_tab_carries_view_mode(self):
+        self.assertIn("opts.subagentViewMode || 'live'", UI_LAYOUT)
+
+    def test_saved_report_button_gated_on_persisted_flag_in_both_cards(self):
+        for src, name in ((SUBAGENTS_UI, "subagents_ui"), (CORE, "subagents_core")):
+            with self.subTest(card=name):
+                self.assertIn("data-open-subagent-report-id", src)
+                self.assertIn("sa._logReportPersisted && sa._logReportPath", src)
+                self.assertIn("Saved report", src)
+
+    def test_chat_delegates_report_and_thread_clicks(self):
+        self.assertIn("[data-open-subagent-report-id]", UI_CHAT)
+        self.assertIn("openSubagentTab?.(saId, 'report')", UI_CHAT)
+        self.assertIn("openSubagentTab?.(saId, 'thread')", UI_CHAT)
+
+    def test_subagent_tabs_stay_ephemeral(self):
+        # The persisted-view tab kind decision: subagent: tabs must stay out of
+        # persistTabState, or a saved report resurrects as a stale tab after reload.
+        self.assertIn("state.openTabs.filter(t => !isSubagentTab(t))", UI_LAYOUT)
 
 
 class TestNoNewStatusValues(unittest.TestCase):

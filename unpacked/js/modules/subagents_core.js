@@ -900,6 +900,7 @@ function _buildFallbackParentCardHtml(sa) {
                 <div class="tool-ui-header-stats" style="display:flex; align-items:center; gap:8px;">
                     <span style="font-size:11px; color:var(--dim);" title="${_escHtml(u.title)}">Turn ${sa.turn}/${sa.maxTurns} · ${u.tools} · ${u.label} · ${elapsed}</span>
                     <button type="button" class="pill-btn subagent-open-thread-btn" data-open-subagent-id="${_escHtml(sa.id)}" style="padding:2px 8px; font-size:11px;">View thread</button>
+                    ${sa._logReportPersisted && sa._logReportPath ? `<button type="button" class="pill-btn subagent-open-report-btn" data-open-subagent-report-id="${_escHtml(sa.id)}" style="padding:2px 8px; font-size:11px;" title="Open the saved report file: ${_escHtml(sa._logReportPath)}">Saved report</button>` : ''}
                 </div>
             </div>
             <div class="tool-ui-box" style="padding:8px 10px;">

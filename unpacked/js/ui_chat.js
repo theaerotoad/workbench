@@ -279,12 +279,20 @@ document.getElementById('prompt-bar').addEventListener('click', (e) => {
 document.getElementById('statusbar').addEventListener('click', () => { input.focus(); });
 
 term.addEventListener('click', (e) => {
+    const openSubagentReportBtn = e.target.closest('[data-open-subagent-report-id]');
+    if (openSubagentReportBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const saId = openSubagentReportBtn.getAttribute('data-open-subagent-report-id');
+        if (saId) window.subagentsUI?.openSubagentTab?.(saId, 'report');
+        return;
+    }
     const openSubagentBtn = e.target.closest('[data-open-subagent-id]');
     if (openSubagentBtn) {
         e.preventDefault();
         e.stopPropagation();
         const saId = openSubagentBtn.getAttribute('data-open-subagent-id');
-        if (saId) window.subagentsUI?.openSubagentTab?.(saId);
+        if (saId) window.subagentsUI?.openSubagentTab?.(saId, 'thread');
         return;
     }
     const attachedImg = e.target.closest('.chat-attachment-image[data-attachment-id], .tool-preview-image-thumb[data-attachment-id]');

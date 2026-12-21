@@ -247,6 +247,52 @@ function serializeSubagentTrace(sa) {
     return json;
 }
 
+// ---------------------------------------------------------------- lookup
+// Phase 2: find a finished run's saved files by in-memory id ("sa_N"). The trace JSON
+// is authoritative — it carries `id` — so a trace hit is exact. When traces are disabled
+// there is no trace, so fall back to the report header (`# Subagent report — sa_N (...)`),
+// which renderSubagentReportFile writes. UI-only (not a tool path): reads via
+// window.readFileContent, bypassing the tool read guards on purpose.
+async function _readLogFile(path) {
+    if (window.registry?.files?.[path] !== undefined) return window.registry.files[path];
+    if (typeof window.readFileContent === 'function') return window.readFileContent(path);
+    return null;
+}
+
+async function findPersistedSubagentRun(id) {
+    if (!id || typeof id !== 'string') return null;
+    const dir = _logRunsDir();
+    const candidates = new Set([
+        ...Object.keys(window.registry?.meta || {}),
+        ...Object.keys(window.registry?.files || {})
+    ]);
+    const paths = [...candidates].filter(p =>
+        p.startsWith(dir + '/') && (p.endsWith('.json') || p.endsWith('.md')));
+    // Traces first: an id match inside the JSON is unambiguous.
+    for (const p of paths.filter(p => p.endsWith('.json')).sort()) {
+        try {
+            const text = await _readLogFile(p);
+            if (typeof text !== 'string') continue;
+            const trace = JSON.parse(text);
+            if (trace && trace.id === id) {
+                const base = p.slice(0, -'.json'.length);
+                return { id, tracePath: p, reportPath: base + '.md', trace };
+            }
+        } catch (_) { /* unreadable / not JSON — not our run */ }
+    }
+    for (const p of paths.filter(p => p.endsWith('.md')).sort()) {
+        try {
+            const text = await _readLogFile(p);
+            if (typeof text !== 'string') continue;
+            const first = text.split('\n', 1)[0];
+            if (/^# Subagent report — \S+ \(/.test(first) && first.includes(`— ${id} (`)) {
+                return { id, tracePath: null, reportPath: p, trace: null };
+            }
+        } catch (_) { /* unreadable — not our run */ }
+    }
+    return null;
+}
+
 // ---------------------------------------------------------------- writer
 
 async function _writeLogFile(path, content) {
@@ -301,7 +347,8 @@ const subagentsPersist = {
     subagentLogPaths,
     renderSubagentReportFile,
     serializeSubagentTrace,
-    persistSubagentRun
+    persistSubagentRun,
+    findPersistedSubagentRun
 };
 
 // --- AST_EXPORTS_START ---
