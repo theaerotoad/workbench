@@ -19,7 +19,9 @@ dynamic_servers:
     # sent. So the default here still applies until you override it.
     # Only keys declared in this map may be overridden —
     # any other ?env.KEY is rejected by name. Overrides ride on GET /<mount>/sse as
-    # ?env.KEY=value and are logged by key only, never by value.
+    # ?env.KEY=value and are logged by key only, never by value. The effective declared
+    # env selects the reusable process configuration; different values use different
+    # children. **Restart MCP** does not reload these YAML values.
     # Beware: browser-side values live in localStorage and .agent/tools.json, so keep
     # real secrets out of them.
     env:

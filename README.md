@@ -138,6 +138,16 @@ Every key in a server's YAML `env:` map becomes a per-workspace tool setting (**
 
 This probe is a one-shot cached `GET`, not another SSE stream, so it does not consume any of the 6 HTTP/1.1 connections per origin mentioned above.
 
+### Process reuse and explicit restart
+
+For clients with the same command and effective declared environment, `mcp_proxy.py` reuses one stdio child instead of terminating it whenever an EventSource closes. The effective environment includes YAML defaults plus only accepted browser overrides; different effective configurations never share a child. The child has one stdout/stderr pump, and JSON-RPC request IDs are routed back to the requesting SSE session rather than broadcast. This means clients of the same configuration share MCP server state, including any mutable state maintained by that server.
+
+An idle child is reaped after **15 minutes without activity**. **Restart MCP** in **Connect MCP** explicitly terminates all cached children for that advertised server and invalidates their sessions. It does not spawn a replacement; the next **Fetch** or tool invocation starts one. The small restart response reports only `restarted` and a generation number—never environment values or command paths.
+
+The existing server-list **Re-scan** action only refreshes advertised information. Neither action reloads YAML, rebuilds routes, or changes commands: restart the Workbench server after editing MCP configuration. Existing generated tool bundles remain compatible because the proxy handles the repeated legacy `initialize` handshake and suppresses duplicate `notifications/initialized` messages.
+
+Each browser MCP tool call still uses its own SSE connection. Browsers commonly allow only six HTTP/1.1 connections per origin, and long-lived SSE streams can occupy them; closing each call's EventSource releases that connection while the child remains cached. For HTTP/2 or HTTP/3 hosting, connection limits differ, but the same lifecycle rules apply.
+
 ## License
 
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.

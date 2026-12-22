@@ -130,6 +130,27 @@ class TestServerInfoAPI(unittest.TestCase):
         # Body must round-trip as JSON.
         self.assertIsInstance(json.loads(resp.content.decode("utf-8")), dict)
 
+    def test_dynamic_restart_route_is_small_and_redacted(self):
+        app = create_app(
+            webdav_dir=self.webdav_dir, static_dir=self.static_dir,
+            stdio_mcp_cfg=self.mcp_cfg,
+        )
+        resp = make_asgi_request(app, "/qmd/restart", method="POST")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"restarted": True, "generation": 1})
+        body = resp.content.decode("utf-8")
+        self.assertNotIn("/x.yml", body)
+        self.assertNotIn(self.root_path, body)
+
+    def test_single_command_restart_route(self):
+        app = create_app(
+            webdav_dir=self.webdav_dir, static_dir=self.static_dir,
+            mcp_command=["true"],
+        )
+        resp = make_asgi_request(app, "/mcp/restart", method="POST")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"restarted": True, "generation": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

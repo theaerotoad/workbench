@@ -1052,9 +1052,45 @@ async function renderMcpServersList() {
             await fetchMcpToolsFrom(sseUrl);
         });
 
+        const restartBtn = document.createElement('button');
+        restartBtn.type = 'button';
+        restartBtn.className = 'btn-confirm';
+        restartBtn.style.cssText = 'padding:3px 8px; font-size:11px; flex:0 0 auto;';
+        restartBtn.textContent = 'Restart MCP';
+        restartBtn.title = 'Terminate cached MCP child processes. The next Fetch or tool call starts a new process; YAML is not reloaded.';
+        restartBtn.addEventListener('click', async () => {
+            restartBtn.disabled = true;
+            restartBtn.textContent = 'Restarting…';
+            setMcpStatus('Restarting MCP child processes…');
+            try {
+                // Derive the route from the advertised relative SSE path, not from
+                // untrusted display text. Static builds have no advertised rows.
+                const restartPath = String(server.sse_path).replace(/\/sse$/, '/restart');
+                const response = await fetch(restartPath, { method: 'POST', cache: 'no-store' });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const result = await response.json();
+                if (!result || result.restarted !== true) throw new Error('Invalid restart response');
+
+                const activeMount = mcpActiveServer && String(mcpActiveServer.mount_path || mcpActiveServer.name || '');
+                const restartedMount = String(server.mount_path || server.name || '');
+                if (activeMount === restartedMount) {
+                    mcpFetchedTools = [];
+                    const toolsContainer = document.getElementById('mcp-tools-container') || document.getElementById('newtool-mcp-tools-container');
+                    if (toolsContainer) toolsContainer.style.display = 'none';
+                }
+                setMcpStatus(`${restartedMount} MCP processes restarted. Fetch again or invoke a tool to start a fresh process.`, 'var(--green)');
+            } catch (e) {
+                setMcpStatus(`Failed to restart ${server.mount_path || server.name || 'MCP server'}: ${e.message}`, 'var(--red)');
+            } finally {
+                restartBtn.disabled = false;
+                restartBtn.textContent = 'Restart MCP';
+            }
+        });
+
         row.appendChild(infoDiv);
         row.appendChild(badge);
         row.appendChild(fetchBtn);
+        row.appendChild(restartBtn);
         listEl.appendChild(row);
     }
     refreshMcpServerBadges();

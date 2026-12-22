@@ -9,6 +9,7 @@ import time
 import json
 import asyncio
 import mimetypes
+from contextlib import asynccontextmanager
 from starlette.applications import Starlette
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
@@ -156,6 +157,7 @@ def create_app(
     # 1. MCP Stdio-to-SSE Proxy
     # Advertised to the browser via GET /api/server/info (names/paths + env key names only).
     mcp_servers = []
+    mcp_proxies = []
     if stdio_mcp_cfg and os.path.exists(stdio_mcp_cfg):
         logger.info(f"Loading dynamic MCP servers from {stdio_mcp_cfg}")
         try:
@@ -176,9 +178,11 @@ def create_app(
                 full_command = [command_str] + command_args
                 logger.info(f"Configuring MCP Stdio proxy for '{name}' at /{mount_path}/sse")
                 proxy = StdioToSSEProxy(full_command, env=env_vars)
+                mcp_proxies.append(proxy)
                 routes.extend([
                     Route(f"/{mount_path}/sse", proxy.handle_sse, methods=["GET"]),
-                    Route(f"/{mount_path}/messages", proxy.handle_messages, methods=["POST"])
+                    Route(f"/{mount_path}/messages", proxy.handle_messages, methods=["POST"]),
+                    Route(f"/{mount_path}/restart", proxy.handle_restart, methods=["POST"])
                 ])
                 mcp_servers.append({
                     "name": name,
@@ -196,9 +200,11 @@ def create_app(
     elif mcp_command:
         logger.info(f"Configuring single MCP Stdio proxy for command: {' '.join(mcp_command)}")
         proxy = StdioToSSEProxy(mcp_command)
+        mcp_proxies.append(proxy)
         routes.extend([
             Route("/mcp/sse", proxy.handle_sse, methods=["GET"]),
-            Route("/mcp/messages", proxy.handle_messages, methods=["POST"])
+            Route("/mcp/messages", proxy.handle_messages, methods=["POST"]),
+            Route("/mcp/restart", proxy.handle_restart, methods=["POST"])
         ])
         mcp_servers.append({
             "name": "mcp",
@@ -1007,8 +1013,18 @@ def create_app(
     else:
         logger.warning(f"Static frontend directory '{static_dir_path}' does not exist. (If you want to view the UI, make sure this folder is present).")
 
-    # Initialize ASGI App
-    app = Starlette(debug=True, routes=routes)
+    # Initialize ASGI App. The lifespan hook works with current Starlette versions and
+    # ensures pooled children are reaped even with no open SSE streams.
+    @asynccontextmanager
+    async def mcp_lifespan(app):
+        try:
+            yield
+        finally:
+            for proxy in mcp_proxies:
+                await proxy.close()
+
+    app = Starlette(debug=True, routes=routes, lifespan=mcp_lifespan)
+    app.state.mcp_proxies = mcp_proxies
     app.state.state_store = state_store
     app.state.lease_manager = lease_manager
     # Global CORS (Catches OPTIONS requests before they hit specific mounts)
