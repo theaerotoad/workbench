@@ -167,6 +167,24 @@ class TestEngineGating(unittest.TestCase):
         self.assertIn('"tools"', SUBAGENT_TOOL)
         self.assertIn("THIS run only", SUBAGENT_TOOL)
 
+    def test_tool_schema_requires_run_profile_and_task(self):
+        parameters = slice_between(SUBAGENT_TOOL, '"parameters": {', '"modes": [', "subagent parameters")
+        required = re.search(r'"required":\s*\[([^\]]*)\]', parameters)
+        self.assertIsNotNone(required)
+        required_names = set(re.findall(r'"([^"]+)"', required.group(1)))
+        self.assertEqual({"profile", "task"}, required_names)
+        self.assertIn("not required for 'status', 'wait', or 'cancel'", SUBAGENT_TOOL)
+
+    def test_sync_schema_tailoring_preserves_run_requirements(self):
+        fn = slice_between(REGISTRY, "function getToolsForMode", "function isToolDisabled", "getToolsForMode")
+        self.assertIn("required: [...new Set([...(params.required || []), 'profile', 'task'])]", fn)
+        self.assertNotIn("required: ['profile', 'task']", fn)
+
+    def test_lifecycle_actions_skip_run_only_validation(self):
+        fn = slice_between(REGISTRY, "function validateToolArgs", "window.validateToolArgs", "validateToolArgs")
+        self.assertIn("['status', 'wait', 'cancel'].includes(action)", fn)
+        self.assertIn("? []", fn)
+
 
 class TestPermissionMode(unittest.TestCase):
     """'auto' skips prompts for read-only subagent calls; 'never' still wins."""

@@ -170,13 +170,17 @@ Full schema (when `subagent-allow-async === 'true'`):
       "type": "number",
       "description": "Optional wait timeout in seconds (default 180, max 600)."
     }
-  }
+  },
+  "required": ["profile", "task"]
 }
 ```
 
+`profile` and `task` are required at runtime only for `run` (including an omitted `action`). `status`, `wait`, and `cancel` are dispatched before run-field validation and do not require those fields.
+
 ### Dynamic Schema Tailoring (`tools_registry.js:getToolsForMode`)
-- When `AppConfig.get('subagent-allow-async', 'false') !== 'true'`, `getToolsForMode()` clones the `subagent` schema and strips `action`, `async`, `subagent_id`, `subagent_ids`, `wait_for`, and `timeout_sec`, setting `required: ["profile", "task"]`.
-- Runtime enforcement still validates settings in `subagents_core.js` in case the user toggles a setting mid-session.
+- When `AppConfig.get('subagent-allow-async', 'false') !== 'true'`, `getToolsForMode()` clones the `subagent` schema and strips `action`, `async`, `subagent_id`, `subagent_ids`, `wait_for`, and `timeout_sec`, preserving or adding `required: ["profile", "task"]` for synchronous runs.
+- With async enabled, the base schema already carries the run requirements; no configuration-dependent removal occurs.
+- Runtime enforcement still validates settings in `subagents_core.js` in case the user toggles a setting mid-session. Generic argument validation skips run-only requirements for lifecycle actions.
 
 ---
 

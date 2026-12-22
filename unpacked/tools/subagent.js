@@ -18,11 +18,11 @@ const TOOL_META = {
             "profile": {
                 "type": "string",
                 "enum": ["explore", "research"],
-                "description": "Required for action='run'. 'explore' inspects repository files/symbols/PDFs/images/changes; 'research' adds installed read-only web search and URL fetching tools."
+                "description": "Required when action='run' (or action is omitted); not required for 'status', 'wait', or 'cancel'. 'explore' inspects repository files/symbols/PDFs/images/changes; 'research' adds installed read-only web search and URL fetching tools."
             },
             "task": {
                 "type": "string",
-                "description": "Self-contained brief for the subagent (it has no access to the parent chat history). Include specific questions, file paths, or hypotheses. Cite files WORKSPACE-RELATIVE (\"src/app.js\") — the subagent's file tools are keyed that way, so a \"/workspace/...\" path copied from bash or py_run output is not what it wants."
+                "description": "Required when action='run' (or action is omitted); not required for 'status', 'wait', or 'cancel'. Self-contained brief for the subagent (it has no access to the parent chat history). Include specific questions, file paths, or hypotheses. Cite files WORKSPACE-RELATIVE (\"src/app.js\") — the subagent's file tools are keyed that way, so a \"/workspace/...\" path copied from bash or py_run output is not what it wants."
             },
             "rationale": {
                 "type": "string",
@@ -64,7 +64,7 @@ const TOOL_META = {
                 "description": "Optional wait timeout in seconds (default 180, max 600)."
             }
         },
-        "required": []
+        "required": ["profile", "task"]
     },
     "modes": [
         "plan",

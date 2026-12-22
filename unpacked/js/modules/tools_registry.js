@@ -666,7 +666,7 @@ function getToolsForMode(mode, hasVision = currentModelHasVision()) {
                 params = {
                     ...params,
                     properties: props,
-                    required: ['profile', 'task']
+                    required: [...new Set([...(params.required || []), 'profile', 'task'])]
                 };
             }
             return {
@@ -1168,7 +1168,14 @@ function validateToolArgs(name, args, rawArgsStr, parseError) {
     }
 
     const props = schema.parameters?.properties || {};
-    const required = schema.parameters?.required || [];
+    const action = typeof args.action === 'string' && args.action.trim()
+        ? args.action.trim().toLowerCase()
+        : 'run';
+    // The base subagent schema lists run requirements for model guidance. Lifecycle
+    // actions are dispatched before executeSubagentTool validates run arguments.
+    const required = name === 'subagent' && ['status', 'wait', 'cancel'].includes(action)
+        ? []
+        : (schema.parameters?.required || []);
 
     for (const key of required) {
         const val = args[key];
