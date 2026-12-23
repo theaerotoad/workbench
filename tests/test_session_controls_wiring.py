@@ -43,10 +43,19 @@ class TestComposerWiring(unittest.TestCase):
         self.assertNotIn("getElementById('prompt-deliver')", modes)
         self.assertIn("promptSymbol.innerHTML = '<span class=\"icon\">&gt;</span>'", modes)
         self.assertIn("toggle.setAttribute('aria-pressed'", modes)
-        self.assertIn("const steerWheelIcon = '<svg class=\"steering-wheel-icon\"", modes)
+        self.assertIn("'<span class=\"icon\">near_me</span>'", modes)
+        self.assertNotIn("steering-wheel-icon", modes)
         self.assertIn("toggle.innerHTML = intentIcon", modes)
         self.assertNotIn("prompt-delivery-hint", modes)
         self.assertNotIn("Stop generation (Esc)", modes)
+
+    def test_submit_icon_is_explicitly_centered(self):
+        css = read("unpacked/styles/prompt.css")
+        submit_icon = css.split("#prompt-symbol .icon {", 1)[1].split("}", 1)[0]
+        self.assertIn("display: inline-flex", submit_icon)
+        self.assertIn("align-items: center", submit_icon)
+        self.assertIn("justify-content: center", submit_icon)
+        self.assertIn("line-height: 1", submit_icon)
 
     def test_shortcut_uses_selected_intent_after_autocomplete(self):
         ui = read("unpacked/js/ui_chat.js")

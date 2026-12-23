@@ -678,8 +678,9 @@ function updatePromptSendButton() {
     const stopCorrect = document.getElementById('prompt-stop-correct');
     const toggle = document.getElementById('prompt-delivery-toggle');
     const isSteer = mode === 'steer';
-    const steerWheelIcon = '<svg class="steering-wheel-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.5v6.2M4.7 16.3l5.4-3.1M19.3 16.3l-5.4-3.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>';
-    const intentIcon = isSteer ? steerWheelIcon : '<span class="icon">format_list_bulleted</span>';
+    const intentIcon = isSteer
+        ? '<span class="icon">near_me</span>'
+        : '<span class="icon">format_list_bulleted</span>';
     const intentLabel = isSteer
         ? (running ? 'Steer now' : 'Steer at next safe point')
         : (running ? 'Queue follow-up' : 'Queue delivery');
