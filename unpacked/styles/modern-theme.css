@@ -690,6 +690,20 @@ html.theme-light .mode-tab-btn.active[data-mode="ask"]{border-color:#2563eb;colo
 html.theme-light .mode-tab-btn[data-mode="code"]{background:transparent;box-shadow:none}
 html.theme-light .mode-tab-btn[data-mode="code"]:hover{color:#16a34a;background:transparent;box-shadow:none}
 html.theme-light .mode-tab-btn.active[data-mode="code"]{border-color:#16a34a;color:#16a34a;background:transparent;box-shadow:none}
+/* Pending Messages modal: --orange/--blue/--yellow/--green are still the
+   dark palette in light mode, so the .pm-* colors built on them washed out
+   on the white panel. Darken them (checked with contrast.py at the repo
+   root: all >= 4.5:1 on white, 12px text) and deepen the paused strip's
+   yellow. */
+html.theme-light #pending-modal { background: #ffffff; }
+html.theme-light .pm-section-title.steer { color: #c2410c; }
+html.theme-light .pm-section-title.queue { color: #2563eb; }
+html.theme-light #btn-modal-add-steer { color: #c2410c; }
+html.theme-light #btn-modal-add-queue { color: #2563eb; }
+html.theme-light .pm-status-chip.running { color: #15803d; border-color: #15803d; }
+html.theme-light .pm-status-chip.paused { color: #92400e; border-color: #92400e; }
+html.theme-light #btn-modal-pause[aria-pressed="true"] { color: #92400e; border-color: #92400e; }
+html.theme-light #pending-modal-paused-strip { color: #92400e; background: rgba(217, 119, 6, 0.12); }
 html.theme-light .status-token-metric { background: transparent; border: none; color: var(--fg); }
 html.theme-light .status-token-metric:hover { background: rgba(0,0,0,0.04); color: var(--fg); }
 html.theme-light #model-select-btn { background: transparent; border: none; }
