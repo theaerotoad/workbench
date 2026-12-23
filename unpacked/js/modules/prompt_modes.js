@@ -378,60 +378,77 @@ function renderPromptTemplate(template, vars) {
 window.renderPromptTemplate = renderPromptTemplate;
 // --- AST_EXPORTS_END ---
 
-// --- renderQueuedPromptBanner.js ---
-function renderQueuedPromptBanner() {
+// --- renderPendingTray.js ---
+// Docked tray inside the composer card. Replaces the old inline banner:
+// counts, next-item preview, paused cue, and a Manage entry point to the
+// Pending Messages modal (pending_messages.js). Kept under the legacy name
+// via renderQueuedPromptBanner() below so existing call sites stay valid.
+function renderPendingTray() {
     const sessionId = state.activeSessionId;
-    const queued = getQueuedPrompts(sessionId);
+    const tray = document.getElementById('pending-tray');
+    if (!tray) return;
+    const queued = getQueuedPrompts(sessionId).filter(item => !item.cancelled);
     const steering = getSteerRequests(sessionId).filter(item => !item.cancelled);
+    const paused = typeof isRunPaused === 'function' ? isRunPaused(sessionId) : false;
     const row = document.getElementById('prompt-input-row');
     if (!queued.length && !steering.length) {
-        queuedPromptBanner.style.display = 'none';
-        queuedPromptBanner.innerHTML = '';
+        tray.style.display = 'none';
+        tray.innerHTML = '';
         if (row) row.classList.remove('has-queued-prompt');
         updatePromptSendButton();
         return;
     }
-    queuedPromptBanner.style.display = 'flex';
+    tray.style.display = 'flex';
     if (row) row.classList.add('has-queued-prompt');
     const preview = item => escapeHTML((item.text || '(referenced items)').slice(0, 100));
-    const queuedHTML = queued.length ? `
-        <div class="queued-control-group">
-            <span class="icon">schedule</span>
-            <span class="queued-prompt-text">Queued (${queued.length}) · next: ${preview(queued[0])}</span>
-            ${isSessionRunning(sessionId) ? '' : '<button type="button" class="queued-send-all" title="Send the first queued prompt now">Send queued</button>'}
-            ${queued.map(item => `<button type="button" class="queued-prompt-cancel" data-control-id="${escapeHTML(item.id)}" title="Remove queued prompt: ${preview(item)}" aria-label="Remove queued prompt ${escapeHTML(item.id)}"><span class="icon" style="font-size:13px;">close</span></button>`).join('')}
-        </div>` : '';
-    const steerHTML = steering.length ? `
-        <div class="queued-control-group steer-control-group">
-            <span class="icon">near_me</span>
-            <span class="queued-prompt-text">Steering (${steering.length}) · next safe step: ${preview(steering[0])}</span>
-            ${steering.map(item => `<button type="button" class="queued-prompt-cancel" data-steer-id="${escapeHTML(item.id)}" title="Remove steering request: ${preview(item)}" aria-label="Remove steering request ${escapeHTML(item.id)}"><span class="icon" style="font-size:13px;">close</span></button>`).join('')}
-        </div>` : '';
-    queuedPromptBanner.innerHTML = queuedHTML + steerHTML;
-    queuedPromptBanner.querySelectorAll('.queued-prompt-cancel').forEach(button => {
-        button.addEventListener('click', () => {
-            if (button.dataset.steerId) {
-                cancelSteerRequest(sessionId, button.dataset.steerId);
-            } else {
-                cancelQueuedPrompt(sessionId, button.dataset.controlId);
+    const next = steering[0] || queued[0];
+    const counts = [
+        steering.length ? `<span class="pending-tray-count steer"><span class="pending-tray-dot"></span>${steering.length} steering</span>` : '',
+        queued.length ? `<span class="pending-tray-count queue"><span class="pending-tray-dot"></span>${queued.length} queued</span>` : ''
+    ].join('<span class="pending-tray-sep">·</span>');
+    tray.innerHTML = `
+        ${counts}
+        <span class="pending-tray-preview">${preview(next)}</span>
+        ${paused ? `<button type="button" class="pending-tray-resume" title="Resume the paused run"><span class="icon" style="font-size:13px;">play_arrow</span>Resume</button>` : ''}
+        <button type="button" class="pending-tray-clear" title="Remove all steering and queued messages"><span class="icon" style="font-size:13px;">delete_sweep</span>Clear all</button>
+        <button type="button" class="pending-tray-manage" title="Manage pending steering and queued messages (pauses the run)">Manage <span class="icon" style="font-size:13px;">chevron_right</span></button>`;
+    // Delegated once: innerHTML is replaced on every render, so binding per
+    // render would accumulate listeners on the tray element itself.
+    if (!tray.dataset.bound) {
+        tray.dataset.bound = '1';
+        tray.addEventListener('click', e => {
+            const sid = state.activeSessionId;
+            if (e.target.closest('.pending-tray-resume')) {
+                if (typeof window.setRunPaused === 'function') window.setRunPaused(sid, false);
+                renderPendingTray();
+                return;
             }
-            renderQueuedPromptBanner();
+            const clearBtn = e.target.closest('.pending-tray-clear');
+            if (clearBtn) {
+                // Two-click confirm, mirroring the modal's Clear all.
+                if (!clearBtn.classList.contains('confirm')) {
+                    clearBtn.classList.add('confirm');
+                    clearBtn.textContent = 'Confirm?';
+                    setTimeout(() => renderPendingTray(), 2500);
+                    return;
+                }
+                if (typeof window.clearAllPending === 'function') window.clearAllPending(sid);
+                if (typeof window.renderPendingTray === 'function') window.renderPendingTray();
+                return;
+            }
+            if (typeof window.openPendingMessagesModal === 'function') window.openPendingMessagesModal();
         });
-    });
-    const sendButton = queuedPromptBanner.querySelector('.queued-send-all');
-    if (sendButton) sendButton.addEventListener('click', () => {
-        getGenState(sessionId).suppressQueuedDrain = false;
-        Promise.resolve(drainQueuedPrompt(sessionId)).catch(error => {
-            console.warn('Queued turn failed:', error);
-            renderQueuedPromptBanner();
-        });
-        renderQueuedPromptBanner();
-    });
+    }
     updatePromptSendButton();
 }
 
+// Legacy alias: all pre-existing call sites keep working; the tray is the
+// single rendering path from here on.
+function renderQueuedPromptBanner() { renderPendingTray(); }
+
 // --- AST_EXPORTS_START ---
 window.renderQueuedPromptBanner = renderQueuedPromptBanner;
+window.renderPendingTray = renderPendingTray;
 // --- AST_EXPORTS_END ---
 
 // --- resizePrompt.js ---
@@ -676,26 +693,35 @@ function updatePromptSendButton() {
     const mode = getPromptDeliveryMode(sessionId);
     const stop = document.getElementById('prompt-stop');
     const stopCorrect = document.getElementById('prompt-stop-correct');
-    const toggle = document.getElementById('prompt-delivery-toggle');
     const isSteer = mode === 'steer';
-    const intentIcon = isSteer
-        ? '<span class="icon">near_me</span>'
-        : '<span class="icon">format_list_bulleted</span>';
     const intentLabel = isSteer
         ? (running ? 'Steer now' : 'Steer at next safe point')
         : (running ? 'Queue follow-up' : 'Queue delivery');
-    if (toggle) {
-        toggle.innerHTML = intentIcon;
-        toggle.classList.toggle('steer', isSteer);
-        toggle.setAttribute('aria-pressed', String(isSteer));
-        toggle.title = `Delivery: ${intentLabel}. Click to switch to ${isSteer ? 'Queue follow-up' : 'Steer'}.`;
-        toggle.setAttribute('aria-label', toggle.title);
+    // Footer lane buttons: visible only while running. Clicking one submits
+    // the current draft into that lane (see ui_chat.js); aria-pressed marks
+    // the lane Ctrl/Cmd+Enter would use.
+    const steerBtn = document.getElementById('btn-steer');
+    const queueBtn = document.getElementById('btn-queue');
+    if (steerBtn) {
+        steerBtn.style.display = running ? '' : 'none';
+        steerBtn.setAttribute('aria-pressed', String(isSteer));
+        steerBtn.classList.toggle('active', isSteer);
+        steerBtn.title = `Steer: send the composer text at the next safe step (near_me icon)`;
+        steerBtn.setAttribute('aria-label', steerBtn.title);
     }
-    if (stop) stop.style.display = running ? '' : 'none';
+    if (queueBtn) {
+        queueBtn.style.display = running ? '' : 'none';
+        queueBtn.setAttribute('aria-pressed', String(!isSteer));
+        queueBtn.classList.toggle('active', !isSteer);
+        queueBtn.title = `Queue: run the composer text after the current response finishes (timer icon)`;
+        queueBtn.setAttribute('aria-label', queueBtn.title);
+    }
+    if (stop) stop.style.display = running ? 'inline-flex' : 'none';
     if (stopCorrect) stopCorrect.style.display = running ? '' : 'none';
-    // The primary icon always submits with the selected intent. The toolbar
-    // toggle changes that intent; cancellation remains a separate red icon.
-    promptSymbol.className = cfg.symbolClass;
+    // The primary icon always submits with the selected intent; cancellation
+    // remains a separate red icon. Lane tint while running: orange steer,
+    // blue queue; neutral when idle.
+    promptSymbol.className = cfg.symbolClass + (running ? (isSteer ? ' lane-steer' : ' lane-queue') : '');
     promptSymbol.disabled = false;
     promptSymbol.innerHTML = '<span class="icon">&gt;</span>';
     promptSymbol.title = running

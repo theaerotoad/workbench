@@ -120,10 +120,33 @@
         <div id="subagents-popover" role="dialog" aria-labelledby="subagents-popover-title" aria-modal="false">
             <div id="subagents-popover-header">
                 <span class="icon">account_tree</span>
-                <span id="subagents-popover-title">Active chat agents</span>
+                <span id="subagents-popover-title">Subagents</span>
                 <span id="subagents-popover-count"></span>
             </div>
             <div id="subagents-popover-list"></div>
+        </div>
+    </div>
+
+    <div id="pending-modal-overlay">
+        <div id="pending-modal" role="dialog" aria-modal="true" aria-labelledby="pending-modal-title">
+            <div id="pending-modal-header">
+                <span id="pending-modal-title">Pending Messages</span>
+                <span id="pending-modal-count">(0)</span>
+                <span id="pending-modal-status" class="pm-status-chip"></span>
+                <button type="button" id="btn-modal-pause" aria-pressed="false" disabled><span class="icon" style="font-size:13px;">pause</span> Pause</button>
+                <button type="button" id="btn-modal-close" title="Close" aria-label="Close pending messages"><span class="icon">close</span></button>
+            </div>
+            <div id="pending-modal-paused-strip" style="display:none;">Paused — the run will wait before the next model request or tool batch.</div>
+            <div id="pending-modal-body"></div>
+            <div id="pending-modal-footer">
+                <input type="text" id="pending-modal-add-input" placeholder="Add a message..." autocomplete="off" />
+                <button type="button" id="btn-modal-add-steer" class="pm-add-steer">+ Steer</button>
+                <button type="button" id="btn-modal-add-queue" class="pm-add-queue">+ Queue</button>
+            </div>
+            <div id="pending-modal-bottom">
+                <button type="button" id="btn-modal-clear-all">Clear all</button>
+                <button type="button" id="btn-modal-done">Done</button>
+            </div>
         </div>
     </div>
 
@@ -1648,9 +1671,6 @@
                         <div id="model-group">
                             <span id="status-model" class="dim" style="display:none !important;" title=""></span>
                             <span id="status-tokens" class="status-token-metric" style="display:none;" title="Context tokens usage"></span>
-                            <div id="prompt-delivery-controls">
-                                <button type="button" id="prompt-delivery-toggle" aria-label="Switch to Steer at next safe point" aria-pressed="false" title="Delivery: Queue follow-up. Click to switch to Steer."><span class="icon">format_list_bulleted</span></button>
-                            </div>
                             <div id="effort-group">
                                 <button type="button" id="effort-select-btn" title="Thinking level (reasoning effort)">
                                     <span class="esb-name" id="esb-name">Default</span>
@@ -1682,8 +1702,9 @@
 
                     <div id="prompt-attachments"></div>
 
-                    <div id="queued-prompt-banner" style="display:none;"></div>
+                    <div id="pending-tray" style="display:none;" role="button" tabindex="0" title="Manage pending steering and queued messages"></div>
 
+                    <div id="prompt-composer-card">
                     <div id="prompt-input-row">
                         <button id="prompt-attach" type="button" title="Attach files or images">
                             <span class="icon" style="font-size:16px;">add</span>
@@ -1703,10 +1724,19 @@
                         <div id="autocomplete-popup"></div>
                         <textarea id="cmd" placeholder="Ask agent or type / for commands, @ for files..." rows="1" spellcheck="false" autofocus></textarea>
                         <div id="prompt-action-group">
-                            <button id="prompt-symbol" class="magenta" type="button" title="Send prompt (Ctrl/Cmd+Enter)" aria-label="Send prompt"><span class="icon">&gt;</span></button>
-                            <button id="prompt-stop" class="stop" type="button" title="Stop the active task without sending composer text" aria-label="Stop" style="display:none;"><span class="icon">stop</span></button>
                             <button id="prompt-stop-correct" class="stop-correct" type="button" title="Stop the active task, then send the composer text as a correction" aria-label="Stop and correct" style="display:none;"><span class="icon">edit_note</span></button>
                         </div>
+                    </div>
+                    <div id="prompt-footer-row">
+                        <div id="prompt-footer-left">
+                            <button id="btn-steer" type="button" style="display:none;" aria-pressed="false" title="Steer: send the composer text at the next safe step"><span class="icon">near_me</span><span class="prompt-lane-label">Steer</span></button>
+                            <button id="btn-queue" type="button" style="display:none;" aria-pressed="false" title="Queue: run the composer text after the current response finishes"><span class="icon">timer</span><span class="prompt-lane-label">Queue</span></button>
+                        </div>
+                        <div id="prompt-footer-right">
+                            <button id="prompt-stop" class="stop" type="button" title="Stop the active task without sending composer text" aria-label="Stop" style="display:none;"><span class="icon">stop</span><span class="prompt-lane-label">Stop</span></button>
+                            <button id="prompt-symbol" class="magenta" type="button" title="Send prompt (Ctrl/Cmd+Enter)" aria-label="Send prompt"><span class="icon">&gt;</span></button>
+                        </div>
+                    </div>
                     </div>
                 </div>
             </div>

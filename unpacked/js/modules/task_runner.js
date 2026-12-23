@@ -52,6 +52,8 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
 
     runGen.isRunning = true;
     runGen.retryCancelled = false;
+    runGen.paused = false;
+    runGen.pauseWaiters = [];
     if (isRunLive()) updatePromptSendButton();
 
     let taskForModel = task;
@@ -153,6 +155,12 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
         let firstIteration = true;
         let iterController = null;
         while (!isDone) {
+            // Pause gate 1: halt before steering injection and the next LLM
+            // request. In-flight streaming already rendered stays as-is.
+            if (typeof window.waitWhilePaused === 'function') {
+                const accepted = await window.waitWhilePaused(runGen);
+                if (!accepted || isSuperseded() || runGen.retryCancelled) break;
+            }
             if (!firstIteration) {
                 try {
                     await maybeAutoCompress(runSessionId);
@@ -893,6 +901,13 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                 let ci = 0;
                 while (ci < toolCalls.length) {
                     if (runGen.activeController !== iterController || isSuperseded()) break;
+                    // Pause gate 2: halt before the next tool batch. A tool
+                    // already running finishes and its result commits before
+                    // this gate is re-checked, preserving call/result pairing.
+                    if (typeof window.waitWhilePaused === 'function') {
+                        const accepted = await window.waitWhilePaused(runGen);
+                        if (!accepted || isSuperseded() || runGen.retryCancelled) { isDone = true; break; }
+                    }
 
                     let batch;
                     if (getToolIOKind(toolCalls[ci].function.name) === 'read') {
@@ -1080,6 +1095,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     }
 
     runGen.isRunning = false;
+    if (typeof window.releasePauseWaiters === 'function') window.releasePauseWaiters(runGen);
     if (isRunLive()) updatePromptSendButton();
     runGen.currentPromptContext = null;
     stopSpinner(runSessionId);
@@ -1125,6 +1141,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     if (runGen.runSeq === mySeq) window.subagentsCore?.onSessionIdleChanged?.(runSessionId);
     } catch (error) {
         if (!isSuperseded()) runGen.isRunning = false;
+        if (typeof window.releasePauseWaiters === 'function') window.releasePauseWaiters(runGen);
         settleRun();
         throw error;
     }

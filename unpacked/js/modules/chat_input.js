@@ -19,6 +19,8 @@ function abortGeneration({ toast = null, showResumeUI = true, sessionId, discard
     window.subagentsCore?.abortSubagentsForSession?.(sid, 'Generation stopped');
 
     gen.retryCancelled = true;
+    // Unblock any loop parked in a pause gate so Stop settles immediately.
+    if (typeof window.releasePauseWaiters === 'function') window.releasePauseWaiters(gen);
     if (gen.retryTimeout) {
         clearTimeout(gen.retryTimeout);
         gen.retryTimeout = null;

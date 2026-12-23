@@ -183,6 +183,128 @@ function deferSteerRequestsToQueue(sessionId, runSeq = null) {
     return deferred;
 }
 
+// --- Pending Messages modal mutations (Phase 2) ---
+// moveSteerToQueue: append to the FIFO queue, dropping the steer runSeq stamp.
+function moveSteerToQueue(sessionId, itemId) {
+    const requests = getSteerRequests(sessionId);
+    const index = requests.findIndex(item => item.id === itemId && !item.cancelled);
+    if (index < 0) return null;
+    const [item] = requests.splice(index, 1);
+    item.deliveryMode = 'queue';
+    item.runSeq = null;
+    getQueuedPrompts(sessionId).push(item);
+    syncSteerRunState(sessionId);
+    if (!getSteerRequests(sessionId).some(i => !i.cancelled)) delete sessionControlState().steerRequests[sessionId];
+    return item;
+}
+
+// moveQueueToSteer: re-stamp through the enqueue internals so the item is
+// bound to the currently running run; refuses (returns null) when idle.
+function moveQueueToSteer(sessionId, itemId) {
+    const queue = getQueuedPrompts(sessionId);
+    const index = queue.findIndex(item => item.id === itemId && !item.cancelled);
+    if (index < 0) return null;
+    const gen = typeof getGenState === 'function' ? getGenState(sessionId) : null;
+    if (!gen || !gen.isRunning) return null;
+    const [item] = queue.splice(index, 1);
+    item.deliveryMode = 'steer';
+    item.runSeq = gen.runSeq || 0;
+    getSteerRequests(sessionId).push(item);
+    gen.steerQueue = getSteerRequests(sessionId);
+    gen.steerRequested = true;
+    gen.steerSequence = (gen.steerSequence || 0) + 1;
+    gen.steerRunSeq = gen.runSeq;
+    if (!queue.length) delete sessionControlState().queuedPrompts[sessionId];
+    return item;
+}
+
+function _reorderPendingList(list, itemId, delta) {
+    const index = list.findIndex(item => item.id === itemId && !item.cancelled);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= list.length) return null;
+    const [item] = list.splice(index, 1);
+    list.splice(target, 0, item);
+    return item;
+}
+function reorderQueuedPrompt(sessionId, itemId, delta) {
+    return _reorderPendingList(getQueuedPrompts(sessionId), itemId, delta);
+}
+function reorderSteerRequest(sessionId, itemId, delta) {
+    const item = _reorderPendingList(getSteerRequests(sessionId), itemId, delta);
+    if (item) syncSteerRunState(sessionId);
+    return item;
+}
+
+function editPendingItem(sessionId, lane, itemId, newText) {
+    const text = String(newText || '').trim();
+    if (!text) return null;
+    const list = lane === 'steer' ? getSteerRequests(sessionId) : getQueuedPrompts(sessionId);
+    const item = list.find(i => i.id === itemId && !i.cancelled);
+    if (!item) return null;
+    item.text = text;
+    return item;
+}
+
+function clearAllPending(sessionId) {
+    const s = sessionControlState();
+    getQueuedPrompts(sessionId).forEach(item => { item.cancelled = true; });
+    getSteerRequests(sessionId).forEach(item => { item.cancelled = true; });
+    delete s.queuedPrompts[sessionId];
+    delete s.steerRequests[sessionId];
+    syncSteerRunState(sessionId);
+    return true;
+}
+
+// --- Pause gating (Phase 3) ---
+// Pause halts the main runTask loop before the next LLM request and before
+// the next tool batch; an in-flight tool call is never interrupted, so
+// tool-call/result pairing stays intact. Subagents keep running (they are
+// independent tasks). Pause does NOT set suppressQueuedDrain: queued turns
+// still drain on a natural run end; Stop remains the only drain-suppressor.
+function _genFor(sessionId) {
+    return typeof getGenState === 'function' ? getGenState(sessionId) : null;
+}
+function isRunPaused(sessionId) { return !!_genFor(sessionId)?.paused; }
+function setRunPaused(sessionId, paused) {
+    const gen = _genFor(sessionId);
+    if (!gen) return false;
+    gen.paused = !!paused;
+    if (!paused && Array.isArray(gen.pauseWaiters)) {
+        const waiters = gen.pauseWaiters;
+        gen.pauseWaiters = [];
+        waiters.forEach(resolve => resolve(true));
+    }
+    if (typeof window.renderPendingTray === 'function' && sessionId === state.activeSessionId) {
+        window.renderPendingTray();
+    }
+    return gen.paused;
+}
+// Resolves true on resume, false when the wait should be abandoned
+// (superseded / run no longer running). Poll-free waiter list: the stored
+// entries are the promise resolvers themselves, invoked with an accepted flag.
+function waitWhilePaused(runGen) {
+    if (!runGen || !runGen.paused) return Promise.resolve(true);
+    return new Promise(resolve => {
+        if (!Array.isArray(runGen.pauseWaiters)) runGen.pauseWaiters = [];
+        runGen.pauseWaiters.push(resolve);
+        // Re-check synchronously in case a resume raced the registration.
+        if (!runGen.paused) {
+            const idx = runGen.pauseWaiters.indexOf(resolve);
+            if (idx >= 0) runGen.pauseWaiters.splice(idx, 1);
+            resolve(true);
+        }
+    });
+}
+function releasePauseWaiters(runGen) {
+    if (!runGen) return;
+    runGen.paused = false;
+    if (Array.isArray(runGen.pauseWaiters)) {
+        const waiters = runGen.pauseWaiters;
+        runGen.pauseWaiters = [];
+        waiters.forEach(resolve => resolve(false));
+    }
+}
+
 function hasPendingControlInput(sessionId) {
     return getQueuedPrompts(sessionId).some(item => !item.cancelled)
         || getSteerRequests(sessionId).some(item => !item.cancelled);
@@ -202,6 +324,7 @@ function clearSessionControls(sessionId) {
         gen.steerRequested = false;
         gen.steerRunSeq = 0;
         gen.suppressQueuedDrain = false;
+        releasePauseWaiters(gen);
     }
     if (sessionId === state.activeSessionId && typeof window.renderQueuedPromptBanner === 'function') {
         window.renderQueuedPromptBanner();
@@ -228,6 +351,7 @@ function clearAllSessionControls() {
             gen.steerRequested = false;
             gen.steerRunSeq = 0;
             gen.suppressQueuedDrain = false;
+            releasePauseWaiters(gen);
         }
     });
     if (typeof window.renderQueuedPromptBanner === 'function') window.renderQueuedPromptBanner();
@@ -305,7 +429,17 @@ window.sessionControls = {
     isSafeSteeringBoundary,
     appendSteeringRecords,
     getQueuedPrompts,
-    getSteerRequests
+    getSteerRequests,
+    moveSteerToQueue,
+    moveQueueToSteer,
+    reorderQueuedPrompt,
+    reorderSteerRequest,
+    editPendingItem,
+    clearAllPending,
+    isRunPaused,
+    setRunPaused,
+    waitWhilePaused,
+    releasePauseWaiters
 };
 Object.assign(window, {
     enqueueQueuedPrompt,
@@ -329,6 +463,16 @@ Object.assign(window, {
     // Native ES modules do not share top-level bindings. These two functions
     // are called by prompt_modes.js through the existing window convention.
     getQueuedPrompts,
-    getSteerRequests
+    getSteerRequests,
+    moveSteerToQueue,
+    moveQueueToSteer,
+    reorderQueuedPrompt,
+    reorderSteerRequest,
+    editPendingItem,
+    clearAllPending,
+    isRunPaused,
+    setRunPaused,
+    waitWhilePaused,
+    releasePauseWaiters
 });
 // --- AST_EXPORTS_END ---

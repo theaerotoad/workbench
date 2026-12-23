@@ -6,9 +6,12 @@
 <script type="module">
 const results = document.getElementById('results');
 let failures = 0;
+const _pendingTests = [];
 function test(name, fn) {
-    try { fn(); results.insertAdjacentHTML('beforeend', `<div class="pass">PASS ${name}</div>`); }
-    catch (error) { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">FAIL ${name}: ${error.message}</div>`); }
+    _pendingTests.push((async () => {
+        try { await fn(); results.insertAdjacentHTML('beforeend', `<div class="pass">PASS ${name}</div>`); }
+        catch (error) { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">FAIL ${name}: ${error.message}</div>`); }
+    })());
 }
 function assert(condition, message) { if (!condition) throw new Error(message || 'assertion failed'); }
 function equal(actual, expected, message) { assert(JSON.stringify(actual) === JSON.stringify(expected), `${message || 'not equal'}: ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`); }
@@ -22,7 +25,7 @@ window.state = {
     }
 };
 window.getGenState = id => window.state.sessions[id]._gen;
-import('../unpacked/js/modules/session_controls.js').then(() => {
+import('../unpacked/js/modules/session_controls.js').then(async () => {
 const c = window.sessionControls;
 c.clearAllSessionControls();
 
@@ -139,12 +142,84 @@ test('steer state resynchronizes after cancellation and restoration', () => {
     c.prependSteerRequests('a', [second]);
     equal(gen.steerQueue.map(x => x.id), [second.id]);
 });
+test('moveSteerToQueue appends to FIFO and clears the runSeq stamp', () => {
+    c.clearSessionControls('a');
+    const gen = state.sessions.a._gen; gen.runSeq = 5; gen.isRunning = true;
+    c.enqueueQueuedPrompt('a', 'ordinary', []);
+    const steer = c.enqueueSteerRequest('a', 'guidance', []);
+    const moved = c.moveSteerToQueue('a', steer.id);
+    equal(moved.deliveryMode, 'queue');
+    equal(moved.runSeq, null);
+    equal(c.getQueuedPrompts('a').map(x => x.text), ['ordinary', 'guidance']);
+    equal(c.getSteerRequests('a'), []);
+});
+test('moveQueueToSteer restamps to the running run and refuses when idle', () => {
+    c.clearSessionControls('a');
+    const gen = state.sessions.a._gen; gen.runSeq = 6; gen.isRunning = false;
+    const queued = c.enqueueQueuedPrompt('a', 'later', []);
+    equal(c.moveQueueToSteer('a', queued.id), null);
+    equal(c.getQueuedPrompts('a').length, 1);
+    gen.isRunning = true;
+    const moved = c.moveQueueToSteer('a', queued.id);
+    equal(moved.runSeq, 6);
+    equal(moved.deliveryMode, 'steer');
+    equal(c.getQueuedPrompts('a'), []);
+    equal(c.getSteerRequests('a').map(x => x.id), [queued.id]);
+});
+test('reorder moves items within a lane and clamps at the ends', () => {
+    c.clearSessionControls('a');
+    const a = c.enqueueQueuedPrompt('a', 'a', []);
+    const b = c.enqueueQueuedPrompt('a', 'b', []);
+    const d = c.enqueueQueuedPrompt('a', 'd', []);
+    equal(c.reorderQueuedPrompt('a', d.id, -2).text, 'd');
+    equal(c.getQueuedPrompts('a').map(x => x.text), ['d', 'a', 'b']);
+    equal(c.reorderQueuedPrompt('a', a.id, 5), null);
+    equal(c.reorderQueuedPrompt('a', a.id, -1), null);
+    equal(c.getQueuedPrompts('a').map(x => x.text), ['d', 'a', 'b']);
+    void b;
+});
+test('editPendingItem trims, rejects empty, preserves attachments', () => {
+    c.clearSessionControls('a');
+    const item = c.enqueueQueuedPrompt('a', 'before', [{ type: 'file', filepath: 'x.txt' }]);
+    equal(c.editPendingItem('a', 'queue', item.id, '  after  ').text, 'after');
+    equal(c.editPendingItem('a', 'queue', item.id, '   '), null);
+    equal(c.getQueuedPrompts('a')[0].text, 'after');
+    equal(c.getQueuedPrompts('a')[0].attachedReferences[0].filepath, 'x.txt');
+});
+test('clearAllPending empties both lanes for the target session only', () => {
+    c.clearSessionControls('a'); c.clearSessionControls('b');
+    const gen = state.sessions.a._gen; gen.runSeq = 9; gen.isRunning = true;
+    c.enqueueQueuedPrompt('a', 'a-q', []); c.enqueueSteerRequest('a', 'a-s', []);
+    c.enqueueQueuedPrompt('b', 'b-q', []);
+    c.clearAllPending('a');
+    equal(c.getQueuedPrompts('a'), []); equal(c.getSteerRequests('a'), []);
+    equal(c.getQueuedPrompts('b').length, 1);
+});
+test('pause gate resolves on resume and abandons on release', async () => {
+    const gen = state.sessions.a._gen; gen.isRunning = true;
+    c.setRunPaused('a', true);
+    equal(c.isRunPaused('a'), true);
+    let resolved = null;
+    const pending = c.waitWhilePaused(gen).then(v => { resolved = v; });
+    await Promise.resolve();
+    equal(resolved, null);
+    c.setRunPaused('a', false);
+    await pending;
+    equal(resolved, true);
+    assert(c.waitWhilePaused(gen) instanceof Promise, 'waitWhilePaused returns a promise');
+    c.setRunPaused('a', true);
+    const abandoned = c.waitWhilePaused(gen);
+    c.releasePauseWaiters(gen);
+    equal(await abandoned, false);
+    equal(c.isRunPaused('a'), false);
+});
 test('clear discards transient state for only the target session', () => {
     c.clearSessionControls('a'); c.clearSessionControls('b');
     c.enqueueQueuedPrompt('a', 'a', []); c.enqueueQueuedPrompt('b', 'b', []);
     c.clearSessionControls('a');
     equal(c.getQueuedPrompts('a'), []); equal(c.getQueuedPrompts('b').length, 1);
 });
+await Promise.allSettled(_pendingTests);
 results.insertAdjacentHTML('beforeend', `<h2 id="summary">${failures ? `${failures} failure(s)` : 'All tests passed'}</h2>`);
 window.testResults = { failures, done: true };
 }).catch(error => { failures++; outError(error); });

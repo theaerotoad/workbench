@@ -773,12 +773,10 @@ function updateStatusBarPill() {
         if (_isSubagentPopoverOpen() && _subagentPopoverSessionId !== activeSid) {
             hideSubagentPopover();
         }
-        const totalBatch = activeSubs.length + pendingUndelivered.length;
-        const label = pendingUndelivered.length > 0
-            ? `Subagents: ${pendingUndelivered.length}/${totalBatch} done`
-            : `Subagents: ${activeSubs.length} running`;
+        // Compact count only (screenshot 2): a pulsing status dot, the icon,
+        // and the running count — detail lives in the popover.
         pill.className = 'statusbar-subagents-pill is-active';
-        pill.innerHTML = `<span class="icon">account_tree</span><span>${_esc(label)}</span><span class="icon subagent-pill-caret">expand_less</span>`;
+        pill.innerHTML = `<span class="subagent-pill-dot"></span><span class="icon">account_tree</span><span class="subagent-pill-count">${activeSubs.length}</span><span class="icon subagent-pill-caret">expand_less</span>`;
         pill.title = `View ${activeSubs.length} active chat agent${activeSubs.length === 1 ? '' : 's'}`;
         pill.dataset.pillAction = 'show-subagents';
         delete pill.dataset.targetSubagentId;
@@ -860,26 +858,28 @@ function renderSubagentPopover() {
         ? document.activeElement.closest('[data-subagent-id]')
         : null;
     const focusedId = focusedRow?.dataset.subagentId || null;
+    const allSubs = (window.subagentsCore?.getAllSubagents?.(sessionId) || []).slice().reverse();
     const activeSubs = _getActiveSessionSubagents(sessionId).slice().reverse();
-    if (count) count.textContent = `${activeSubs.length} active`;
-    if (!activeSubs.length) {
-        list.innerHTML = '<div class="subagent-popover-empty">No active chat agents</div>';
+    const doneCount = allSubs.filter(sa => sa.status === 'done').length;
+    if (count) count.textContent = `${activeSubs.length} running · ${doneCount} done`;
+    if (!allSubs.length) {
+        list.innerHTML = '<div class="subagent-popover-empty">No chat agents yet</div>';
         hideSubagentPopover();
         return;
     }
-
-    list.innerHTML = activeSubs.map(sa => {
-        const profileIcon = sa.profile === 'research' ? 'travel_explore' : 'account_tree';
+    const elapsedText = sa => {
+        const ms = (sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now());
+        const secs = Math.max(0, Math.round(ms / 1000));
+        return secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`;
+    };
+    list.innerHTML = allSubs.map(sa => {
         const preview = String(sa.rationale || sa.task || 'No task description').slice(0, 180);
         const title = `${sa.profile || 'agent'} #${sa.seq}: ${preview}`;
         return `
             <button type="button" class="subagent-popover-row" data-subagent-id="${_esc(sa.id)}" title="${_esc(title)}">
-                <span class="subagent-badge profile-${_esc(sa.profile)}">
-                    <span class="icon" style="font-size:12px;">${profileIcon}</span>
-                    <span>${_esc(sa.profile)} #${_esc(sa.seq)}</span>
-                </span>
-                <span class="subagent-status-pill status-${_esc(sa.status)}">${_esc(sa.status)}</span>
+                <span class="subagent-row-dot status-${_esc(sa.status)}"></span>
                 <span class="subagent-popover-row-main">
+                    <span class="subagent-popover-row-title">${_esc(sa.profile || 'agent')} #${_esc(sa.seq)} <span class="subagent-status-pill status-${_esc(sa.status)}">${_esc(sa.status)}</span> <span class="subagent-row-elapsed">${elapsedText(sa)}</span></span>
                     <span class="subagent-popover-row-preview">${_esc(preview)}</span>
                 </span>
                 <span class="icon subagent-popover-row-open" aria-hidden="true">open_in_new</span>
@@ -908,8 +908,8 @@ function showSubagentPopover() {
     }
 
     const sessionId = window.state?.activeSessionId;
-    const activeSubs = sessionId ? _getActiveSessionSubagents(sessionId) : [];
-    if (!activeSubs.length) return;
+    const allSubs = sessionId ? (window.subagentsCore?.getAllSubagents?.(sessionId) || []) : [];
+    if (!allSubs.length) return;
 
     _ensureSubagentPopoverBound();
     if (typeof window.hideSessionPopover === 'function') window.hideSessionPopover();

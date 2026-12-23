@@ -32,6 +32,7 @@ import './modules/llm_client.js';
 import './modules/subagents_core.js';
 import './modules/subagents_ui.js';
 import './modules/subagent_grants_ui.js';
+import './modules/pending_messages.js';
 
 import '../js/models.js';
 import '../js/worker.js';
@@ -56,12 +57,17 @@ promptSymbol.addEventListener('click', (e) => {
     submitPrompt({ deliveryMode: getPromptDeliveryMode(state.activeSessionId) });
 });
 
-document.getElementById('prompt-delivery-toggle').addEventListener('click', () => {
-    const nextMode = getPromptDeliveryMode(state.activeSessionId) === 'queue' ? 'steer' : 'queue';
-    setPromptDeliveryMode(state.activeSessionId, nextMode);
-    renderQueuedPromptBanner();
-    focusPrompt();
-});
+// Footer lane buttons: set the selected lane, then submit the current
+// draft into it immediately (submitPrompt routes by deliveryMode while
+// running). Ctrl/Cmd+Enter keeps using the last-selected lane.
+for (const [btnId, lane] of [['btn-steer', 'steer'], ['btn-queue', 'queue']]) {
+    const btn = document.getElementById(btnId);
+    if (btn) btn.addEventListener('click', () => {
+        setPromptDeliveryMode(state.activeSessionId, lane);
+        submitPrompt({ deliveryMode: lane });
+        focusPrompt();
+    });
+}
 document.getElementById('prompt-stop').addEventListener('click', () => {
     abortGeneration({ toast: 'Generation stopped; queued prompts were not sent' });
 });

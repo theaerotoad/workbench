@@ -28,24 +28,50 @@ class TestComposerWiring(unittest.TestCase):
     def test_icon_controls_and_dynamic_action_labels_exist(self):
         template = read("unpacked/index.template.html")
         for element_id in (
-            "prompt-delivery-toggle", "prompt-symbol", "prompt-stop",
+            "btn-steer", "btn-queue", "pending-tray", "prompt-symbol", "prompt-stop",
             "prompt-stop-correct",
+            "pending-modal-overlay", "pending-modal", "btn-modal-pause", "btn-modal-close",
+            "pending-modal-body", "pending-modal-add-input", "btn-modal-add-steer",
+            "btn-modal-add-queue", "btn-modal-clear-all", "btn-modal-done",
         ):
             self.assertIn(f'id="{element_id}"', template)
-        self.assertIn('id="status-tokens"', template)
-        self.assertLess(template.index('id="status-tokens"'), template.index('id="prompt-delivery-controls"'))
+        # The single cycling toolbar toggle is superseded by footer buttons.
+        self.assertNotIn('id="prompt-delivery-toggle"', template)
+        self.assertNotIn('id="prompt-delivery-controls"', template)
+        self.assertNotIn('id="queued-prompt-banner"', template)
         self.assertNotIn('id="prompt-deliver"', template)
         self.assertNotIn('id="prompt-delivery-hint"', template)
+        self.assertIn('id="status-tokens"', template)
         self.assertIn('aria-pressed="false"', template)
+        # Iconography: near_me (known-good steer glyph) and timer (queue).
+        self.assertIn('<span class="icon">near_me</span>', template)
+        self.assertIn('<span class="icon">timer</span>', template)
+        self.assertNotIn('<span class="icon">navigate</span>', template)
         modes = read("unpacked/js/modules/prompt_modes.js")
         self.assertIn("'Queue follow-up'", modes)
         self.assertIn("'Steer now'", modes)
         self.assertNotIn("getElementById('prompt-deliver')", modes)
         self.assertIn("promptSymbol.innerHTML = '<span class=\"icon\">&gt;</span>'", modes)
-        self.assertIn("toggle.setAttribute('aria-pressed'", modes)
-        self.assertIn("'<span class=\"icon\">near_me</span>'", modes)
-        self.assertNotIn("steering-wheel-icon", modes)
-        self.assertIn("toggle.innerHTML = intentIcon", modes)
+        self.assertIn("document.getElementById('btn-steer')", modes)
+        self.assertIn("document.getElementById('btn-queue')", modes)
+        self.assertIn("function renderPendingTray()", modes)
+        self.assertIn("pending-tray-clear", modes)
+        self.assertIn("clearAllPending", modes)
+        self.assertIn("near_me", modes)
+        self.assertNotIn("navigate icon", modes)
+        # Footer row below the textarea: attach stays in the text row,
+        # lane buttons and Stop/Send live in the footer row.
+        self.assertIn('id="prompt-composer-card"', template)
+        self.assertIn('id="prompt-footer-row"', template)
+        self.assertIn('id="prompt-footer-left"', template)
+        self.assertIn('id="prompt-footer-right"', template)
+        self.assertLess(template.index('id="cmd"'), template.index('id="prompt-footer-row"'))
+        self.assertLess(template.index('id="prompt-footer-row"'), template.index('id="btn-steer"'))
+        self.assertLess(template.index('id="btn-steer"'), template.index('id="prompt-stop"'))
+        self.assertLess(template.index('id="prompt-stop"'), template.index('id="prompt-symbol"'))
+        # Stop-correct stays beside the textarea, not in the footer.
+        self.assertLess(template.index('id="prompt-stop-correct"'), template.index('id="prompt-footer-row"'))
+        self.assertNotIn("format_list_bulleted", modes)
         self.assertNotIn("prompt-delivery-hint", modes)
         self.assertNotIn("Stop generation (Esc)", modes)
 
@@ -76,7 +102,12 @@ class TestComposerWiring(unittest.TestCase):
         ui = read("unpacked/js/ui_chat.js")
         self.assertIn("getPromptDeliveryMode(state.activeSessionId)", ui)
         self.assertIn("submitPrompt({ deliveryMode: getPromptDeliveryMode(state.activeSessionId) });", ui)
-        self.assertIn("const nextMode = getPromptDeliveryMode(state.activeSessionId) === 'queue' ? 'steer' : 'queue';", ui)
+        # Footer buttons submit the draft into their lane instead of cycling
+        # a toolbar toggle.
+        self.assertIn("['btn-steer', 'steer'], ['btn-queue', 'queue']", ui)
+        self.assertIn("submitPrompt({ deliveryMode: lane });", ui)
+        self.assertNotIn("prompt-delivery-toggle", ui)
+        self.assertIn("import './modules/pending_messages.js';", ui)
         self.assertIn("window.stopAndCorrect = stopAndCorrect;", chat)
 
 
@@ -126,11 +157,43 @@ class TestTransientStateAndCleanup(unittest.TestCase):
             "getPromptDeliveryMode", "resolveComposerDelivery", "enqueueSteerRequest",
             "consumeSteerRequestsForRun", "deferSteerRequestsToQueue",
             "hasPendingControlInput", "clearSessionControls", "clearAllSessionControls",
-            "appendSteeringRecords",
+            "appendSteeringRecords", "moveSteerToQueue", "moveQueueToSteer",
+            "reorderQueuedPrompt", "reorderSteerRequest", "editPendingItem",
+            "clearAllPending", "isRunPaused", "setRunPaused", "waitWhilePaused",
+            "releasePauseWaiters",
         ):
             self.assertRegex(export_block, rf"\b{name}\b")
 
+    def test_pause_gates_exist_in_run_loop(self):
+        runner = read("unpacked/js/modules/task_runner.js")
+        self.assertEqual(runner.count("window.waitWhilePaused(runGen)"), 2)
+        # Gate 1 sits before steering injection; gate 2 inside the tool-batch loop.
+        self.assertLess(runner.index("window.waitWhilePaused(runGen)"),
+                        runner.index("consumeSteerRequestsForRun(runSessionId, mySeq)"))
+        self.assertIn("while (ci < toolCalls.length)", runner)
+        self.assertIn("window.releasePauseWaiters(runGen)", runner)
+        chat = read("unpacked/js/modules/chat_input.js")
+        self.assertIn("window.releasePauseWaiters(gen)", chat)
+
+    def test_managing_pending_pauses_by_default(self):
+        modal = read("unpacked/js/modules/pending_messages.js")
+        open_fn = modal.split("function openPendingMessagesModal()", 1)[1].split("function closePendingMessagesModal()", 1)[0]
+        self.assertIn("setRunPaused(sessionId, true)", open_fn)
+        self.assertIn("isSessionRunning(sessionId)", open_fn)
+        self.assertIn("!isRunPaused(sessionId)", open_fn)
+        # Closing must not auto-resume.
+        close_fn = modal.split("function closePendingMessagesModal()", 1)[1].split("function _bindModal()", 1)[0]
+        self.assertNotIn("setRunPaused", close_fn)
+
+    def test_submit_arrow_nudged_up(self):
+        css = read("unpacked/styles/prompt.css")
+        rule = css.split("#prompt-symbol .icon {", 1)[1].split("}", 1)[0]
+        self.assertIn("transform: translate(-2px, -2px)", rule)
+
     def test_session_switch_and_destruction_refresh_or_clear_controls(self):
+        # renderQueuedPromptBanner is a legacy alias delegating to the tray.
+        self.assertIn("function renderQueuedPromptBanner() { renderPendingTray(); }",
+                      read("unpacked/js/modules/prompt_modes.js"))
         self.assertIn("renderQueuedPromptBanner()", read("unpacked/js/modules/sessions_storage.js"))
         self.assertIn("clearSessionControls(sessionId)", read("unpacked/js/modules/sessions_core.js"))
         workspace = read("unpacked/js/modules/workspace_core.js")

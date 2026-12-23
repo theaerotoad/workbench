@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pause gate tests</title>
+<style>body{font:14px monospace;padding:20px} .pass{color:green}.fail{color:#b00020}</style>
+<div id="results"></div>
+<script type="module">
+const results = document.getElementById('results');
+let failures = 0;
+async function test(name, fn) {
+    try { await fn(); results.insertAdjacentHTML('beforeend', `<div class="pass">PASS ${name}</div>`); }
+    catch (error) { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">FAIL ${name}: ${error.message}</div>`); }
+}
+function assert(condition, message) { if (!condition) throw new Error(message || 'assertion failed'); }
+function equal(actual, expected, message) { assert(JSON.stringify(actual) === JSON.stringify(expected), `${message || 'not equal'}: ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`); }
+
+window.state = { activeSessionId: 'a', queuedPrompts: {}, steerRequests: {}, promptDeliveryMode: {},
+    sessions: { a: { _gen: { isRunning: true, runSeq: 1, paused: false, pauseWaiters: [] } } } };
+window.getGenState = id => window.state.sessions[id]._gen;
+import('../unpacked/js/modules/session_controls.js').then(async () => {
+const c = window.sessionControls;
+const gen = state.sessions.a._gen;
+
+test('unpaused wait resolves immediately', async () => {
+    equal(await c.waitWhilePaused(gen), true);
+});
+test('paused wait blocks until resume', async () => {
+    c.setRunPaused('a', true);
+    let done = false;
+    const p = c.waitWhilePaused(gen).then(v => { done = v; });
+    await new Promise(r => setTimeout(r, 20));
+    equal(done, false);
+    c.setRunPaused('a', false);
+    await p;
+    equal(done, true);
+});
+test('stop release abandons the wait with false', async () => {
+    c.setRunPaused('a', true);
+    const p = c.waitWhilePaused(gen);
+    c.releasePauseWaiters(gen);
+    equal(await p, false);
+    equal(gen.paused, false);
+    equal(gen.pauseWaiters, []);
+});
+test('multiple waiters all release on resume', async () => {
+    c.setRunPaused('a', true);
+    const results = await Promise.all([
+        (async () => { const v = await c.waitWhilePaused(gen); c.setRunPaused('a', false); return v; })(),
+        c.waitWhilePaused(gen)
+    ]);
+    equal(results, [true, true]);
+});
+results.insertAdjacentHTML('beforeend', `<h2 id="summary">${failures ? `${failures} failure(s)` : 'All tests passed'}</h2>`);
+window.testResults = { failures, done: true };
+}).catch(error => { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">Harness error: ${error.message}</div>`); window.testResults = { failures, done: true }; });
+</script>

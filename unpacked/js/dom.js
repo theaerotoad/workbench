@@ -127,7 +127,10 @@ export const permRejectReason = document.getElementById('perm-reject-reason');
 export const promptAttachments = document.getElementById('prompt-attachments');
 export const promptRail = document.getElementById('prompt-rail');
 export const promptSymbol = document.getElementById('prompt-symbol');
-export const queuedPromptBanner = document.getElementById('queued-prompt-banner');
+// Legacy alias kept for callers that still reference the banner element;
+// the composer now renders the docked tray instead (prompt_modes.js).
+export const queuedPromptBanner = document.getElementById('pending-tray');
+export const pendingTray = queuedPromptBanner;
 export const recentFoldersList = document.getElementById('recent-folders-list');
 export const recentFoldersSection = document.getElementById('recent-folders-section');
 export const resizerEl = document.getElementById('sidebar-resizer');
@@ -196,7 +199,7 @@ Object.entries({
     newToolFileInput, newToolFilePicked, newToolFilePickedDesc, newToolFilePickedName,
     newToolInstallBtn, newToolModalOverlay, newToolNameInput, newToolPanes,
     newToolSourceEditor, newToolSourceTabs, newToolUpdateAllBtn, permBanner, permMsg,
-    permRejectReason, promptAttachments, promptRail, promptSymbol, queuedPromptBanner,
+    permRejectReason, promptAttachments, promptRail, promptSymbol, queuedPromptBanner, pendingTray,
     recentFoldersList, recentFoldersSection, resizerEl, searchClearBtn, searchCountEl,
     searchInput, searchResultsEl, sessionsList, sessionsPopover, sessionsPopoverOverlay,
     settingsModal, settingsModalClose, settingsModalOverlay, settingsPopover, sidebarEl,
