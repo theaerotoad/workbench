@@ -6,9 +6,14 @@
 <script type="module">
 const results = document.getElementById('results');
 let failures = 0;
-async function test(name, fn) {
-    try { await fn(); results.insertAdjacentHTML('beforeend', `<div class="pass">PASS ${name}</div>`); }
-    catch (error) { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">FAIL ${name}: ${error.message}</div>`); }
+// Run tests strictly sequentially: they share one gen fixture, so a later
+// test's setRunPaused/release would otherwise disturb an earlier wait.
+let _testChain = Promise.resolve();
+function test(name, fn) {
+    _testChain = _testChain.then(async () => {
+        try { await fn(); results.insertAdjacentHTML('beforeend', `<div class="pass">PASS ${name}</div>`); }
+        catch (error) { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">FAIL ${name}: ${error.message}</div>`); }
+    });
 }
 function assert(condition, message) { if (!condition) throw new Error(message || 'assertion failed'); }
 function equal(actual, expected, message) { assert(JSON.stringify(actual) === JSON.stringify(expected), `${message || 'not equal'}: ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`); }
@@ -24,6 +29,7 @@ test('unpaused wait resolves immediately', async () => {
     equal(await c.waitWhilePaused(gen), true);
 });
 test('paused wait blocks until resume', async () => {
+    c.releasePauseWaiters(gen);
     c.setRunPaused('a', true);
     let done = false;
     const p = c.waitWhilePaused(gen).then(v => { done = v; });
@@ -34,6 +40,7 @@ test('paused wait blocks until resume', async () => {
     equal(done, true);
 });
 test('stop release abandons the wait with false', async () => {
+    c.releasePauseWaiters(gen);
     c.setRunPaused('a', true);
     const p = c.waitWhilePaused(gen);
     c.releasePauseWaiters(gen);
@@ -49,6 +56,7 @@ test('multiple waiters all release on resume', async () => {
     ]);
     equal(results, [true, true]);
 });
+await _testChain;
 results.insertAdjacentHTML('beforeend', `<h2 id="summary">${failures ? `${failures} failure(s)` : 'All tests passed'}</h2>`);
 window.testResults = { failures, done: true };
 }).catch(error => { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">Harness error: ${error.message}</div>`); window.testResults = { failures, done: true }; });

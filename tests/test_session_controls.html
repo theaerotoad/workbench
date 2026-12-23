@@ -6,12 +6,14 @@
 <script type="module">
 const results = document.getElementById('results');
 let failures = 0;
-const _pendingTests = [];
+// Run tests strictly sequentially: they share window.state / gen fixtures,
+// so concurrent execution lets one test's cleanup release another's waits.
+let _testChain = Promise.resolve();
 function test(name, fn) {
-    _pendingTests.push((async () => {
+    _testChain = _testChain.then(async () => {
         try { await fn(); results.insertAdjacentHTML('beforeend', `<div class="pass">PASS ${name}</div>`); }
         catch (error) { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">FAIL ${name}: ${error.message}</div>`); }
-    })());
+    });
 }
 function assert(condition, message) { if (!condition) throw new Error(message || 'assertion failed'); }
 function equal(actual, expected, message) { assert(JSON.stringify(actual) === JSON.stringify(expected), `${message || 'not equal'}: ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`); }
@@ -173,9 +175,13 @@ test('reorder moves items within a lane and clamps at the ends', () => {
     const d = c.enqueueQueuedPrompt('a', 'd', []);
     equal(c.reorderQueuedPrompt('a', d.id, -2).text, 'd');
     equal(c.getQueuedPrompts('a').map(x => x.text), ['d', 'a', 'b']);
-    equal(c.reorderQueuedPrompt('a', a.id, 5), null);
+    // 'a' sits at index 1, so -1 is a valid move to the front.
+    equal(c.reorderQueuedPrompt('a', a.id, -1).text, 'a');
+    equal(c.getQueuedPrompts('a').map(x => x.text), ['a', 'd', 'b']);
+    // Now at index 0, another -1 clamps; +5 also clamps.
     equal(c.reorderQueuedPrompt('a', a.id, -1), null);
-    equal(c.getQueuedPrompts('a').map(x => x.text), ['d', 'a', 'b']);
+    equal(c.reorderQueuedPrompt('a', a.id, 5), null);
+    equal(c.getQueuedPrompts('a').map(x => x.text), ['a', 'd', 'b']);
     void b;
 });
 test('editPendingItem trims, rejects empty, preserves attachments', () => {
@@ -219,7 +225,7 @@ test('clear discards transient state for only the target session', () => {
     c.clearSessionControls('a');
     equal(c.getQueuedPrompts('a'), []); equal(c.getQueuedPrompts('b').length, 1);
 });
-await Promise.allSettled(_pendingTests);
+await _testChain;
 results.insertAdjacentHTML('beforeend', `<h2 id="summary">${failures ? `${failures} failure(s)` : 'All tests passed'}</h2>`);
 window.testResults = { failures, done: true };
 }).catch(error => { failures++; outError(error); });
