@@ -62,9 +62,14 @@ html.theme-light {
        above --bg-main so raised surfaces (e.g. the ASK/PLAN/CODE group) read
        as a subtle backing; #ffffff here made them vanish on the white page. */
     --bg-card: #f4f4f7;
-    --accent: #56b6c2;
-    --accent-rgb: 86,182,194;
-    --accent-2: #56b6c2;
+    /* Alias the live accent, like modern-theme.css:41-43 — pinning these to
+       a fixed teal here outranked the :root aliases and left the idle send
+       button (and every other --accent site) teal in light mode, ignoring
+       the user's accent. Inline --primary* set by main_2.js / applyTheme()
+       win over all of these. */
+    --accent: var(--primary);
+    --accent-rgb: var(--primary-rgb);
+    --accent-2: var(--primary-2);
     --on-accent: #ffffff;
 }
 

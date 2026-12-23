@@ -84,6 +84,12 @@
 }
 .mode-tab-btn:hover { color: var(--fg); box-shadow: none; }
 .mode-tab-btn.active { box-shadow: none; }
+/* Locked while a turn runs with steer/queue on: keep the active mode's
+   color/border prominent, fade only the non-active tabs so the chooser
+   reads as "pinned to the running mode", not broken. */
+.mode-segmented-group.mode-tabs-locked .mode-tab-btn:not(.active) { opacity: 0.55; }
+.mode-segmented-group.mode-tabs-locked .mode-tab-btn:not(.active):hover { color: var(--dim); }
+.mode-segmented-group.mode-tabs-locked .mode-tab-btn { cursor: not-allowed; }
 .mode-tab-btn[data-mode="plan"] {
     background: transparent;
     box-shadow: none;
@@ -370,18 +376,34 @@
 #queued-prompt-banner .queued-send-all:hover { border-color: var(--primary); color: var(--primary); }
 #prompt-input-row.has-queued-prompt { opacity: 1; }
 
-/* Footer lane buttons (Steer / Queue, shown only while running) */
+/* Footer lane toggle (Steer / Queue, shown only while running) — a segmented
+   group styled like the ASK/PLAN/CODE chooser above (.mode-segmented-group):
+   --bg-card backing, 11px 600 uppercase labels, icon + label, and the
+   selected lane keeps its tinted border/color (orange = steer, blue = queue).
+   Clicking a lane only selects it; the send button submits into it. */
+#prompt-lane-group {
+    display: inline-flex; background: var(--bg-card, #181a22);
+    border: none; border-radius: 6px;
+    padding: 2px; gap: 4px;
+}
 #btn-steer, #btn-queue {
     display: inline-flex; align-items: center; gap: 5px;
-    height: 28px; min-height: 28px; padding: 0 9px;
+    padding: 3px 9px;
     border: 1px solid transparent; background: transparent; color: var(--dim);
-    border-radius: 6px; cursor: pointer; flex-shrink: 0; font-family: inherit;
-    font-size: 12px; margin-right: 4px;
+    border-radius: 4px; cursor: pointer; flex-shrink: 0; font-family: inherit;
+    font-size: 11px; font-weight: 600; text-transform: uppercase;
+    transition: all 0.15s ease; box-shadow: none;
 }
-#btn-steer .icon, #btn-queue .icon { font-size: 16px; }
-#btn-steer:hover, #btn-queue:hover { color: var(--fg); background: var(--bg-hover); border-color: var(--border-highlight); }
-#btn-steer.active { color: var(--orange, var(--primary)); border-color: var(--orange, var(--primary)); background: color-mix(in srgb, var(--orange, var(--primary)) 12%, transparent); }
-#btn-queue.active { color: var(--blue, var(--primary)); border-color: var(--blue, var(--primary)); background: color-mix(in srgb, var(--blue, var(--primary)) 12%, transparent); }
+#btn-steer .icon, #btn-queue .icon { font-size: 15px; }
+#btn-steer:hover, #btn-queue:hover { color: var(--fg); box-shadow: none; }
+#btn-steer.active {
+    color: var(--orange, var(--primary)); border-color: var(--orange, var(--primary));
+    font-weight: 700; box-shadow: none;
+}
+#btn-queue.active {
+    color: var(--blue, var(--primary)); border-color: var(--blue, var(--primary));
+    font-weight: 700; box-shadow: none;
+}
 #prompt-action-group > button:not(#prompt-symbol) {
     width: 28px; height: 28px; min-height: 28px; padding: 0;
     display: inline-flex; align-items: center; justify-content: center;
@@ -503,8 +525,8 @@
     #prompt-input-row { align-items: flex-end; flex-wrap: nowrap; }
     #prompt-action-group { margin-left: 4px; gap: 3px; }
     #prompt-action-group > button:not(#prompt-symbol) { width: 26px; height: 26px; min-height: 26px; }
-    #btn-steer, #btn-queue { padding: 0 6px; }
     #prompt-footer-row #prompt-stop { padding: 0 6px; }
+    /* Lane toggle stays segmented on narrow screens; only the labels hide. */
     .prompt-lane-label { display: none; }
     #prompt-symbol { width: 30px; min-width: 30px; height: 30px; min-height: 30px; }
     #pending-tray .pending-tray-preview { white-space: normal; overflow-wrap: anywhere; }

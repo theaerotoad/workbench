@@ -1733,8 +1733,10 @@
                     </div>
                     <div id="prompt-footer-row">
                         <div id="prompt-footer-left">
-                            <button id="btn-steer" type="button" style="display:none;" aria-pressed="false" title="Steer: send the composer text at the next safe step"><span class="icon">near_me</span><span class="prompt-lane-label">Steer</span></button>
-                            <button id="btn-queue" type="button" style="display:none;" aria-pressed="false" title="Queue: run the composer text after the current response finishes"><span class="icon">timer</span><span class="prompt-lane-label">Queue</span></button>
+                            <div id="prompt-lane-group" role="group" aria-label="Delivery: steer or queue">
+                                <button id="btn-steer" type="button" style="display:none;" aria-pressed="false" title="Steer: send the composer text at the next safe step"><span class="icon">near_me</span><span class="prompt-lane-label">STEER</span></button>
+                                <button id="btn-queue" type="button" style="display:none;" aria-pressed="false" title="Queue: run the composer text after the current response finishes"><span class="icon">timer</span><span class="prompt-lane-label">QUEUE</span></button>
+                            </div>
                         </div>
                         <div id="prompt-footer-right">
                             <button id="prompt-stop" class="stop" type="button" title="Stop the active task without sending composer text" aria-label="Stop" style="display:none;"><span class="icon">stop</span><span class="prompt-lane-label">Stop</span></button>

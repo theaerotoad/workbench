@@ -64,9 +64,9 @@ promptSymbol.addEventListener('click', (e) => {
     submitPrompt({ deliveryMode: getPromptDeliveryMode(state.activeSessionId) });
 });
 
-// Footer lane buttons: set the selected lane, then submit the current
-// draft into it immediately (submitPrompt routes by deliveryMode while
-// running). Ctrl/Cmd+Enter keeps using the last-selected lane.
+// Footer lane toggle: selecting a lane only sets the per-session delivery
+// mode (the send button / Ctrl/Cmd+Enter then submits into it). Clicking a
+// lane no longer submits the draft itself.
 for (const [btnId, lane] of [['btn-steer', 'steer'], ['btn-queue', 'queue']]) {
     const btn = document.getElementById(btnId);
     if (btn) btn.addEventListener('click', () => {
@@ -74,7 +74,6 @@ for (const [btnId, lane] of [['btn-steer', 'steer'], ['btn-queue', 'queue']]) {
         // on a stale click if the setting was toggled mid-run.
         if (typeof isSteerQueueEnabled === 'function' && !isSteerQueueEnabled()) return;
         setPromptDeliveryMode(state.activeSessionId, lane);
-        submitPrompt({ deliveryMode: lane });
         focusPrompt();
     });
 }

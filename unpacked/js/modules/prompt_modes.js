@@ -642,9 +642,52 @@ function upgradeLegacyModePrompts(prompts) {
 window.upgradeLegacyModePrompts = upgradeLegacyModePrompts;
 // --- AST_EXPORTS_END ---
 
+// Mode chooser lock: with steer/queue enabled, a run in the active session
+// has already snapshotted its mode (runTask: runMode = opts.mode || state.mode)
+// and queued/steered items stamp their own mode at enqueue time, so switching
+// mid-run would only desync the chooser from the turns already in flight.
+// Lock it for the duration of the run; updatePromptSendButton() re-evaluates
+// (and unlocks) on every run start/end, session switch, and setting toggle.
+// With steer/queue off this stays unlocked, as before.
+function isModeChooserLocked() {
+    if (typeof isSteerQueueEnabled !== 'function' || !isSteerQueueEnabled()) return false;
+    if (typeof isSessionRunning !== 'function') return false;
+    return isSessionRunning(state.activeSessionId);
+}
+
+function updateModeTabsLocked() {
+    const locked = isModeChooserLocked();
+    const group = document.querySelector('.mode-segmented-group');
+    if (group) group.classList.toggle('mode-tabs-locked', locked);
+    modeTabBtns.forEach(btn => {
+        const isCurrent = btn.getAttribute('data-mode') === state.mode;
+        btn.setAttribute('aria-disabled', String(locked && !isCurrent));
+        if (locked && !isCurrent && !btn.dataset.lockedTitle) {
+            btn.dataset.lockedTitle = btn.title || '';
+            btn.title = 'Mode is locked while a turn is running — stop or wait for it to finish';
+        } else if (!locked && btn.dataset.lockedTitle !== undefined) {
+            btn.title = btn.dataset.lockedTitle;
+            delete btn.dataset.lockedTitle;
+        }
+    });
+}
+
+// --- AST_EXPORTS_START ---
+window.isModeChooserLocked = isModeChooserLocked;
+window.updateModeTabsLocked = updateModeTabsLocked;
+// --- AST_EXPORTS_END ---
+
 // --- setMode.js ---
 function setMode(mode) {
     if (!MODE_CONFIG[mode]) return;
+    // Behavior guard behind the visual lock: covers the tab clicks and the
+    // /ask /plan /code slash commands, which both call setMode directly.
+    if (mode !== state.mode && isModeChooserLocked()) {
+        if (typeof window.showToast === 'function') {
+            window.showToast('Mode is locked while a turn is running — stop or wait for it to finish', 'info');
+        }
+        return;
+    }
     const previousMode = state.mode;
     const isActualChange = previousMode !== mode;
     state.mode = mode;
@@ -742,12 +785,18 @@ function updatePromptSendButton() {
     } else {
         promptSymbol.className = cfg.symbolClass + (running ? (isSteer ? ' lane-steer' : ' lane-queue') : '');
         promptSymbol.disabled = false;
-        promptSymbol.innerHTML = '<span class="icon">chevron_right</span>';
+        // While running, the send button echoes the selected lane's icon
+        // (near_me = steer, timer = queue); idle it is the plain send chevron.
+        promptSymbol.innerHTML = `<span class="icon">${running ? (isSteer ? 'near_me' : 'timer') : 'chevron_right'}</span>`;
         promptSymbol.title = running
             ? `${intentLabel} (Ctrl/Cmd+Enter)`
             : 'Send prompt (Ctrl/Cmd+Enter)';
         promptSymbol.setAttribute('aria-label', promptSymbol.title);
     }
+    // Mode chooser lock follows the same running+enabled state as the lane
+    // buttons above; re-evaluated here so run start/end, session switches,
+    // and steer/queue setting toggles all lock/unlock without extra wiring.
+    if (typeof updateModeTabsLocked === 'function') updateModeTabsLocked();
     if (typeof window.remoteLeaseBusyMaybeChanged === 'function') {
         window.remoteLeaseBusyMaybeChanged();
     }

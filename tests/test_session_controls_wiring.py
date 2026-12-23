@@ -51,7 +51,14 @@ class TestComposerWiring(unittest.TestCase):
         self.assertIn("'Queue follow-up'", modes)
         self.assertIn("'Steer now'", modes)
         self.assertNotIn("getElementById('prompt-deliver')", modes)
-        self.assertIn("promptSymbol.innerHTML = '<span class=\"icon\">chevron_right</span>'", modes)
+        # Idle: chevron send; running: the send button echoes the selected
+        # lane's icon (near_me = steer, timer = queue).
+        self.assertIn("running ? (isSteer ? 'near_me' : 'timer') : 'chevron_right'", modes)
+        self.assertIn("id=\"prompt-lane-group\"", template)
+        self.assertIn(">STEER<", template)
+        self.assertIn(">QUEUE<", template)
+        # Segmented styling mirrors the ASK/PLAN/CODE chooser.
+        self.assertIn("#prompt-lane-group", read("unpacked/styles/prompt.css"))
         self.assertIn("document.getElementById('btn-steer')", modes)
         self.assertIn("document.getElementById('btn-queue')", modes)
         self.assertIn("function renderPendingTray()", modes)
@@ -83,6 +90,38 @@ class TestComposerWiring(unittest.TestCase):
         self.assertIn("justify-content: center", submit_icon)
         self.assertIn("line-height: 1", submit_icon)
 
+    def test_mode_chooser_locks_while_running_with_steer_queue(self):
+        modes = read("unpacked/js/modules/prompt_modes.js")
+        # Lock predicate: steer/queue on AND active session running.
+        lock = modes.split("function isModeChooserLocked()", 1)[1].split("}", 1)[0]
+        self.assertIn("isSteerQueueEnabled()", lock)
+        self.assertIn("isSessionRunning(state.activeSessionId)", lock)
+        # Visual lock is re-evaluated from the run-start/end funnel.
+        self.assertIn("updateModeTabsLocked()", modes.split("function updatePromptSendButton()", 1)[1].split("window.updatePromptSendButton", 1)[0])
+        self.assertIn("mode-tabs-locked", modes)
+        self.assertIn("window.updateModeTabsLocked = updateModeTabsLocked;", modes)
+        # Behavior guard behind the visual lock: setMode refuses a change
+        # (covers tab clicks and /ask /plan /code slash commands alike).
+        set_mode = modes.split("function setMode(mode)", 1)[1].split("window.setMode", 1)[0]
+        self.assertIn("isModeChooserLocked()", set_mode)
+        self.assertIn("Mode is locked while a turn is running", set_mode)
+        # Locked styling fades only the non-active tabs.
+        css = read("unpacked/styles/prompt.css")
+        self.assertIn(".mode-segmented-group.mode-tabs-locked .mode-tab-btn:not(.active) { opacity: 0.55; }", css)
+
+    def test_idle_send_button_uses_live_accent_not_teal_fallback(self):
+        # The idle #prompt-symbol gradient is --accent/--accent-2
+        # (modern-theme.css:349-353). base.css's html.theme-light block must
+        # alias those to --primary* (set live by main_2.js / applyTheme()),
+        # not pin them to the teal #56b6c2 fallback, or light mode ignores
+        # the user's accent.
+        base = read("unpacked/styles/base.css")
+        light = base.split("html.theme-light {", 1)[1].split("}", 1)[0]
+        self.assertIn("--accent: var(--primary);", light)
+        self.assertIn("--accent-2: var(--primary-2);", light)
+        self.assertIn("--accent-rgb: var(--primary-rgb);", light)
+        self.assertNotIn("#56b6c2", light)
+
     def test_shortcut_uses_selected_intent_after_autocomplete(self):
         ui = read("unpacked/js/ui_chat.js")
         self.assertIn("if (e.ctrlKey || e.metaKey)", ui)
@@ -102,10 +141,11 @@ class TestComposerWiring(unittest.TestCase):
         ui = read("unpacked/js/ui_chat.js")
         self.assertIn("getPromptDeliveryMode(state.activeSessionId)", ui)
         self.assertIn("submitPrompt({ deliveryMode: getPromptDeliveryMode(state.activeSessionId) });", ui)
-        # Footer buttons submit the draft into their lane instead of cycling
-        # a toolbar toggle.
+        # Footer lane toggle: clicking a lane only selects it (the send
+        # button / Ctrl/Cmd+Enter submits into the selected lane).
         self.assertIn("['btn-steer', 'steer'], ['btn-queue', 'queue']", ui)
-        self.assertIn("submitPrompt({ deliveryMode: lane });", ui)
+        self.assertIn("setPromptDeliveryMode(state.activeSessionId, lane);", ui)
+        self.assertNotIn("submitPrompt({ deliveryMode: lane });", ui)
         self.assertNotIn("prompt-delivery-toggle", ui)
         self.assertIn("import './modules/pending_messages.js';", ui)
         self.assertIn("window.stopAndCorrect = stopAndCorrect;", chat)
