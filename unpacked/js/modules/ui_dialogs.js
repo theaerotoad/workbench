@@ -69,6 +69,7 @@ function applyConfigToUI() {
     const cp = document.getElementById('settings-compress-preserve');
     setDuoSwitch(ce, AppConfig.get('compress-enabled', 'true') !== 'false');
     setDuoSwitch(document.getElementById('settings-webdav-sync-agent'), AppConfig.get('webdav-sync-agent') === 'true');
+    setDuoSwitch(document.getElementById('settings-steer-queue-enabled'), AppConfig.get('steer-queue-enabled', 'false') === 'true');
     if (ct) {
         ct.value = AppConfig.get('compress-threshold', '75');
         if (!ct._hasConfigListener) {
@@ -224,6 +225,14 @@ function applyConfigToUI() {
         });
         window.initDuoSwitch('settings-webdav-sync-agent', (isOn) => {
             AppConfig.set('webdav-sync-agent', isOn ? 'true' : 'false');
+        });
+        window.initDuoSwitch('settings-steer-queue-enabled', (isOn) => {
+            AppConfig.set('steer-queue-enabled', isOn ? 'true' : 'false');
+            // Re-render the composer immediately: turning off hides the
+            // lane buttons/tray and turns the primary button into Stop;
+            // turning on restores them. Never abort or drain a run here.
+            if (typeof window.renderPendingTray === 'function') window.renderPendingTray();
+            if (typeof window.updatePromptSendButton === 'function') window.updatePromptSendButton();
         });
         window.initDuoSwitch('settings-glow-enabled', (isOn) => {
             AppConfig.set('glow-enabled', isOn ? 'true' : 'false');

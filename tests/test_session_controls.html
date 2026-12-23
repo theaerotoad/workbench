@@ -55,6 +55,16 @@ test('legacy single queue value migrates without loss', () => {
     state.queuedPrompts.legacy = { val: 'old', attachedReferences: [] };
     equal(c.getQueuedPrompts('legacy').map(x => x.text), ['old']);
 });
+test('steer/queue is off by default and resolveComposerDelivery never queues when off', () => {
+    window.AppConfig = { _v: {}, get(k, d) { return k in this._v ? this._v[k] : (d ?? ''); }, set(k, v) { this._v[k] = v; } };
+    equal(c.isSteerQueueEnabled(), false);
+    equal(c.resolveComposerDelivery({ running: true, selectedMode: 'steer' }), 'send');
+    equal(c.resolveComposerDelivery({ running: true, requestedMode: 'queue', selectedMode: 'steer' }), 'send');
+    window.AppConfig.set('steer-queue-enabled', 'true');
+    equal(c.isSteerQueueEnabled(), true);
+    equal(c.resolveComposerDelivery({ running: true, selectedMode: 'steer' }), 'steer');
+    window.AppConfig.set('steer-queue-enabled', 'false');
+});
 test('delivery mode defaults to queue and is session-local', () => {
     equal(c.getPromptDeliveryMode('a'), 'queue');
     c.setPromptDeliveryMode('a', 'steer');

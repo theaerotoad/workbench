@@ -115,6 +115,9 @@ function startQueuedTurn(sessionId, queued) {
 // transition; a manual Stop sets suppressQueuedDrain so none auto-send.
 function drainQueuedPrompt(sessionId, expectedRunSeq = null) {
     if (!sessionId || isSessionRunning(sessionId)) return null;
+    // Steer/queue disabled: pending items (e.g. from before the toggle was
+    // turned off) stay visible but never auto-send.
+    if (typeof isSteerQueueEnabled === 'function' && !isSteerQueueEnabled()) return null;
     // Background runs must not use the active session's live transcript, DOM,
     // composer, or attachment registry. Leave background items queued until the
     // user opens that session; restoreActiveSessionContent then drains one item.
@@ -387,6 +390,14 @@ function renderPendingTray() {
     const sessionId = state.activeSessionId;
     const tray = document.getElementById('pending-tray');
     if (!tray) return;
+    // Steer/queue disabled: hide the tray entirely. Pending items are kept
+    // (not deleted) so re-enabling restores them, but they never auto-run.
+    if (typeof isSteerQueueEnabled === 'function' && !isSteerQueueEnabled()) {
+        tray.style.display = 'none';
+        tray.innerHTML = '';
+        updatePromptSendButton();
+        return;
+    }
     const queued = getQueuedPrompts(sessionId).filter(item => !item.cancelled);
     const steering = getSteerRequests(sessionId).filter(item => !item.cancelled);
     const paused = typeof isRunPaused === 'function' ? isRunPaused(sessionId) : false;
@@ -700,34 +711,43 @@ function updatePromptSendButton() {
     // Footer lane buttons: visible only while running. Clicking one submits
     // the current draft into that lane (see ui_chat.js); aria-pressed marks
     // the lane Ctrl/Cmd+Enter would use.
+    const enabled = typeof isSteerQueueEnabled === 'function' ? isSteerQueueEnabled() : true;
     const steerBtn = document.getElementById('btn-steer');
     const queueBtn = document.getElementById('btn-queue');
     if (steerBtn) {
-        steerBtn.style.display = running ? '' : 'none';
+        steerBtn.style.display = (running && enabled) ? '' : 'none';
         steerBtn.setAttribute('aria-pressed', String(isSteer));
         steerBtn.classList.toggle('active', isSteer);
         steerBtn.title = `Steer: send the composer text at the next safe step (near_me icon)`;
         steerBtn.setAttribute('aria-label', steerBtn.title);
     }
     if (queueBtn) {
-        queueBtn.style.display = running ? '' : 'none';
+        queueBtn.style.display = (running && enabled) ? '' : 'none';
         queueBtn.setAttribute('aria-pressed', String(!isSteer));
         queueBtn.classList.toggle('active', !isSteer);
         queueBtn.title = `Queue: run the composer text after the current response finishes (timer icon)`;
         queueBtn.setAttribute('aria-label', queueBtn.title);
     }
-    if (stop) stop.style.display = running ? 'inline-flex' : 'none';
-    if (stopCorrect) stopCorrect.style.display = running ? '' : 'none';
-    // The primary icon always submits with the selected intent; cancellation
-    // remains a separate red icon. Lane tint while running: orange steer,
-    // blue queue; neutral when idle.
-    promptSymbol.className = cfg.symbolClass + (running ? (isSteer ? ' lane-steer' : ' lane-queue') : '');
-    promptSymbol.disabled = false;
-    promptSymbol.innerHTML = '<span class="icon">&gt;</span>';
-    promptSymbol.title = running
-        ? `${intentLabel} (Ctrl/Cmd+Enter)`
-        : 'Send prompt (Ctrl/Cmd+Enter)';
-    promptSymbol.setAttribute('aria-label', promptSymbol.title);
+    if (stop) stop.style.display = (running && enabled) ? 'inline-flex' : 'none';
+    if (stopCorrect) stopCorrect.style.display = (running && enabled) ? '' : 'none';
+    // Steer/queue off: the primary button becomes the stop button while a
+    // run is active (composer text is left untouched), and a normal send
+    // when idle. On: it submits with the selected intent, lane-tinted.
+    if (running && !enabled) {
+        promptSymbol.className = cfg.symbolClass;
+        promptSymbol.disabled = false;
+        promptSymbol.innerHTML = '<span class="icon">stop</span>';
+        promptSymbol.title = 'Stop the active task';
+        promptSymbol.setAttribute('aria-label', promptSymbol.title);
+    } else {
+        promptSymbol.className = cfg.symbolClass + (running ? (isSteer ? ' lane-steer' : ' lane-queue') : '');
+        promptSymbol.disabled = false;
+        promptSymbol.innerHTML = '<span class="icon">&gt;</span>';
+        promptSymbol.title = running
+            ? `${intentLabel} (Ctrl/Cmd+Enter)`
+            : 'Send prompt (Ctrl/Cmd+Enter)';
+        promptSymbol.setAttribute('aria-label', promptSymbol.title);
+    }
     if (typeof window.remoteLeaseBusyMaybeChanged === 'function') {
         window.remoteLeaseBusyMaybeChanged();
     }

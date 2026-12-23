@@ -114,6 +114,9 @@ function _addQuick(lane) {
 function openPendingMessagesModal() {
     const overlay = document.getElementById('pending-modal-overlay');
     if (!overlay) return;
+    // Steer/queue off: the modal is unreachable via the UI (tray hidden),
+    // but never open it programmatically when the feature is disabled.
+    if (typeof isSteerQueueEnabled === 'function' && !isSteerQueueEnabled()) return;
     // Pause by default when managing pending messages: the user is editing
     // what should happen next, so the run waits at the next gate. Closing
     // the modal does not auto-resume; the header button / tray Resume do.

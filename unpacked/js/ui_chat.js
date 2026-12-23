@@ -52,6 +52,13 @@ window.skipCurrentThinking = function(e) {
 
 promptSymbol.addEventListener('click', (e) => {
     e.preventDefault();
+    // Steer/queue off + running: the primary button is the stop button
+    // (updatePromptSendButton renders it as such); composer text untouched.
+    if (isSessionRunning(state.activeSessionId)
+        && typeof isSteerQueueEnabled === 'function' && !isSteerQueueEnabled()) {
+        abortGeneration({ toast: 'Generation stopped' });
+        return;
+    }
     // The primary icon always sends according to the selected intent. Stop has
     // its own labeled-by-tooltip icon and never sends composer text.
     submitPrompt({ deliveryMode: getPromptDeliveryMode(state.activeSessionId) });
@@ -63,6 +70,9 @@ promptSymbol.addEventListener('click', (e) => {
 for (const [btnId, lane] of [['btn-steer', 'steer'], ['btn-queue', 'queue']]) {
     const btn = document.getElementById(btnId);
     if (btn) btn.addEventListener('click', () => {
+        // Guard: buttons are hidden when the feature is off, but never act
+        // on a stale click if the setting was toggled mid-run.
+        if (typeof isSteerQueueEnabled === 'function' && !isSteerQueueEnabled()) return;
         setPromptDeliveryMode(state.activeSessionId, lane);
         submitPrompt({ deliveryMode: lane });
         focusPrompt();

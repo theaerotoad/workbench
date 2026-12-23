@@ -102,6 +102,15 @@ function prependQueuedPrompts(sessionId, items) {
     queue.unshift(...pending);
 }
 
+// Opt-in gate for the steer/queue controls (Settings > Workspace >
+// "Enable LLM steering and message queuing", default off). Off = plain
+// composer: no lane buttons, no tray, no modal, and the primary button
+// becomes the stop button while running.
+function isSteerQueueEnabled() {
+    try {
+        return typeof AppConfig !== 'undefined' && AppConfig.get('steer-queue-enabled', 'false') === 'true';
+    } catch (_) { return false; }
+}
 function setPromptDeliveryMode(sessionId, mode) {
     sessionControlState().promptDeliveryMode[sessionId] = mode === 'steer' ? 'steer' : 'queue';
     if (sessionId === state.activeSessionId && typeof window.updatePromptSendButton === 'function') {
@@ -116,6 +125,8 @@ function getPromptDeliveryMode(sessionId) {
 
 function resolveComposerDelivery({ running, requestedMode, selectedMode }) {
     if (!running) return 'send';
+    // Off: never queue or steer, regardless of the selected lane.
+    if (!isSteerQueueEnabled()) return 'send';
     const mode = requestedMode === 'steer' || requestedMode === 'queue' ? requestedMode : selectedMode;
     return mode === 'steer' ? 'steer' : 'queue';
 }
@@ -424,6 +435,7 @@ window.sessionControls = {
     prependSteerRequests,
     deferSteerRequestsToQueue,
     hasPendingControlInput,
+    isSteerQueueEnabled,
     clearSessionControls,
     clearAllSessionControls,
     isSafeSteeringBoundary,
@@ -456,6 +468,7 @@ Object.assign(window, {
     prependSteerRequests,
     deferSteerRequestsToQueue,
     hasPendingControlInput,
+    isSteerQueueEnabled,
     clearSessionControls,
     clearAllSessionControls,
     isSafeSteeringBoundary,

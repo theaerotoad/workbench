@@ -151,6 +151,7 @@ class TestTransientStateAndCleanup(unittest.TestCase):
         controls = read("unpacked/js/modules/session_controls.js")
         export_block = controls.split("Object.assign(window, {", 1)[1].split("});", 1)[0]
         for name in (
+            "isSteerQueueEnabled",
             "getQueuedPrompts", "getSteerRequests", "enqueueQueuedPrompt",
             "dequeueQueuedPrompt", "cancelQueuedPrompt", "cancelSteerRequest",
             "prependQueuedPrompts", "prependSteerRequests", "setPromptDeliveryMode",
@@ -174,6 +175,32 @@ class TestTransientStateAndCleanup(unittest.TestCase):
         self.assertIn("window.releasePauseWaiters(runGen)", runner)
         chat = read("unpacked/js/modules/chat_input.js")
         self.assertIn("window.releasePauseWaiters(gen)", chat)
+
+    def test_steer_queue_opt_in_gate(self):
+        controls = read("unpacked/js/modules/session_controls.js")
+        self.assertIn("function isSteerQueueEnabled()", controls)
+        self.assertIn("AppConfig.get('steer-queue-enabled', 'false') === 'true'", controls)
+        resolve_fn = controls.split("function resolveComposerDelivery", 1)[1].split("function enqueueSteerRequest", 1)[0]
+        self.assertIn("if (!isSteerQueueEnabled()) return 'send';", resolve_fn)
+        modes = read("unpacked/js/modules/prompt_modes.js")
+        self.assertIn("if (typeof isSteerQueueEnabled === 'function' && !isSteerQueueEnabled())", modes)
+        # Off + running: primary button becomes the stop button.
+        self.assertIn("promptSymbol.innerHTML = '<span class=\"icon\">stop</span>';", modes)
+        self.assertIn("if (stop) stop.style.display = (running && enabled)", modes)
+        ui = read("unpacked/js/ui_chat.js")
+        self.assertIn("abortGeneration({ toast: 'Generation stopped' });", ui)
+        modal = read("unpacked/js/modules/pending_messages.js")
+        self.assertIn("if (typeof isSteerQueueEnabled === 'function' && !isSteerQueueEnabled()) return;", modal)
+        # Settings switch exists in the first (Workspace) tab, wired, default off.
+        template = read("unpacked/index.template.html")
+        self.assertIn('id="settings-steer-queue-enabled"', template)
+        self.assertIn('Enable LLM steering and message queuing', template)
+        self.assertLess(template.index('id="settings-pane-workspace"'),
+                        template.index('id="settings-steer-queue-enabled"'))
+        dialogs = read("unpacked/js/modules/ui_dialogs.js")
+        self.assertIn("initDuoSwitch('settings-steer-queue-enabled'", dialogs)
+        self.assertIn("AppConfig.get('steer-queue-enabled', 'false') === 'true'", dialogs)
+        self.assertIn("AppConfig.set('steer-queue-enabled'", dialogs)
 
     def test_managing_pending_pauses_by_default(self):
         modal = read("unpacked/js/modules/pending_messages.js")
