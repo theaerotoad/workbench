@@ -51,7 +51,7 @@ class TestComposerWiring(unittest.TestCase):
         self.assertIn("'Queue follow-up'", modes)
         self.assertIn("'Steer now'", modes)
         self.assertNotIn("getElementById('prompt-deliver')", modes)
-        self.assertIn("promptSymbol.innerHTML = '<span class=\"icon\">&gt;</span>'", modes)
+        self.assertIn("promptSymbol.innerHTML = '<span class=\"icon\">chevron_right</span>'", modes)
         self.assertIn("document.getElementById('btn-steer')", modes)
         self.assertIn("document.getElementById('btn-queue')", modes)
         self.assertIn("function renderPendingTray()", modes)
@@ -212,10 +212,15 @@ class TestTransientStateAndCleanup(unittest.TestCase):
         close_fn = modal.split("function closePendingMessagesModal()", 1)[1].split("function _bindModal()", 1)[0]
         self.assertNotIn("setRunPaused", close_fn)
 
-    def test_submit_arrow_nudged_up(self):
+    def test_submit_arrow_not_nudged(self):
+        # The send glyph is the chevron_right Material Symbols ligature, which
+        # is drawn centered in its em box (unlike the old literal `>` text
+        # glyph). A translate nudge therefore made it look off-center, so
+        # the rule must carry no transform.
         css = read("unpacked/styles/prompt.css")
         rule = css.split("#prompt-symbol .icon {", 1)[1].split("}", 1)[0]
-        self.assertIn("transform: translate(-2px, -2px)", rule)
+        self.assertNotIn("translate(", rule)
+        self.assertIn("transform: none", rule)
 
     def test_session_switch_and_destruction_refresh_or_clear_controls(self):
         # renderQueuedPromptBanner is a legacy alias delegating to the tray.

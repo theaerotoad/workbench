@@ -147,9 +147,12 @@
 .status-token-metric {
     display: inline-flex; align-items: center; gap: 6px;
     background: transparent; border: none;
+    /* Match the Model selector (#model-select-btn / .msb-name): 11px
+       var(--font-ui), weight 600, --fg — the 500/dim version read as
+       smaller and dimmer than the model name beside it. */
     border-radius: 6px; padding: 4px 8px; font-size: 11px;
-    font-weight: 500; font-family: var(--font-ui);
-    color: var(--dim); cursor: default;
+    font-weight: 600; font-family: var(--font-ui);
+    color: var(--fg); cursor: default;
     transition: background 0.15s, color 0.15s;
     flex-shrink: 0; user-select: none;
 }
@@ -489,10 +492,11 @@
 #prompt-symbol.lane-queue { background: var(--blue, var(--primary)); }
 #prompt-symbol .icon {
     display: inline-flex; align-items: center; justify-content: center;
-    font-size: 20px; font-weight: 700; line-height: 1;
-    /* The > glyph sits low and right of its em box; nudge it up and left
-       so it reads centered in the square button. */
-    transform: translate(-2px, -2px);
+    font-size: 20px; font-weight: 400; line-height: 1;
+    /* No transform nudge: `chevron_right` (a Material Symbols ligature,
+       like `stop`) is drawn centered in its em box, so nudging it made
+       it look off-center. The old literal `>` text glyph was not. */
+    transform: none; text-align: center; box-sizing: border-box;
 }
 
 @media (max-width: 768px) {

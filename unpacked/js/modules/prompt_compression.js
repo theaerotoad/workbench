@@ -74,17 +74,17 @@ window.buildCompressionRunningHTML = buildCompressionRunningHTML;
 // --- buildContextFillIcon.js ---
 function buildContextFillIcon(pct) {
     const clamped = Math.max(0, Math.min(1, pct));
-    const r = 5;
-    const c = 6;
+    const r = 7;
+    const c = 8;
     const circumference = 2 * Math.PI * r;
     const dashOffset = circumference * (1 - clamped);
     let ringColor = 'var(--dim)';
     if (clamped >= 0.9) ringColor = 'var(--red)';
     else if (clamped >= 0.7) ringColor = 'var(--yellow)';
     return `
-        <svg width="12" height="12" viewBox="0 0 12 12" style="flex-shrink:0; transform:rotate(-90deg);">
-            <circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="var(--border-highlight)" stroke-width="2"></circle>
-            <circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${ringColor}" stroke-width="2"
+        <svg width="16" height="16" viewBox="0 0 16 16" style="flex-shrink:0; transform:rotate(-90deg);">
+            <circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="var(--border-highlight)" stroke-width="2.5"></circle>
+            <circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${ringColor}" stroke-width="2.5"
                 stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}"
                 stroke-linecap="round" style="transition: stroke-dashoffset 0.2s ease, stroke 0.2s ease;"></circle>
         </svg>

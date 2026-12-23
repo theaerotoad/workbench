@@ -58,7 +58,10 @@ html.theme-light {
     --dim: #717182;
     /* Light-mode values for the tokens added above (no existing values changed). */
     --bg: #ffffff;
-    --bg-card: #ffffff;
+    /* #f4f4f7 (== --bg-input), not #ffffff: dark/medium set --bg-card one tier
+       above --bg-main so raised surfaces (e.g. the ASK/PLAN/CODE group) read
+       as a subtle backing; #ffffff here made them vanish on the white page. */
+    --bg-card: #f4f4f7;
     --accent: #56b6c2;
     --accent-rgb: 86,182,194;
     --accent-2: #56b6c2;
@@ -579,8 +582,11 @@ html.no-fsa #no-folder-btn-label::after { content: " (not supported in this brow
 .status-token-metric {
     display: inline-flex; align-items: center; gap: 6px;
     background: transparent; border: none;
+    /* Keep in step with prompt.css / modern-theme.css (which override this
+       on size/padding): var(--font-ui), weight 600, --fg — same as the
+       Model selector's name. */
     border-radius: 3px; padding: 1px 8px; font-size: 11px;
-    font-weight: 600; font-family: var(--font-mono);
+    font-weight: 600; font-family: var(--font-ui); color: var(--fg);
     cursor: default; transition: all 0.15s ease;
 }
 

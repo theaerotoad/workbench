@@ -336,7 +336,7 @@ transition:transform .15s,background .15s}
 #statusbar{display:none}
 #status-model{display:none!important}
 .status-badge{border-radius:3px;padding:2px 6px}
-.status-token-metric{border-radius:6px;background:transparent;border:none;padding:4px 8px;font-size:11px;font-family:var(--font-ui);color:var(--dim);display:inline-flex;align-items:center;gap:6px}
+.status-token-metric{border-radius:6px;background:transparent;border:none;padding:4px 8px;font-size:11px;font-family:var(--font-ui);font-weight:600;color:var(--fg);display:inline-flex;align-items:center;gap:6px}
 .status-token-metric:hover{background:var(--bg-hover,#1f222d);color:var(--fg)}
 #prompt-bar{background:transparent;border-top:none;padding:0}
 #prompt-composer-card{background:var(--bg-card,#181a22);border:1px solid var(--border);border-radius:12px;padding:6px 10px 4px;transition:border-color .2s,box-shadow .2s}
@@ -447,6 +447,11 @@ html.theme-light {
  --bg-canvas: #f0f0f4;
  --bg-main: #ffffff;
  --bg-win-title: transparent;
+ /* Dark/medium define --bg-card so the .mode-segmented-group (ASK/PLAN/CODE)
+    gets a subtly darker backing than the page; light never did, so it fell
+    back to #ffffff and vanished. #f4f4f7 (== --bg-input) restores the same
+    one-step-darker relationship. */
+ --bg-card: #f4f4f7;
  --bg-panel: #f7f7f9;
  --bg-dock: #ffffff;
  --bg-input: #f4f4f7;
@@ -675,7 +680,7 @@ html.theme-light .settings-field-row input[type="text"], html.theme-light .setti
 html.theme-light #prompt-composer-card { background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
 html.theme-light #bottom-dock-area { background: transparent; box-shadow: none; }
 html.theme-light #prompt-composer-card { background: #ffffff; border-color: rgba(0,0,0,0.12); box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
-html.theme-light .mode-segmented-group { background: #ffffff; border: none; }
+html.theme-light .mode-segmented-group { background: var(--bg-card); border: none; }
 html.theme-light .mode-tab-btn[data-mode="plan"]{background:transparent;box-shadow:none}
 html.theme-light .mode-tab-btn[data-mode="plan"]:hover{color:#ea580c;background:transparent;box-shadow:none}
 html.theme-light .mode-tab-btn.active[data-mode="plan"]{border-color:#ea580c;color:#ea580c;background:transparent;box-shadow:none}
@@ -685,7 +690,7 @@ html.theme-light .mode-tab-btn.active[data-mode="ask"]{border-color:#2563eb;colo
 html.theme-light .mode-tab-btn[data-mode="code"]{background:transparent;box-shadow:none}
 html.theme-light .mode-tab-btn[data-mode="code"]:hover{color:#16a34a;background:transparent;box-shadow:none}
 html.theme-light .mode-tab-btn.active[data-mode="code"]{border-color:#16a34a;color:#16a34a;background:transparent;box-shadow:none}
-html.theme-light .status-token-metric { background: transparent; border: none; color: var(--dim); }
+html.theme-light .status-token-metric { background: transparent; border: none; color: var(--fg); }
 html.theme-light .status-token-metric:hover { background: rgba(0,0,0,0.04); color: var(--fg); }
 html.theme-light #model-select-btn { background: transparent; border: none; }
 html.theme-light #effort-select-btn { background: transparent; border: none; }

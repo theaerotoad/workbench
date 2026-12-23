@@ -742,7 +742,7 @@ function updatePromptSendButton() {
     } else {
         promptSymbol.className = cfg.symbolClass + (running ? (isSteer ? ' lane-steer' : ' lane-queue') : '');
         promptSymbol.disabled = false;
-        promptSymbol.innerHTML = '<span class="icon">&gt;</span>';
+        promptSymbol.innerHTML = '<span class="icon">chevron_right</span>';
         promptSymbol.title = running
             ? `${intentLabel} (Ctrl/Cmd+Enter)`
             : 'Send prompt (Ctrl/Cmd+Enter)';

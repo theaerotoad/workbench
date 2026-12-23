@@ -29,6 +29,17 @@ body.landing-no-welcome #welcomePanel { display: none; }
 #no-folder-overlay.hidden { visibility: hidden; }
 #no-folder-overlay:not(.hidden) { visibility: visible; }
 
+/* The landing overlay is z-index 50 (base.css), but the split-view resizer
+   is z-index 60 and the sidebar resizer is z-index 50 with a centered
+   .resize-grip pill — so when split-view is persisted on, the split
+   resizer (and its grip) renders THROUGH the landing page, looking like
+   a stray gray bar floating in the middle of the recent-cards column.
+   Neither divider resizes anything while the start screen is up, so hide
+   both for as long as the overlay is visible. Mirrors the :has() guards
+   in sidebar.css:52. */
+body:has(#no-folder-overlay:not(.hidden)) #split-resizer,
+body:has(#no-folder-overlay:not(.hidden)) #sidebar-resizer { display: none !important; }
+
 /* ---- shared bits --------------------------------------------------------- */
 .landing-max { width: 100%; max-width: 692px; margin: 0 auto; }
 .landing-eyebrow {
