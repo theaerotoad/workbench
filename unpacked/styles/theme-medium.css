@@ -206,6 +206,7 @@ html.theme-medium #model-select-dropdown,html.theme-medium #effort-select-dropdo
 html.theme-medium #model-picker-dropdown,html.theme-medium #tool-model-dropdown,
 html.theme-medium #explorer-context-menu,html.theme-medium #autocomplete-popup,
 html.theme-medium .attach-menu,html.theme-medium #tabs-overflow-menu{background:rgba(96,86,72,.98)}
+html.theme-medium .prompt-rail-tick .tick-label{background:rgba(96,86,72,.98)}
                                                                                  /* :364-367, settings.css:238.
     dark uses rgba(21,21,23,.98) — a near-opaque RAISED panel. rgb(96,86,72) is
     --bg-card; the alpha is kept below 1 so a backdrop-filter behind a modal

@@ -69,6 +69,8 @@ let _permCtrlDown = false;
 let _permHoverBtn = null;
 let _railRaf = null;
 let _railWrapCount = -1;
+let _railFadeTimer = 0;
+let _railDragging = false;
 let _settleRaf = 0;
 let _sharedToolErrorTip = null;
 let _spPressOrigin = null;
@@ -199,7 +201,7 @@ window.wsMutationEpoch = wsMutationEpoch;
 window.wsUploadTargetDir = wsUploadTargetDir;
 
 export {
-    state, _cp1252Rev, _crcTable, _gutterDecorationIds, _gutterDiffEditor, _gutterDiffHost, _gutterDiffTimer, _lastAutoSync, _lastTermScrollTop, _mmSelectedIdx, _modelPickerState, _modelPickerWidget, _modelSelectState, _effortSelectState, _modelsEndpointCache, _pendingDeleteMsgId, _pendingEditMsgId, _pendingEditRevertIds, _pendingEditRevert, _pendingEditText, _permCtrlDown, _permHoverBtn, _railRaf, _railWrapCount, _settleRaf, _sharedToolErrorTip, _spPressOrigin, _toolModelPicker, accentSwatchesBuilt, acMatches, acSelectedIdx, attachmentIdCounter, currentPendingTool, deletedSessionIds, dynamicModes, explorerAnchor, explorerDeleteBusy, explorerSelectionCleared, explorerSelection, fIdx, frames, githubLocalShaCache, gitignoreCache, graphBadgeLabelMap, imgPanX, imgPanY, imgZoom, isSidebarCollapsed, jumpBtn, collapseAllBtn, EXPANDED_COLLAPSIBLE_SELECTOR, monacoDiffEditor, monacoEditor, monacoModels, newToolActivePane, newToolBrowseFetchedAt, newToolBrowseFiles, newToolBrowseSelected, newToolDroppedSource, newToolNameAutoFilled, pastedImageCounter, pastedTextCounter, pendingUIQueue, permQueue, programmaticScroll, promptRailTicks, railObserver, registry, resizing, rootHandle, savedSidebarWidth, searchDebounceTimer, sessionRunTickInterval, sniffCache, syncQueuedJob, syncWorkspaceChain, toolRegistry, toolWorkerPools, toolWorkerPending, toolWorkerRunId, wsMutationEpoch, wsUploadTargetDir
+    state, _cp1252Rev, _crcTable, _gutterDecorationIds, _gutterDiffEditor, _gutterDiffHost, _gutterDiffTimer, _lastAutoSync, _lastTermScrollTop, _mmSelectedIdx, _modelPickerState, _modelPickerWidget, _modelSelectState, _effortSelectState, _modelsEndpointCache, _pendingDeleteMsgId, _pendingEditMsgId, _pendingEditRevertIds, _pendingEditRevert, _pendingEditText, _permCtrlDown, _permHoverBtn, _railRaf, _railWrapCount, _railFadeTimer, _railDragging, _settleRaf, _sharedToolErrorTip, _spPressOrigin, _toolModelPicker, accentSwatchesBuilt, acMatches, acSelectedIdx, attachmentIdCounter, currentPendingTool, deletedSessionIds, dynamicModes, explorerAnchor, explorerDeleteBusy, explorerSelectionCleared, explorerSelection, fIdx, frames, githubLocalShaCache, gitignoreCache, graphBadgeLabelMap, imgPanX, imgPanY, imgZoom, isSidebarCollapsed, jumpBtn, collapseAllBtn, EXPANDED_COLLAPSIBLE_SELECTOR, monacoDiffEditor, monacoEditor, monacoModels, newToolActivePane, newToolBrowseFetchedAt, newToolBrowseFiles, newToolBrowseSelected, newToolDroppedSource, newToolNameAutoFilled, pastedImageCounter, pastedTextCounter, pendingUIQueue, permQueue, programmaticScroll, promptRailTicks, railObserver, registry, resizing, rootHandle, savedSidebarWidth, searchDebounceTimer, sessionRunTickInterval, sniffCache, syncQueuedJob, syncWorkspaceChain, toolRegistry, toolWorkerPools, toolWorkerPending, toolWorkerRunId, wsMutationEpoch, wsUploadTargetDir
 };
 
 window.state = state;
@@ -226,6 +228,8 @@ window._permCtrlDown = _permCtrlDown;
 window._permHoverBtn = _permHoverBtn;
 window._railRaf = _railRaf;
 window._railWrapCount = _railWrapCount;
+window._railFadeTimer = _railFadeTimer;
+window._railDragging = _railDragging;
 window._settleRaf = _settleRaf;
 window._sharedToolErrorTip = _sharedToolErrorTip;
 window._spPressOrigin = _spPressOrigin;

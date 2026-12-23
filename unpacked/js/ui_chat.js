@@ -292,6 +292,11 @@ if (term) {
     _railWrapCount = term.querySelectorAll('.chat-prompt-wrap').length;
     rebuildPromptRailTicks();
     updatePromptRail();
+    initPromptRailDrag();
+    promptRail.addEventListener('pointerenter', () => setPromptRailVisible(true));
+    promptRail.addEventListener('pointerleave', () => {
+        if (!_railDragging) setPromptRailVisible(false, { scheduleFade: false });
+    });
 }
 
 document.getElementById('prompt-bar').addEventListener('click', (e) => {

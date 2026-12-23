@@ -137,6 +137,12 @@ window.persistChatHTML = persistChatHTML;
 function rebuildPromptRailTicks() {
     promptRailTicks.forEach(t => t.remove());
     promptRailTicks = [];
+    // The rail's thumb lives in the DOM independent of tick rebuilds.
+    if (!promptRail.querySelector('.prompt-rail-thumb')) {
+        const thumb = document.createElement('div');
+        thumb.className = 'prompt-rail-thumb';
+        promptRail.appendChild(thumb);
+    }
     const wraps = term.querySelectorAll('.chat-prompt-wrap');
     wraps.forEach(wrap => {
         const tick = document.createElement('div');
@@ -375,6 +381,124 @@ function stopSpinner(sessionId) {
 window.stopSpinner = stopSpinner;
 // --- AST_EXPORTS_END ---
 
+// --- layoutPromptRailTicks.js ---
+// Blends two rail mappings for every tick, so all ticks stay on screen at
+// any scroll position: an even split across the rail (easy to scan/count,
+// like the original) and a position proportional to the message's place in
+// the *whole* scrollable chat (scrollHeight) — the gap between two dots
+// still hints at how much content, usually the assistant reply, lies
+// between those user messages. PROPORTIONAL_WEIGHT 0.5 = halfway between
+// the even slot and the proportional position; 0 = pure even, 1 = pure
+// proportional. A min-gap pass only compresses positions when a thread is
+// so dense the blend would overlap dots.
+const PROPORTIONAL_WEIGHT = 0.5;
+function layoutPromptRailTicks(wraps, termRect) {
+    const railH = promptRail.clientHeight;
+    const scrollH = Math.max(term.scrollHeight, term.clientHeight, 1);
+    if (!railH || !promptRailTicks.length) return;
+    const tickH = promptRailTicks[0].offsetHeight || 24;
+    const minGap = 18; // dot-to-dot, well under the old 24+16 flex spacing
+    const half = tickH / 2;
+    const lo = half, hi = Math.max(lo, railH - half);
+    const n = wraps.length;
+    // The thumb spans the visible window of the whole chat, so ticks inside
+    // it are "in view" (accent) and those outside are dimmer notches.
+    const viewFrac = Math.min(term.clientHeight / scrollH, 1);
+    const viewStart = (term.scrollTop / scrollH) * railH;
+    const viewEnd = viewStart + viewFrac * railH;
+    const placed = []; // {i, y} in document order
+    wraps.forEach((wrap, i) => {
+        const r = wrap.getBoundingClientRect();
+        // Convert viewport-relative rect to a document-relative offset.
+        const docCenter = term.scrollTop + (r.top - termRect.top) + r.height / 2;
+        const frac = Math.min(Math.max(docCenter / scrollH, 0), 1);
+        const propY = frac * railH;
+        // Even split: first tick at lo, last at hi, evenly in between.
+        const evenY = n > 1 ? lo + (hi - lo) * (i / (n - 1)) : propY;
+        const y = Math.min(Math.max(evenY + (propY - evenY) * PROPORTIONAL_WEIGHT, lo), hi);
+        placed.push({ i, y });
+        if (promptRailTicks[i]) {
+            promptRailTicks[i].style.visibility = '';
+            promptRailTicks[i].classList.toggle('in-view', y >= viewStart && y <= viewEnd);
+        }
+    });
+    // Push apart top-down, then clamp bottom-up so the last tick stays in view.
+    for (let k = 1; k < placed.length; k++) {
+        placed[k].y = Math.max(placed[k].y, placed[k - 1].y + minGap);
+    }
+    // The bottom-up pass never touches the last tick, so clamp it first.
+    if (placed.length) placed[placed.length - 1].y = Math.min(placed[placed.length - 1].y, hi);
+    for (let k = placed.length - 2; k >= 0; k--) {
+        placed[k].y = Math.min(placed[k].y, placed[k + 1].y - minGap);
+    }
+    placed.forEach(({ i, y }) => {
+        const tick = promptRailTicks[i];
+        if (tick) tick.style.top = y + 'px';
+    });
+    // Thumb: same visible-window mapping as the ticks' in-view test.
+    const thumb = promptRail.querySelector('.prompt-rail-thumb');
+    if (thumb) {
+        thumb.style.top = viewStart + 'px';
+        thumb.style.height = Math.max(viewFrac * railH, 28) + 'px';
+        thumb.style.display = scrollH > term.clientHeight + 1 ? '' : 'none';
+    }
+    return { viewStart, viewEnd };
+}
+
+// --- AST_EXPORTS_START ---
+window.layoutPromptRailTicks = layoutPromptRailTicks;
+// --- AST_EXPORTS_END ---
+
+// --- promptRailVisibility.js ---
+// The rail only shows while scrolling, dragging the thumb, or hovering it;
+// idle it fades out so the chat edge stays clean.
+function setPromptRailVisible(visible, { scheduleFade = true } = {}) {
+    promptRail.classList.toggle('visible', visible);
+    clearTimeout(_railFadeTimer);
+    if (visible && scheduleFade && !_railDragging) {
+        _railFadeTimer = setTimeout(() => setPromptRailVisible(false, { scheduleFade: false }), 1500);
+    }
+}
+function initPromptRailDrag() {
+    const thumb = promptRail.querySelector('.prompt-rail-thumb');
+    if (!thumb || thumb.dataset.dragInit) return;
+    thumb.dataset.dragInit = '1';
+    thumb.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        _railDragging = true;
+        thumb.setPointerCapture(e.pointerId);
+        promptRail.classList.add('visible');
+        clearTimeout(_railFadeTimer);
+        const railRect = promptRail.getBoundingClientRect();
+        const thumbH = thumb.offsetHeight;
+        const startY = e.clientY;
+        const startTop = thumb.offsetTop;
+        const scrollH = Math.max(term.scrollHeight, term.clientHeight, 1);
+        const maxScroll = Math.max(scrollH - term.clientHeight, 1);
+        const move = (ev) => {
+            const dy = ev.clientY - startY;
+            const frac = Math.min(Math.max((startTop + dy) / railRect.height, 0), 1);
+            term.scrollTop = frac * maxScroll;
+        };
+        const up = () => {
+            _railDragging = false;
+            thumb.removeEventListener('pointermove', move);
+            thumb.removeEventListener('pointerup', up);
+            thumb.removeEventListener('pointercancel', up);
+            // Stay visible while the pointer rests over the rail; the
+            // pointerleave handler in ui_chat.js fades it once it leaves.
+        };
+        thumb.addEventListener('pointermove', move);
+        thumb.addEventListener('pointerup', up);
+        thumb.addEventListener('pointercancel', up);
+    });
+}
+
+// --- AST_EXPORTS_START ---
+window.setPromptRailVisible = setPromptRailVisible;
+window.initPromptRailDrag = initPromptRailDrag;
+// --- AST_EXPORTS_END ---
+
 // --- updatePromptRail.js ---
 // Highlights the tick nearest the viewport center, measured to each message's vertical center so tall messages win.
 function updatePromptRail() {
@@ -383,6 +507,7 @@ function updatePromptRail() {
     const termRect = term.getBoundingClientRect();
     const viewTop = termRect.top;
     const viewBottom = termRect.bottom;
+    layoutPromptRailTicks(wraps, termRect);
     // Reference line sweeps from the top edge (scrolled to top) to the bottom
     // edge (scrolled to bottom), so the first/last tick win at the extremes
     // and the center tick wins in between.
@@ -410,6 +535,7 @@ function updatePromptRail() {
     promptRailTicks.forEach((tick, i) => {
         tick.classList.toggle('near', i === best);
     });
+    setPromptRailVisible(true);
 }
 
 // --- AST_EXPORTS_START ---

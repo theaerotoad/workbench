@@ -45,44 +45,75 @@
 }
 .collapse-all-btn:hover { background: var(--bg-input); transform: translateY(-1px); }
 
-/* Prompt Rail (Scroll Gutter) */
+/* Prompt Rail — custom scrollbar overlay for #chat.
+   The native scrollbar is hidden (see #chat below); this rail replaces it:
+   a thumb spanning the visible window, with one notch per past user message.
+   The whole rail fades in on scroll / hover / thumb-drag, and fades out
+   when idle, so the chat edge stays clean. */
+#chat {
+    scrollbar-width: none; /* Firefox */
+}
+#chat::-webkit-scrollbar { display: none; /* WebKit / Chromium */ }
 .prompt-rail {
     position: absolute;
     top: 0;
     right: 2px;
-    width: 18px;
+    width: 14px;
     height: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 16px;
+    /* Ticks are absolutely positioned by layoutPromptRailTicks(); no flex flow. */
     pointer-events: none;
     z-index: 10;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.15s ease, visibility 0.15s ease;
 }
+.prompt-rail.visible {
+    opacity: 1;
+    visibility: visible;
+}
+.prompt-rail.visible .prompt-rail-tick,
+.prompt-rail.visible .prompt-rail-thumb {
+    pointer-events: auto;
+}
+.prompt-rail-thumb {
+    position: absolute;
+    left: 2px;
+    width: 6px;
+    border-radius: 3px;
+    background: var(--border);
+    cursor: grab;
+    pointer-events: none; /* enabled only while .visible */
+    transition: background 0.15s ease;
+    touch-action: none;
+}
+.prompt-rail-thumb:hover { background: var(--border-highlight); }
+.prompt-rail-thumb:active { cursor: grabbing; background: var(--primary); }
 .prompt-rail-tick {
-    position: relative;
+    position: absolute;
+    left: 0;
     width: 100%;
     height: 24px;
-    margin-right: 16px;
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    pointer-events: auto;
-    flex-shrink: 0;
+    pointer-events: none; /* enabled only while .visible */
+    transform: translateY(-50%);
 }
 .prompt-rail-tick .tick-dot {
     width: 4px;
     height: 4px;
     border-radius: 50%;
     background: var(--dim);
-    transition: background 0.15s ease, transform 0.15s ease;
+    opacity: 0.55;
+    transition: background 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
 }
+.prompt-rail-tick.in-view .tick-dot { opacity: 1; }
 .prompt-rail-tick:hover .tick-dot,
 .prompt-rail-tick.near .tick-dot {
     background: var(--primary);
     transform: scale(1.6);
+    opacity: 1;
 }
 .prompt-rail-tick .tick-label {
     position: absolute;
@@ -98,14 +129,16 @@
     background: var(--bg-panel);
     border: 1px solid var(--border-highlight);
     padding: 3px 8px;
-    border-radius: 3px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.6);
+    border-radius: 4px;
+    /* Same popup shadow as model picker / sessions popover (prompt.css:588, dialogs.css:119). */
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     opacity: 0;
     visibility: hidden;
     transition: opacity 0.12s ease, visibility 0.12s ease;
     pointer-events: none;
 }
-.prompt-rail-tick:hover .tick-label {
+.prompt-rail-tick:hover .tick-label,
+.prompt-rail-tick.near .tick-label {
     opacity: 1;
     visibility: visible;
 }
