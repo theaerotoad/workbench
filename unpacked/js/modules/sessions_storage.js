@@ -531,7 +531,9 @@ window.moveSessionSelection = moveSessionSelection;
 
 // --- restoreActiveSessionContent.js ---
 async function restoreActiveSessionContent() {
-    const current = state.sessions[state.activeSessionId];
+    const sessionId = state.activeSessionId;
+    const current = state.sessions[sessionId];
+    if (typeof window.renderQueuedPromptBanner === 'function') window.renderQueuedPromptBanner();
     if (!current) {
         state.messages = [];
         state.linesAdded = 0;
@@ -553,14 +555,15 @@ async function restoreActiveSessionContent() {
     state.lastTokenUsage = current.lastTokenUsage || null;
     updateTokenStatus(state.lastTokenUsage);
 
-    const gen = getGenState(state.activeSessionId);
+    const gen = getGenState(sessionId);
     gen.hasNewContent = false;
     if (typeof current.postCompressTokenOverride === 'number') {
         gen.postCompressTokenOverride = current.postCompressTokenOverride;
     }
 
-    await loadCheckpointForSession(state.activeSessionId);
-    restoreSessionAttachments(state.activeSessionId);
+    await loadCheckpointForSession(sessionId);
+    if (state.activeSessionId !== sessionId) return;
+    restoreSessionAttachments(sessionId);
 
     if (current.chatHTML) {
         term.innerHTML = current.chatHTML;
@@ -624,9 +627,20 @@ async function restoreActiveSessionContent() {
     try {
         await switchTab('chat');
     } catch(e) {
+        if (state.activeSessionId !== sessionId) return;
         state.openTabs = ['chat'];
         state.tabViewModes = {};
         await switchTab('chat');
+    }
+    // Background queues are deliberately held until their session is active.
+    // The restored transcript, composer, and attachment registry now belong to
+    // this session, so it is safe to start exactly one queued turn. A late
+    // restore must never drain a different, newly active session.
+    if (state.activeSessionId === sessionId && typeof window.drainQueuedPrompt === 'function') {
+        Promise.resolve(window.drainQueuedPrompt(sessionId)).catch(error => {
+            console.warn('Queued turn failed after session restore:', error);
+            if (state.activeSessionId === sessionId) renderQueuedPromptBanner();
+        });
     }
 }
 

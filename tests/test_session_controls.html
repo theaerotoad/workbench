@@ -1,0 +1,152 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Session controls tests</title>
+<style>body{font:14px monospace;padding:20px} .pass{color:green}.fail{color:#b00020}</style>
+<div id="results"></div>
+<script type="module">
+const results = document.getElementById('results');
+let failures = 0;
+function test(name, fn) {
+    try { fn(); results.insertAdjacentHTML('beforeend', `<div class="pass">PASS ${name}</div>`); }
+    catch (error) { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">FAIL ${name}: ${error.message}</div>`); }
+}
+function assert(condition, message) { if (!condition) throw new Error(message || 'assertion failed'); }
+function equal(actual, expected, message) { assert(JSON.stringify(actual) === JSON.stringify(expected), `${message || 'not equal'}: ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`); }
+
+window.state = {
+    activeSessionId: 'a',
+    queuedPrompts: {}, steerRequests: {}, promptDeliveryMode: {},
+    sessions: {
+        a: { _gen: { isRunning: true, runSeq: 7, steerQueue: [], steerRequested: false, steerSequence: 0, steerRunSeq: 0 } },
+        b: { _gen: { isRunning: true, runSeq: 3, steerQueue: [], steerRequested: false, steerSequence: 0, steerRunSeq: 0 } }
+    }
+};
+window.getGenState = id => window.state.sessions[id]._gen;
+import('../unpacked/js/modules/session_controls.js').then(() => {
+const c = window.sessionControls;
+c.clearAllSessionControls();
+
+test('FIFO queue preserves multiple items and attachment snapshots', () => {
+    c.clearSessionControls('a');
+    const first = c.enqueueQueuedPrompt('a', 'first', [{ type: 'file', filepath: 'a.txt' }]);
+    const second = c.enqueueQueuedPrompt('a', 'second', []);
+    equal(c.getQueuedPrompts('a').map(x => x.text), ['first', 'second']);
+    equal(first.attachedReferences[0].filepath, 'a.txt');
+    equal(c.dequeueQueuedPrompt('a').id, first.id);
+    equal(c.dequeueQueuedPrompt('a').id, second.id);
+    equal(c.dequeueQueuedPrompt('a'), null);
+});
+test('per-item cancellation and session isolation', () => {
+    c.clearSessionControls('a'); c.clearSessionControls('b');
+    const a = c.enqueueQueuedPrompt('a', '<img src=x onerror=alert(1)>', []);
+    const b = c.enqueueQueuedPrompt('a', 'remove', []);
+    c.enqueueQueuedPrompt('b', 'other session', []);
+    equal(c.cancelQueuedPrompt('a', b.id).text, 'remove');
+    equal(c.getQueuedPrompts('a').map(x => x.text), ['<img src=x onerror=alert(1)>']);
+    equal(c.getQueuedPrompts('b').length, 1);
+    assert(JSON.stringify(c.getQueuedPrompts('a')).includes('<img src=x onerror=alert(1)>'), 'state preserves text for the renderer to escape');
+});
+test('legacy single queue value migrates without loss', () => {
+    state.queuedPrompts.legacy = { val: 'old', attachedReferences: [] };
+    equal(c.getQueuedPrompts('legacy').map(x => x.text), ['old']);
+});
+test('delivery mode defaults to queue and is session-local', () => {
+    equal(c.getPromptDeliveryMode('a'), 'queue');
+    c.setPromptDeliveryMode('a', 'steer');
+    equal(c.getPromptDeliveryMode('a'), 'steer');
+    equal(c.getPromptDeliveryMode('b'), 'queue');
+    equal(c.resolveComposerDelivery({ running: false, selectedMode: 'steer' }), 'send');
+    equal(c.resolveComposerDelivery({ running: true, selectedMode: 'queue' }), 'queue');
+    equal(c.resolveComposerDelivery({ running: true, selectedMode: 'steer' }), 'steer');
+    equal(c.resolveComposerDelivery({ running: true, requestedMode: 'queue', selectedMode: 'steer' }), 'queue');
+});
+test('steering captures run and is consumed exactly once', () => {
+    c.clearSessionControls('a');
+    const gen = state.sessions.a._gen; gen.runSeq = 7; gen.isRunning = true;
+    const item = c.enqueueSteerRequest('a', 'guidance', []);
+    equal(item.runSeq, 7);
+    equal(c.consumeSteerRequestsForRun('a', 6), []);
+    equal(c.consumeSteerRequestsForRun('a', 7).map(x => x.id), [item.id]);
+    equal(c.consumeSteerRequestsForRun('a', 7), []);
+    equal(c.getSteerRequests('a'), []);
+});
+test('late run cannot consume a newer run request', () => {
+    c.clearSessionControls('a');
+    const gen = state.sessions.a._gen; gen.runSeq = 8; gen.isRunning = true;
+    const item = c.enqueueSteerRequest('a', 'new run', []);
+    gen.runSeq = 9; gen.steerRunSeq = 9;
+    equal(c.consumeSteerRequestsForRun('a', 8), []);
+    equal(c.getSteerRequests('a')[0].id, item.id);
+});
+test('unconsumed steering becomes visible queue in FIFO order', () => {
+    c.clearSessionControls('a');
+    const gen = state.sessions.a._gen; gen.runSeq = 4; gen.isRunning = true;
+    c.enqueueQueuedPrompt('a', 'ordinary', []);
+    c.enqueueSteerRequest('a', 'late guidance', []);
+    c.deferSteerRequestsToQueue('a', 4);
+    equal(c.getQueuedPrompts('a').map(x => x.text), ['ordinary', 'late guidance']);
+    equal(c.getSteerRequests('a'), []);
+});
+test('complete tool block is a safe boundary', () => {
+    const messages = [
+        { role: 'assistant', content: null, tool_calls: [{ id: '1' }, { id: '2' }] },
+        { role: 'tool', tool_call_id: '1', content: 'one' },
+        { role: 'tool', tool_call_id: '2', content: 'two' }
+    ];
+    assert(c.isSafeSteeringBoundary(messages));
+    const prepared = { role: 'user', content: 'steer', preparedPrompt: { html: '<b>steer</b>' } };
+    assert(c.appendSteeringRecords(messages, [prepared]));
+    equal(messages.at(-1).content, 'steer');
+    equal(messages.at(-1).preparedPrompt, undefined);
+    equal(messages.at(-1).runSeq, undefined);
+    equal(messages.at(-1).sessionId, undefined);
+    equal(Object.keys(messages.at(-1)).sort(), ['content', 'deliveryMode', 'id', 'role', 'ts']);
+});
+test('partial or duplicate tool results reject the boundary', () => {
+    const partial = [{ role: 'assistant', tool_calls: [{ id: '1' }, { id: '2' }] }, { role: 'tool', tool_call_id: '1' }];
+    assert(!c.isSafeSteeringBoundary(partial));
+    assert(!c.appendSteeringRecords(partial, [{ role: 'user', content: 'bad' }]));
+    equal(partial.length, 2);
+    const duplicate = [{ role: 'assistant', tool_calls: [{ id: '1' }] }, { role: 'tool', tool_call_id: '1' }, { role: 'tool', tool_call_id: '1' }];
+    assert(!c.isSafeSteeringBoundary(duplicate));
+});
+test('user message before unresolved tool results is rejected', () => {
+    const messages = [{ role: 'assistant', tool_calls: [{ id: '1' }] }, { role: 'user', content: 'bad' }];
+    assert(!c.isSafeSteeringBoundary(messages));
+});
+test('idle stop defers stale steering even after a discarded run sequence', () => {
+    c.clearSessionControls('a');
+    const gen = state.sessions.a._gen;
+    gen.runSeq = 7; gen.isRunning = true;
+    const item = c.enqueueSteerRequest('a', 'stale guidance', []);
+    gen.runSeq = 8; gen.isRunning = false;
+    const deferred = c.deferSteerRequestsToQueue('a', null);
+    equal(deferred.map(x => x.id), [item.id]);
+    equal(c.getQueuedPrompts('a').map(x => x.text), ['stale guidance']);
+    equal(c.getSteerRequests('a'), []);
+});
+test('steer state resynchronizes after cancellation and restoration', () => {
+    c.clearSessionControls('a');
+    const gen = state.sessions.a._gen;
+    gen.runSeq = 7; gen.isRunning = true;
+    const first = c.enqueueSteerRequest('a', 'first', []);
+    const second = c.enqueueSteerRequest('a', 'second', []);
+    c.cancelSteerRequest('a', first.id);
+    equal(gen.steerRequested, true);
+    equal(gen.steerQueue.map(x => x.id), [second.id]);
+    equal(c.consumeSteerRequestsForRun('a', 7).map(x => x.id), [second.id]);
+    equal(gen.steerRequested, false);
+    c.prependSteerRequests('a', [second]);
+    equal(gen.steerQueue.map(x => x.id), [second.id]);
+});
+test('clear discards transient state for only the target session', () => {
+    c.clearSessionControls('a'); c.clearSessionControls('b');
+    c.enqueueQueuedPrompt('a', 'a', []); c.enqueueQueuedPrompt('b', 'b', []);
+    c.clearSessionControls('a');
+    equal(c.getQueuedPrompts('a'), []); equal(c.getQueuedPrompts('b').length, 1);
+});
+results.insertAdjacentHTML('beforeend', `<h2 id="summary">${failures ? `${failures} failure(s)` : 'All tests passed'}</h2>`);
+window.testResults = { failures, done: true };
+}).catch(error => { failures++; outError(error); });
+function outError(error) { results.insertAdjacentHTML('beforeend', `<div class="fail">Harness error: ${error.message}</div>`); window.testResults = { failures, done: true }; }
+</script>

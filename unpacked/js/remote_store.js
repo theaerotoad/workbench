@@ -2021,6 +2021,7 @@ async function remoteReloadSessions() {
     }
     _pendingReloadSessions = false;
     try {
+        clearAllSessionControls();
         state.sessions = {};
         if (typeof window.selectInitialSession === 'function') {
             await window.selectInitialSession();

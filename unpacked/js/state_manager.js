@@ -4,6 +4,7 @@ const state = {
     promptHistory: [],
     historyIdx: -1,
     promptDirty: false,
+    composerRevision: 0,
     activeController: null,
     isRunning: false,
     retryStatusActive: false,
@@ -38,7 +39,11 @@ const state = {
     sessionIds: null,
     sessionMeta: null,
     _lastSavedIndex: null,
-    queuedPrompts: {}
+    // Transient composer controls, keyed by session id. These are deliberately
+    // kept out of session records and provider messages.
+    queuedPrompts: {},
+    steerRequests: {},
+    promptDeliveryMode: {}
 };
 
 let _cp1252Rev = null;

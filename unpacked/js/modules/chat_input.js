@@ -1,10 +1,15 @@
+import './session_controls.js';
+
 // --- abortGeneration.js ---
 // discard: true = the run's output is being thrown away (inline edit, /clear). Invalidates the run so its
 // in-flight tool calls drop their boxes silently instead of rendering an "Aborted" error into the chat.
 function abortGeneration({ toast = null, showResumeUI = true, sessionId, discard = false } = {}) {
     const sid = sessionId || state.activeSessionId;
     const gen = getGenState(sid);
-    if (discard) gen.runSeq = (gen.runSeq || 0) + 1;
+    if (discard) {
+        gen.runSeq = (gen.runSeq || 0) + 1;
+        clearSessionControls(sid);
+    }
     const wasRunning = !!(gen.activeController || gen.isRunning);
     const wasCompressing = !!gen.compressionInFlight;
 
@@ -27,7 +32,11 @@ function abortGeneration({ toast = null, showResumeUI = true, sessionId, discard
 
     stopSpinner(sid);
     gen.isRunning = false;
-    gen.compressionInFlight = false;
+    // Do not clear a newer compression's flag when an old request is aborted.
+    if (wasCompressing) {
+        gen.compressionController = null;
+        gen.compressionInFlight = false;
+    }
     if (sid === state.activeSessionId) { updatePromptSendButton(); updateGenGlow(); }
 
     if (gen.thinkingTimerInterval) {
@@ -56,17 +65,19 @@ function abortGeneration({ toast = null, showResumeUI = true, sessionId, discard
     if (toast) showToast(toast, 'info');
     if (sid === state.activeSessionId) focusPrompt();
 
-    // On manual stop, restore a queued prompt to the input instead of auto-sending it.
-    const queued = state.queuedPrompts[sid];
-    if (queued) {
-        delete state.queuedPrompts[sid];
-        if (sid === state.activeSessionId) {
-            input.value = queued.val;
-            state.attachedReferences = queued.attachedReferences || [];
-            renderAttachmentChips();
-            resizePrompt();
-            renderQueuedPromptBanner();
-        }
+    // Internal edit/clear/deletion paths use discard; they intentionally clear
+    // pending controls instead of leaving a manual-stop gate behind.
+    if (!discard) {
+        // Manual Stop is cancellation-only. Keep every pending item visible and
+        // suppress automatic draining until the user explicitly chooses Send queued.
+        gen.suppressQueuedDrain = true;
+        // An idle session has no run that could later consume these requests.
+        // Defer all of them, including items stamped with a discarded runSeq.
+        deferSteerRequestsToQueue(sid, (wasRunning || wasCompressing) ? gen.runSeq : null);
+    }
+    if (sid === state.activeSessionId) {
+        renderQueuedPromptBanner();
+        updatePromptSendButton();
     }
 
     if (typeof window.remoteLeaseBusyMaybeChanged === 'function') {
@@ -78,6 +89,48 @@ function abortGeneration({ toast = null, showResumeUI = true, sessionId, discard
 window.abortGeneration = abortGeneration;
 // --- AST_EXPORTS_END ---
 
+// Higher-level hard correction: cancel first, then send the composer contents
+// as a new turn. The low-level abort primitive remains cancellation-only.
+async function stopAndCorrect() {
+    const sid = state.activeSessionId;
+    const gen = getGenState(sid);
+    const previousRunSettledPromise = gen.runSettledPromise;
+    const previousCompressionSettledPromise = gen.compressionSettledPromise;
+    const correction = input.value.trim();
+    const refs = state.attachedReferences.slice();
+    if (!correction && !refs.length) {
+        abortGeneration({ toast: 'Generation stopped' });
+        return;
+    }
+    const startingRevisionAfterCapture = state.composerRevision || 0;
+    abortGeneration({ sessionId: sid, toast: 'Stopping; sending correction next' });
+    gen.suppressQueuedDrain = true;
+    if (previousRunSettledPromise) await previousRunSettledPromise;
+    if (previousCompressionSettledPromise) await previousCompressionSettledPromise;
+    if (state.activeSessionId !== sid) return;
+    if (isSessionRunning(sid)) {
+        showToast('A new run started while stopping; the correction was not sent', 'info');
+        return;
+    }
+    // Never overwrite text/attachments typed while cancellation was settling.
+    if ((state.composerRevision || 0) !== startingRevisionAfterCapture) {
+        showToast('Correction was not sent because the composer changed while stopping', 'info');
+        return;
+    }
+    input.value = correction;
+    state.attachedReferences = refs;
+    renderAttachmentChips();
+    resizePrompt();
+    // Do not release the manual-stop drain gate: existing queued items remain
+    // visible and are not silently sent ahead of this explicit correction.
+    getGenState(sid).suppressQueuedDrain = true;
+    await submitPrompt({ deliveryMode: 'queue', preserveQueuedDrainSuppression: true });
+}
+
+// --- AST_EXPORTS_START ---
+window.stopAndCorrect = stopAndCorrect;
+// --- AST_EXPORTS_END ---
+
 // --- attachReference.js ---
 function attachReference(refObj) {
     if (refObj.type === 'image' || refObj.type === 'paste' || refObj.type === 'pdf') {
@@ -86,6 +139,7 @@ function attachReference(refObj) {
         state.attachmentStore[refObj.attachmentId] = refObj;
     }
     state.attachedReferences.push(refObj);
+    state.composerRevision = (state.composerRevision || 0) + 1;
     renderAttachmentChips();
     focusPrompt();
 }
@@ -590,6 +644,7 @@ window.removeContinueButtons = removeContinueButtons;
 // --- removeReference.js ---
 function removeReference(idx) {
     state.attachedReferences.splice(idx, 1);
+    state.composerRevision = (state.composerRevision || 0) + 1;
     renderAttachmentChips();
     focusPrompt();
 }
@@ -1079,21 +1134,143 @@ window.stripImagesFromMessages = stripImagesFromMessages;
 window.limitImagesInMessages = limitImagesInMessages;
 // --- AST_EXPORTS_END ---
 
+// Build the provider payload and attachment HTML from an explicit snapshot.
+// Pending queue/steer items use this instead of reading the live composer.
+function withAttachmentRegistry(sessionId, callback) {
+    if (sessionId === state.activeSessionId) return callback();
+    const savedFiles = registry.files;
+    const savedMeta = registry.meta;
+    const session = state.sessions[sessionId];
+    const snapshot = session?._attachments || session?.attachments;
+    registry.files = { ...(snapshot?.files || {}) };
+    registry.meta = { ...(snapshot?.meta || {}) };
+    if (!registry.meta[ATTACHMENTS_DIR]) registry.meta[ATTACHMENTS_DIR] = { kind: 'directory' };
+    try {
+        const result = callback();
+        if (session) {
+            const files = {};
+            const meta = {};
+            Object.keys(registry.files).forEach(path => {
+                if (!isAttachmentPath(path)) return;
+                files[path] = registry.files[path];
+                if (registry.meta[path]) meta[path] = registry.meta[path];
+            });
+            session._attachments = Object.keys(files).length ? { files, meta } : null;
+        }
+        return result;
+    } finally {
+        registry.files = savedFiles;
+        registry.meta = savedMeta;
+    }
+}
+
+function buildPromptPayload(val, attachedReferences, activeSkillPrefix = '', promptTextForLLM = val, hasVision = currentModelHasVision()) {
+    const refs = Array.isArray(attachedReferences) ? attachedReferences : [];
+    let fullPromptForLLM = '';
+    let chatAttachmentsHTML = '';
+    if (refs.length > 0) {
+        fullPromptForLLM += 'Context References:\n';
+        for (const ref of refs) {
+            if (ref.type === 'snippet') {
+                fullPromptForLLM += `File: ${ref.filepath} (lines ${ref.startLine}-${ref.endLine}):\n\`\`\`\n${ref.code}\n\`\`\`\n\n`;
+                const lineCount = ref.endLine - ref.startLine + 1;
+                chatAttachmentsHTML += `<div class="prompt-chip"><span class="icon" style="font-size:12px; color:var(--primary);">code</span><span>@${escapeHTML(ref.filepath)}:${ref.startLine}-${ref.endLine} (${lineCount} lines)</span></div>`;
+            } else if (ref.type === 'image') {
+                const attPath = materializeAttachment(ref);
+                fullPromptForLLM += hasVision
+                    ? `[Image attached: ${attPath}. The full image is provided directly above as visual input; use the preview_image tool with x/y/width/height on this path to zoom into a specific region if needed.]\n\n`
+                    : `[Image attached: ${attPath}. The selected model cannot view images, so the image was NOT sent to it; do not describe or guess its contents.]\n\n`;
+                chatAttachmentsHTML += `<div class="chat-attachment-image" title="Click to preview: ${escapeHTML(ref.name)}" data-attachment-id="${ref.attachmentId}"><img src="${ref.dataUrl}" alt="${escapeHTML(ref.name)}"></div>`;
+            } else if (ref.type === 'paste') {
+                const attPath = materializeAttachment(ref);
+                fullPromptForLLM += `Pasted text attached: ${attPath} (${ref.lineCount} lines). Use the read tool to fetch its content if needed.\n\n`;
+                chatAttachmentsHTML += `<div class="prompt-chip attachment-paste" title="Click to preview" data-attachment-id="${ref.attachmentId}"><span class="icon" style="font-size:12px; color:var(--yellow);">description</span><span>${escapeHTML(ref.name)} (${ref.lineCount} lines)</span></div>`;
+            } else if (ref.type === 'pdf') {
+                const attPath = materializeAttachment(ref);
+                fullPromptForLLM += `PDF attached: ${attPath} (${ref.size != null ? (Math.round(ref.size / 1024)) + ' KB' : 'unknown size'}). Use the view_pdf tool to read its text, metadata, or rendered pages.\n\n`;
+                chatAttachmentsHTML += `<div class="prompt-chip attachment-pdf" title="Click to open in a tab" data-attachment-id="${ref.attachmentId}"><span class="icon" style="font-size:12px; color:var(--red, #f85149);">picture_as_pdf</span><span>${escapeHTML(ref.name)}</span></div>`;
+            } else if (ref.type === 'media') {
+                const attPath = materializeAttachment(ref);
+                const isVid = !!(ref.mime && ref.mime.startsWith('video'));
+                fullPromptForLLM += `${isVid ? 'Video' : 'Audio'} attached: ${attPath} (${ref.size != null ? Math.round(ref.size / 1024) + ' KB' : 'unknown size'}). I cannot perceive its content; treat it as an opaque binary.\n\n`;
+                chatAttachmentsHTML += `<div class="prompt-chip attachment-media" title="Click to open in a tab" data-attachment-id="${ref.attachmentId}"><span class="icon" style="font-size:12px; color:${isVid ? 'var(--primary, #39c5cf)' : 'var(--purple, #a855f7)'};">${isVid ? 'movie' : 'music_note'}</span><span>${escapeHTML(ref.name)}</span></div>`;
+            } else {
+                fullPromptForLLM += `File reference: ${ref.filepath} (use the read tool to fetch its content if needed)\n\n`;
+                chatAttachmentsHTML += `<div class="prompt-chip"><span class="icon" style="font-size:12px; color:var(--primary);">description</span><span>@${escapeHTML(ref.filepath)}</span></div>`;
+            }
+        }
+        fullPromptForLLM += `User Prompt:\n${activeSkillPrefix}${promptTextForLLM || '(Referenced files/code above)'}`;
+    } else {
+        fullPromptForLLM = activeSkillPrefix + (promptTextForLLM || val);
+    }
+    const attachedImageUrls = hasVision
+        ? refs.filter(ref => ref.type === 'image').map(ref => ref.dataUrl)
+        : [];
+    return { fullPromptForLLM, chatAttachmentsHTML, attachedImageUrls };
+}
+
+// Materialize a pending item without recursively calling submitPrompt(). The
+// caller decides whether this is a normal queued turn or a boundary injection.
+function materializePendingPrompt(item, { sessionId = state.activeSessionId, steered = false } = {}) {
+    const val = String(item.text || '').trim();
+    const refs = Array.isArray(item.attachedReferences) ? item.attachedReferences : [];
+    const hasVision = typeof getCurrentModelInfo === 'function'
+        ? !!getCurrentModelInfo(sessionId).vision
+        : currentModelHasVision();
+    const payload = withAttachmentRegistry(sessionId, () => buildPromptPayload(val, refs, '', val, hasVision));
+    const msgId = genMessageId();
+    const submitTs = Date.now();
+    const sessionMode = item.mode || state.mode;
+    const modeCfg = MODE_CONFIG[sessionMode] || MODE_CONFIG.code;
+    const safeMode = escapeHTML(sessionMode);
+    const modeBadgeHTML = `<span class="mode-chat-chip ${safeMode}"><span class="icon" style="font-size:12px;">${modeCfg.icon}</span><span>${safeMode}</span></span>`;
+    const rawPrompt = escapeHTML(val || '(Referenced items)');
+    const attachmentsSnapshot = escapeHTML(JSON.stringify(refs.map(r => {
+        if (!r || (r.type !== 'pdf' && r.type !== 'image' && r.type !== 'paste')) return r;
+        const { blob, dataUrl, ...rest } = r;
+        return rest;
+    })));
+    const userStampHTML = typeof window.buildMsgStampHTML === 'function'
+        ? window.buildMsgStampHTML({ role: 'user', tstart: submitTs }) : '';
+    const steerBadge = steered ? '<span class="steer-badge">Steered</span>' : '';
+    const html = `<div class="chat-attachments">${payload.chatAttachmentsHTML}</div><div class="chat-prompt-wrap msg-stamped${steered ? ' steered-prompt' : ''}" data-msg-id="${msgId}" data-msg-ts="${submitTs}" data-raw="${rawPrompt}" data-attachments="${attachmentsSnapshot}" data-delivery-mode="${steered ? 'steer' : 'queue'}"><div class="mode-divider">${modeBadgeHTML}${steerBadge}</div><div class="chat-prompt-row"><div class="chat-bubble"><div class="md-content" style="display:inline-block; vertical-align:top;">${normalizeBlockHTML(formatMarkdownSnippet(val || '(Referenced items)'))}</div></div></div><div class="prompt-actions">${userStampHTML}<button class="btn-prompt-action copy" title="Copy prompt" onclick="window.copyPrompt('${msgId}')"><span class="icon" style="font-size:13px;">content_copy</span></button><button class="btn-prompt-action del" title="Delete message" onclick="window.deletePrompt('${msgId}')"><span class="icon" style="font-size:13px;">delete</span></button></div></div>`;
+    return { ...payload, msgId, submitTs, val, refs, html };
+}
+
 // --- submitPrompt.js ---
-async function submitPrompt() {
+async function submitPrompt(options = {}) {
+        const requestedMode = typeof options === 'string' ? options : options && options.deliveryMode;
+        const deliveryMode = resolveComposerDelivery({
+            running: isSessionRunning(state.activeSessionId),
+            requestedMode,
+            selectedMode: getPromptDeliveryMode(state.activeSessionId)
+        });
         // Commands run instantly, even mid-generation; only real prompts get queued.
         if (isSessionRunning(state.activeSessionId) && !isSlashCommand(input.value)) {
             const val = input.value.trim();
             const hasAttachments = state.attachedReferences.length > 0;
             if (!val && !hasAttachments) {
-                showToast('Task already running in this session — press Esc to cancel', 'info');
+                showToast(deliveryMode === 'steer'
+                    ? 'Type guidance to steer at the next safe step'
+                    : 'Type a follow-up to queue after the current task', 'info');
                 return;
             }
-            queuePrompt(state.activeSessionId, val, state.attachedReferences);
-            input.value = "";
+            if (deliveryMode === 'steer') {
+                const gen = getGenState(state.activeSessionId);
+                const item = enqueueSteerRequest(state.activeSessionId, val, state.attachedReferences);
+                if (!item) {
+                    queuePrompt(state.activeSessionId, val, state.attachedReferences);
+                    showToast('No active model run; guidance was queued for the next turn', 'info');
+                }
+            } else {
+                queuePrompt(state.activeSessionId, val, state.attachedReferences);
+            }
+            input.value = '';
             resizePrompt();
             state.attachedReferences = [];
             renderAttachmentChips();
+            renderQueuedPromptBanner();
+            updatePromptSendButton();
             return;
         }
 
@@ -1171,7 +1348,7 @@ async function submitPrompt() {
 
             if (cmd === '/execute-plan') {
                 if (isSessionRunning(state.activeSessionId)) {
-                    showToast('Cannot execute plan while generating — press Esc to stop first', 'error');
+                    showToast('Cannot execute plan while generating — use Stop first', 'error');
                     focusPrompt();
                     return;
                 }
@@ -1182,7 +1359,7 @@ async function submitPrompt() {
 
             if (cmd === '/continue') {
                 if (isSessionRunning(state.activeSessionId)) {
-                    showToast('Already generating — press Esc to stop first', 'error');
+                    showToast('Already generating — use Stop first', 'error');
                     focusPrompt();
                     return;
                 }
@@ -1210,8 +1387,7 @@ async function submitPrompt() {
 
             if (cmd === '/clear') {
                 // A queued prompt belongs to the chat being wiped: drop it instead of letting abort restore it to the input.
-                delete state.queuedPrompts[state.activeSessionId];
-                renderQueuedPromptBanner();
+                clearSessionControls(state.activeSessionId);
                 // Unconditional: cancels pending UI cards, the tool worker and permission prompts,
                 // and invalidates the run so late tool results can't repaint the cleared chat.
                 abortGeneration({ showResumeUI: false, discard: true });
@@ -1277,85 +1453,22 @@ async function submitPrompt() {
 - <span class="cyan">Ctrl+S</span> / <span class="cyan">Ctrl+Shift+S</span> — Save / Save As (editor)<br>
 - <span class="cyan">g c</span> / <span class="cyan">g w</span> — Open sessions / workspaces switcher (when not typing)<br>
 - <span class="cyan">@&lt;file&gt;</span> — Reference file context in prompt<br>
-- <span class="yellow">ESC</span> — Cancel current generation</div>`, "dim");
+- <span class="cyan">Ctrl/Cmd+Enter</span> — Send when idle; Queue follow-up or Steer at next safe point while running</div>`, "dim");
                 focusPrompt();
                 return;
             }
         }
 
-        let fullPromptForLLM = "";
-        let chatAttachmentsHTML = "";
-
-        if (state.attachedReferences.length > 0) {
-            fullPromptForLLM += "Context References:\n";
-            for (const ref of state.attachedReferences) {
-                if (ref.type === 'snippet') {
-                    fullPromptForLLM += `File: ${ref.filepath} (lines ${ref.startLine}-${ref.endLine}):\n\`\`\`\n${ref.code}\n\`\`\`\n\n`;
-                    const lineCount = ref.endLine - ref.startLine + 1;
-                    chatAttachmentsHTML += `
-                        <div class="prompt-chip">
-                            <span class="icon" style="font-size:12px; color:var(--primary);">code</span>
-                            <span>@${escapeHTML(ref.filepath)}:${ref.startLine}-${ref.endLine} (${lineCount} lines)</span>
-                        </div>
-                    `;
-                } else if (ref.type === 'image') {
-                    const attPath = materializeAttachment(ref);
-                    if (currentModelHasVision()) {
-                        fullPromptForLLM += `[Image attached: ${attPath}. The full image is provided directly above as visual input; use the preview_image tool with x/y/width/height on this path to zoom into a specific region if needed.]\n\n`;
-                    } else {
-                        fullPromptForLLM += `[Image attached: ${attPath}. The selected model cannot view images, so the image was NOT sent to it; do not describe or guess its contents.]\n\n`;
-                    }
-                    chatAttachmentsHTML += `
-                        <div class="chat-attachment-image" title="Click to preview: ${escapeHTML(ref.name)}" data-attachment-id="${ref.attachmentId}">
-                            <img src="${ref.dataUrl}" alt="${escapeHTML(ref.name)}">
-                        </div>
-                    `;
-                } else if (ref.type === 'paste') {
-                    const attPath = materializeAttachment(ref);
-                    fullPromptForLLM += `Pasted text attached: ${attPath} (${ref.lineCount} lines). Use the read tool to fetch its content if needed.\n\n`;
-                    chatAttachmentsHTML += `
-                        <div class="prompt-chip attachment-paste" title="Click to preview" data-attachment-id="${ref.attachmentId}">
-                            <span class="icon" style="font-size:12px; color:var(--yellow);">description</span>
-                            <span>${escapeHTML(ref.name)} (${ref.lineCount} lines)</span>
-                        </div>
-                    `;
-                } else if (ref.type === 'pdf') {
-                    const attPath = materializeAttachment(ref);
-                    fullPromptForLLM += `PDF attached: ${attPath} (${ref.size != null ? (Math.round(ref.size / 1024)) + ' KB' : 'unknown size'}). Use the view_pdf tool to read its text, metadata, or rendered pages.\n\n`;
-                    chatAttachmentsHTML += `
-                        <div class="prompt-chip attachment-pdf" title="Click to open in a tab" data-attachment-id="${ref.attachmentId}">
-                            <span class="icon" style="font-size:12px; color:var(--red, #f85149);">picture_as_pdf</span>
-                            <span>${escapeHTML(ref.name)}</span>
-                        </div>
-                    `;
-                } else if (ref.type === 'media') {
-                    const attPath = materializeAttachment(ref);
-                    const isVid = !!(ref.mime && ref.mime.startsWith('video'));
-                    fullPromptForLLM += `${isVid ? 'Video' : 'Audio'} attached: ${attPath} (${ref.size != null ? Math.round(ref.size / 1024) + ' KB' : 'unknown size'}). I cannot perceive its content; treat it as an opaque binary.\n\n`;
-                    chatAttachmentsHTML += `
-                        <div class="prompt-chip attachment-media" title="Click to open in a tab" data-attachment-id="${ref.attachmentId}">
-                            <span class="icon" style="font-size:12px; color:${isVid ? 'var(--primary, #39c5cf)' : 'var(--purple, #a855f7)'};">${isVid ? 'movie' : 'music_note'}</span>
-                            <span>${escapeHTML(ref.name)}</span>
-                        </div>
-                    `;
-                } else {
-                    fullPromptForLLM += `File reference: ${ref.filepath} (use the read tool to fetch its content if needed)\n\n`;
-                    chatAttachmentsHTML += `
-                        <div class="prompt-chip">
-                            <span class="icon" style="font-size:12px; color:var(--primary);">description</span>
-                            <span>@${escapeHTML(ref.filepath)}</span>
-                        </div>
-                    `;
-                }
-            }
-            fullPromptForLLM += `User Prompt:\n${activeSkillPrefix}${promptTextForLLM || "(Referenced files/code above)"}`;
-        } else {
-            fullPromptForLLM = activeSkillPrefix + (promptTextForLLM || val);
+        // A new explicit model turn is a fresh decision about pending work.
+        // Slash commands above intentionally leave existing queue state alone.
+        // Stop + correction is the exception: older queued items remain gated.
+        if (!options.preserveQueuedDrainSuppression) {
+            getGenState(state.activeSessionId).suppressQueuedDrain = false;
         }
-
-        const attachedImageUrls = currentModelHasVision()
-            ? state.attachedReferences.filter(ref => ref.type === 'image').map(ref => ref.dataUrl)
-            : [];
+        const payload = buildPromptPayload(val, state.attachedReferences, activeSkillPrefix, promptTextForLLM);
+        let fullPromptForLLM = payload.fullPromptForLLM;
+        const chatAttachmentsHTML = payload.chatAttachmentsHTML;
+        const attachedImageUrls = payload.attachedImageUrls;
 
         const modeCfg = MODE_CONFIG[state.mode];
         const modeBadgeHTML = `
@@ -1416,6 +1529,8 @@ async function submitPrompt() {
 }
 
 // --- AST_EXPORTS_START ---
+window.materializePendingPrompt = materializePendingPrompt;
+window.buildPromptPayload = buildPromptPayload;
 window.submitPrompt = submitPrompt;
 // --- AST_EXPORTS_END ---
 

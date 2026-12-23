@@ -1,3 +1,5 @@
+import './session_controls.js';
+
 // --- applyPromptFile.js ---
 function applyPromptFile(mode, text) {
     const body = stripPromptFileHeader(text);
@@ -59,32 +61,80 @@ window.buildDynamicSystemPrompt = buildDynamicSystemPrompt;
 // --- AST_EXPORTS_END ---
 
 // --- drainQueuedPrompt.js ---
-// Sends a prompt queued during generation once the session finishes.
-function drainQueuedPrompt(sessionId) {
-    const queued = state.queuedPrompts[sessionId];
-    if (!queued) return;
-    delete state.queuedPrompts[sessionId];
-    if (sessionId === state.activeSessionId) renderQueuedPromptBanner();
-    if (isSessionRunning(sessionId)) return;
-
-    const wasActive = state.activeSessionId;
-    if (sessionId !== state.activeSessionId) {
-        // The prompt was queued on a background session; switch to it to submit, then restore.
-        state.activeSessionId = sessionId;
+function startQueuedTurn(sessionId, queued) {
+    if (!state.sessions[sessionId] || queued.cancelled) return Promise.resolve();
+    const startingEpoch = getGenState(sessionId).controlEpoch || 0;
+    let restoreQueuedItem = false;
+    let materialized;
+    try {
+        materialized = materializePendingPrompt(queued, { sessionId });
+    } catch (error) {
+        prependQueuedPrompts(sessionId, [queued]);
+        if (sessionId === state.activeSessionId) renderQueuedPromptBanner();
+        throw error;
     }
-    const prevVal = input.value;
-    const prevAttachments = state.attachedReferences;
-    input.value = queued.val;
-    state.attachedReferences = queued.attachedReferences || [];
-    submitPrompt().finally(() => {
-        if (state.activeSessionId === sessionId && wasActive !== sessionId) {
-            state.activeSessionId = wasActive;
-        }
-        if (wasActive !== sessionId) {
-            input.value = prevVal;
-            state.attachedReferences = prevAttachments;
+    const pendingSubs = window.subagentsCore?.peekPendingCompletions?.(sessionId) || [];
+    if (pendingSubs.length) {
+        const subBlock = window.subagentsCore.formatSubagentCompletions(pendingSubs, { forUserPrompt: true });
+        materialized.fullPromptForLLM = `${subBlock}\n\n${materialized.fullPromptForLLM}`;
+    }
+    let committed = false;
+    const result = runTask(materialized.fullPromptForLLM, materialized.msgId, materialized.attachedImageUrls, sessionId, {
+        submitTs: materialized.submitTs,
+        materializedPrompt: materialized,
+        controlId: queued.id,
+        mode: queued.mode || state.mode,
+        onUserCommitted: () => {
+            committed = true;
+            if (pendingSubs.length) window.subagentsCore?.commitPendingCompletions?.(sessionId, pendingSubs.map(item => item.id));
         }
     });
+    const restoreIfNeeded = () => {
+        // A clear/delete intentionally removes this item. Do not resurrect it
+        // when the old run exits before onUserCommitted.
+        if (!committed && !queued.cancelled && state.sessions[sessionId]
+            && (getGenState(sessionId).controlEpoch || 0) === startingEpoch
+            && getQueuedPrompts(sessionId).every(item => item.id !== queued.id)) {
+            if (!restoreQueuedItem) {
+                restoreQueuedItem = true;
+                prependQueuedPrompts(sessionId, [queued]);
+                if (sessionId === state.activeSessionId) renderQueuedPromptBanner();
+            }
+        }
+    };
+    return Promise.resolve(result).then(value => {
+        restoreIfNeeded();
+        return value;
+    }).catch(error => {
+        restoreIfNeeded();
+        throw error;
+    });
+}
+
+// Start at most one queued turn. Later items remain queued for the next idle
+// transition; a manual Stop sets suppressQueuedDrain so none auto-send.
+function drainQueuedPrompt(sessionId, expectedRunSeq = null) {
+    if (!sessionId || isSessionRunning(sessionId)) return null;
+    // Background runs must not use the active session's live transcript, DOM,
+    // composer, or attachment registry. Leave background items queued until the
+    // user opens that session; restoreActiveSessionContent then drains one item.
+    if (sessionId !== state.activeSessionId) return null;
+    const gen = getGenState(sessionId);
+    if (expectedRunSeq != null && gen.runSeq !== expectedRunSeq) return null;
+    if (gen.suppressQueuedDrain) {
+        if (sessionId === state.activeSessionId) renderQueuedPromptBanner();
+        return null;
+    }
+    const queued = dequeueQueuedPrompt(sessionId);
+    if (!queued) {
+        if (sessionId === state.activeSessionId) renderQueuedPromptBanner();
+        return null;
+    }
+    if (sessionId === state.activeSessionId) {
+        gen.suppressQueuedDrain = false;
+        renderQueuedPromptBanner();
+    }
+    return startQueuedTurn(sessionId, queued);
 }
 
 // --- AST_EXPORTS_START ---
@@ -148,8 +198,11 @@ window.promptFileContent = promptFileContent;
 
 // --- queuePrompt.js ---
 function queuePrompt(sessionId, val, attachedReferences) {
-    state.queuedPrompts[sessionId] = { val, attachedReferences: attachedReferences || [] };
+    const item = enqueueQueuedPrompt(sessionId, val, attachedReferences, 'queue');
+    // Compatibility for callers that used the old { val } shape.
+    item.val = item.text;
     if (sessionId === state.activeSessionId) renderQueuedPromptBanner();
+    return item;
 }
 
 // --- AST_EXPORTS_START ---
@@ -327,27 +380,54 @@ window.renderPromptTemplate = renderPromptTemplate;
 
 // --- renderQueuedPromptBanner.js ---
 function renderQueuedPromptBanner() {
-    const queued = state.queuedPrompts[state.activeSessionId];
+    const sessionId = state.activeSessionId;
+    const queued = getQueuedPrompts(sessionId);
+    const steering = getSteerRequests(sessionId).filter(item => !item.cancelled);
     const row = document.getElementById('prompt-input-row');
-    if (!queued) {
+    if (!queued.length && !steering.length) {
         queuedPromptBanner.style.display = 'none';
         queuedPromptBanner.innerHTML = '';
         if (row) row.classList.remove('has-queued-prompt');
+        updatePromptSendButton();
         return;
     }
     queuedPromptBanner.style.display = 'flex';
     if (row) row.classList.add('has-queued-prompt');
-    queuedPromptBanner.innerHTML = `
-        <span class="icon">schedule</span>
-        <span class="queued-prompt-text">Queued: ${escapeHTML(queued.val || '(referenced items)')}</span>
-        <button class="queued-prompt-cancel" title="Cancel queued prompt">
-            <span class="icon" style="font-size:13px;">close</span>
-        </button>
-    `;
-    queuedPromptBanner.querySelector('.queued-prompt-cancel').addEventListener('click', () => {
-        delete state.queuedPrompts[state.activeSessionId];
+    const preview = item => escapeHTML((item.text || '(referenced items)').slice(0, 100));
+    const queuedHTML = queued.length ? `
+        <div class="queued-control-group">
+            <span class="icon">schedule</span>
+            <span class="queued-prompt-text">Queued (${queued.length}) · next: ${preview(queued[0])}</span>
+            ${isSessionRunning(sessionId) ? '' : '<button type="button" class="queued-send-all" title="Send the first queued prompt now">Send queued</button>'}
+            ${queued.map(item => `<button type="button" class="queued-prompt-cancel" data-control-id="${escapeHTML(item.id)}" title="Remove queued prompt: ${preview(item)}" aria-label="Remove queued prompt ${escapeHTML(item.id)}"><span class="icon" style="font-size:13px;">close</span></button>`).join('')}
+        </div>` : '';
+    const steerHTML = steering.length ? `
+        <div class="queued-control-group steer-control-group">
+            <span class="icon">near_me</span>
+            <span class="queued-prompt-text">Steering (${steering.length}) · next safe step: ${preview(steering[0])}</span>
+            ${steering.map(item => `<button type="button" class="queued-prompt-cancel" data-steer-id="${escapeHTML(item.id)}" title="Remove steering request: ${preview(item)}" aria-label="Remove steering request ${escapeHTML(item.id)}"><span class="icon" style="font-size:13px;">close</span></button>`).join('')}
+        </div>` : '';
+    queuedPromptBanner.innerHTML = queuedHTML + steerHTML;
+    queuedPromptBanner.querySelectorAll('.queued-prompt-cancel').forEach(button => {
+        button.addEventListener('click', () => {
+            if (button.dataset.steerId) {
+                cancelSteerRequest(sessionId, button.dataset.steerId);
+            } else {
+                cancelQueuedPrompt(sessionId, button.dataset.controlId);
+            }
+            renderQueuedPromptBanner();
+        });
+    });
+    const sendButton = queuedPromptBanner.querySelector('.queued-send-all');
+    if (sendButton) sendButton.addEventListener('click', () => {
+        getGenState(sessionId).suppressQueuedDrain = false;
+        Promise.resolve(drainQueuedPrompt(sessionId)).catch(error => {
+            console.warn('Queued turn failed:', error);
+            renderQueuedPromptBanner();
+        });
         renderQueuedPromptBanner();
     });
+    updatePromptSendButton();
 }
 
 // --- AST_EXPORTS_START ---
@@ -591,16 +671,36 @@ window.stripPromptFileHeader = stripPromptFileHeader;
 function updatePromptSendButton() {
     const cfg = MODE_CONFIG[state.mode] || MODE_CONFIG.code;
     updateGenGlow();
-    if (isSessionRunning(state.activeSessionId)) {
-        promptSymbol.className = 'running';
-        promptSymbol.innerHTML = '<span class="stop-rect"></span>';
-        const g = state.sessions[state.activeSessionId]?._gen;
-        promptSymbol.title = g && g.compressionInFlight ? 'Stop compression (Esc)' : 'Stop generation (Esc)';
-    } else {
-        promptSymbol.className = cfg.symbolClass;
-        promptSymbol.innerText = '>';
-        promptSymbol.title = 'Send prompt';
+    const sessionId = state.activeSessionId;
+    const running = isSessionRunning(sessionId);
+    const mode = getPromptDeliveryMode(sessionId);
+    const stop = document.getElementById('prompt-stop');
+    const stopCorrect = document.getElementById('prompt-stop-correct');
+    const toggle = document.getElementById('prompt-delivery-toggle');
+    const isSteer = mode === 'steer';
+    const steerWheelIcon = '<svg class="steering-wheel-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.5v6.2M4.7 16.3l5.4-3.1M19.3 16.3l-5.4-3.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>';
+    const intentIcon = isSteer ? steerWheelIcon : '<span class="icon">format_list_bulleted</span>';
+    const intentLabel = isSteer
+        ? (running ? 'Steer now' : 'Steer at next safe point')
+        : (running ? 'Queue follow-up' : 'Queue delivery');
+    if (toggle) {
+        toggle.innerHTML = intentIcon;
+        toggle.classList.toggle('steer', isSteer);
+        toggle.setAttribute('aria-pressed', String(isSteer));
+        toggle.title = `Delivery: ${intentLabel}. Click to switch to ${isSteer ? 'Queue follow-up' : 'Steer'}.`;
+        toggle.setAttribute('aria-label', toggle.title);
     }
+    if (stop) stop.style.display = running ? '' : 'none';
+    if (stopCorrect) stopCorrect.style.display = running ? '' : 'none';
+    // The primary icon always submits with the selected intent. The toolbar
+    // toggle changes that intent; cancellation remains a separate red icon.
+    promptSymbol.className = cfg.symbolClass;
+    promptSymbol.disabled = false;
+    promptSymbol.innerHTML = '<span class="icon">&gt;</span>';
+    promptSymbol.title = running
+        ? `${intentLabel} (Ctrl/Cmd+Enter)`
+        : 'Send prompt (Ctrl/Cmd+Enter)';
+    promptSymbol.setAttribute('aria-label', promptSymbol.title);
     if (typeof window.remoteLeaseBusyMaybeChanged === 'function') {
         window.remoteLeaseBusyMaybeChanged();
     }

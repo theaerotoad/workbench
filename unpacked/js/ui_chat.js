@@ -15,6 +15,7 @@ import './modules/tool_detail_ui.js';
 import './modules/workspace_core.js';
 import './modules/workspace_explorer.js';
 import './modules/workspace_transfer.js';
+import './modules/session_controls.js';
 import './modules/prompt_modes.js';
 import './modules/prompt_compression.js';
 import { openSettingsModal, closeSettingsModal } from './modules/settings_modal.js';
@@ -50,13 +51,21 @@ window.skipCurrentThinking = function(e) {
 
 promptSymbol.addEventListener('click', (e) => {
     e.preventDefault();
-    if (isSessionRunning(state.activeSessionId)) {
-        const g = state.sessions[state.activeSessionId]?._gen;
-        abortGeneration({ toast: g && g.compressionInFlight ? 'Compression cancelled' : 'Generation stopped' });
-    } else {
-        submitPrompt();
-    }
+    // The primary icon always sends according to the selected intent. Stop has
+    // its own labeled-by-tooltip icon and never sends composer text.
+    submitPrompt({ deliveryMode: getPromptDeliveryMode(state.activeSessionId) });
 });
+
+document.getElementById('prompt-delivery-toggle').addEventListener('click', () => {
+    const nextMode = getPromptDeliveryMode(state.activeSessionId) === 'queue' ? 'steer' : 'queue';
+    setPromptDeliveryMode(state.activeSessionId, nextMode);
+    renderQueuedPromptBanner();
+    focusPrompt();
+});
+document.getElementById('prompt-stop').addEventListener('click', () => {
+    abortGeneration({ toast: 'Generation stopped; queued prompts were not sent' });
+});
+document.getElementById('prompt-stop-correct').addEventListener('click', () => stopAndCorrect());
 
 modeTabBtns.forEach(btn => {
     btn.addEventListener('click', () => {
@@ -1025,6 +1034,10 @@ window.addEventListener('beforeunload', (e) => {
     };
 })();
 
+input.addEventListener('input', () => {
+    state.composerRevision = (state.composerRevision || 0) + 1;
+});
+
 input.addEventListener('keydown', async (e) => {
     if (acPopup.style.display === 'block') {
         if (e.key === 'ArrowDown') {
@@ -1089,7 +1102,7 @@ input.addEventListener('keydown', async (e) => {
                     }
                 }
             }
-            await submitPrompt();
+            await submitPrompt({ deliveryMode: getPromptDeliveryMode(state.activeSessionId) });
         }
     }
 });

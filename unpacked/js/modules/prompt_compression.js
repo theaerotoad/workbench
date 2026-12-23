@@ -119,6 +119,10 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
             break;
         }
     }
+    // Accepted steering is part of the live turn, not disposable old context.
+    // Keep it and everything after it so compression cannot reorder or erase it.
+    const firstSteeringIndex = msgs.findIndex(message => message && message.deliveryMode === 'steer');
+    if (firstSteeringIndex >= 0 && firstSteeringIndex < splitIdx) splitIdx = firstSteeringIndex;
 
     if (splitIdx <= 0) {
         if (!silent) return;
@@ -142,7 +146,7 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
 
     const transcript = serializeMessagesForCompression(older);
 
-    const { url: apiUrl, model, key: apiKey, useProxy } = getCurrentModelInfo();
+    const { url: apiUrl, model, key: apiKey, useProxy } = getCurrentModelInfo(sid);
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
@@ -150,12 +154,24 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
 
     const gen = getGenState(sid);
     const compressController = new AbortController();
+    let resolveCompressionSettled;
+    const compressionSettledPromise = new Promise(resolve => { resolveCompressionSettled = resolve; });
+    gen.compressionSettledPromise = compressionSettledPromise;
     gen.activeController = compressController;
     gen.compressionInFlight = true;
+    gen.compressionController = compressController;
     if (sid === state.activeSessionId) { updatePromptSendButton(); updateGenGlow(); }
 
     let summaryText = '';
+    let compressionSettled = false;
+    const settleCompression = () => {
+        if (compressionSettled) return;
+        compressionSettled = true;
+        if (gen.compressionSettledPromise === compressionSettledPromise) delete gen.compressionSettledPromise;
+        resolveCompressionSettled();
+    };
     try {
+      try {
         const targetUrl = `${apiUrl}/chat/completions`;
         const reqUrl = useProxy ? '/proxy' : targetUrl;
         if (useProxy) headers['x-proxy-target'] = targetUrl;
@@ -194,8 +210,11 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
         }, 0);
         return { ok: false, error: wasAborted ? 'Cancelled' : e.message, aborted: wasAborted };
     } finally {
-        gen.compressionInFlight = false;
-        if (gen.activeController === compressController) gen.activeController = null;
+        if (gen.compressionController === compressController) {
+            gen.compressionController = null;
+            gen.compressionInFlight = false;
+            if (gen.activeController === compressController) gen.activeController = null;
+        }
         if (sid === state.activeSessionId) { updatePromptSendButton(); updateGenGlow(); }
     }
 
@@ -242,7 +261,11 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
         if (!isSessionRunning(sid)) window.subagentsCore?.onSessionIdleChanged?.(sid);
     }, 0);
 
+    settleCompression();
     return { ok: true, entry };
+      } finally {
+        settleCompression();
+    }
 }
 
 // --- AST_EXPORTS_START ---

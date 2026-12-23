@@ -1648,6 +1648,9 @@
                         <div id="model-group">
                             <span id="status-model" class="dim" style="display:none !important;" title=""></span>
                             <span id="status-tokens" class="status-token-metric" style="display:none;" title="Context tokens usage"></span>
+                            <div id="prompt-delivery-controls">
+                                <button type="button" id="prompt-delivery-toggle" aria-label="Switch to Steer at next safe point" aria-pressed="false" title="Delivery: Queue follow-up. Click to switch to Steer."><span class="icon">format_list_bulleted</span></button>
+                            </div>
                             <div id="effort-group">
                                 <button type="button" id="effort-select-btn" title="Thinking level (reasoning effort)">
                                     <span class="esb-name" id="esb-name">Default</span>
@@ -1699,7 +1702,11 @@
                         <input type="file" id="prompt-attach-doc-input" multiple style="display:none;" />
                         <div id="autocomplete-popup"></div>
                         <textarea id="cmd" placeholder="Ask agent or type / for commands, @ for files..." rows="1" spellcheck="false" autofocus></textarea>
-                        <button id="prompt-symbol" class="magenta" type="button" title="Send prompt">&gt;</button>
+                        <div id="prompt-action-group">
+                            <button id="prompt-symbol" class="magenta" type="button" title="Send prompt (Ctrl/Cmd+Enter)" aria-label="Send prompt"><span class="icon">&gt;</span></button>
+                            <button id="prompt-stop" class="stop" type="button" title="Stop the active task without sending composer text" aria-label="Stop" style="display:none;"><span class="icon">stop</span></button>
+                            <button id="prompt-stop-correct" class="stop-correct" type="button" title="Stop the active task, then send the composer text as a correction" aria-label="Stop and correct" style="display:none;"><span class="icon">edit_note</span></button>
+                        </div>
                     </div>
                 </div>
             </div>

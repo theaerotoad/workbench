@@ -347,9 +347,8 @@ transition:transform .15s,background .15s}
 #prompt-symbol,#prompt-symbol.magenta,#prompt-symbol.cyan,#prompt-symbol.yellow{width:32px;min-height:32px;height:32px;border-radius:8px;
 background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#fff;
 transition:transform .1s,filter .15s}
-#prompt-symbol:not(.running):hover{transform:translateY(-1px);filter:brightness(1.1);
- background:linear-gradient(135deg,var(--accent),var(--accent-2))}
-#prompt-symbol.running,#prompt-symbol.running:hover{background:rgba(255,107,122,.18);color:var(--red);box-shadow:none;transform:none}
+#prompt-symbol:hover{transform:translateY(-1px);filter:brightness(1.1);
+  background:linear-gradient(135deg,var(--accent),var(--accent-2))}
 .mode-segmented-group{border-radius:6px;padding:2px;gap:4px;background:var(--bg-card,#181a22);border:none}
 .mode-tab-btn{border-radius:4px;padding:3px 9px;font-size:11px;font-weight:600;border:1px solid transparent;background:transparent;box-shadow:none}
 .mode-tab-btn[data-mode="plan"]{background:transparent;box-shadow:none}

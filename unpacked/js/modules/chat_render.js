@@ -1966,7 +1966,7 @@ function updateWelcomeVisibility() {
                 <div class="welcome-list">
                     ${modeDescriptions}
                     <div>- Type <span class="cyan">/</span> for command menu (<span class="cyan">/plan</span>, <span class="cyan">/ask</span>, <span class="cyan">/code</span>, <span class="cyan">/execute-plan</span>, <span class="cyan">/restore</span>, <span class="cyan">/compact</span>).</div>
-                    <div>- Press <span class="yellow">ESC</span> at any time to cancel generation.</div>
+                    <div>- Use the labeled <span class="yellow">Stop</span> button to cancel generation.</div>
                     <div>- <span class="cyan">↑/↓</span> for history  |  <span class="cyan">/</span> for commands  |  <span class="cyan">@</span> for files  |  <span class="cyan">Tab</span> to accept autocomplete</div>
                 </div>
                 <div class="welcome-models-card">

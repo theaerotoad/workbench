@@ -1,4 +1,5 @@
 import './workspace_changes.js';
+import './session_controls.js';
 
 const MAX_NETWORK_RETRIES = 5; // backoff 5s,10s,20s,40s,80s (~2.5 min)
 
@@ -20,7 +21,21 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     const runGen = getGenState(runSessionId);
     const isRunLive = () => runSessionId === state.activeSessionId;
     const mySeq = runGen.runSeq = (runGen.runSeq || 0) + 1;
+    runGen.steerRunSeq = mySeq;
+    runGen.controlEpoch = runGen.controlEpoch || 0;
     const isSuperseded = () => runGen.runSeq !== mySeq;
+    let runSettled = false;
+    let resolveRunSettled;
+    const runSettledPromise = new Promise(resolve => { resolveRunSettled = resolve; });
+    runGen.runSettledPromise = runSettledPromise;
+    const settleRun = () => {
+        if (runSettled) return;
+        runSettled = true;
+        resolveRunSettled();
+        // Do not let an old run overwrite the settlement handle of a newer run.
+        if (runGen.runSettledPromise === runSettledPromise) delete runGen.runSettledPromise;
+    };
+    try {
     // Whole-turn wall-clock anchor. Deliberately NOT runGen.genStartTime /
     // genSessionStartMs, which startSpinner() re-stamps on every LLM iteration
     // (chat_terminal.js) and are therefore per-iteration, not per-turn.
@@ -50,6 +65,8 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     }
 
     if (isSuperseded() || runGen.retryCancelled) {
+        settleRun();
+        deferSteerRequestsToQueue(runSessionId, mySeq);
         if (!isSuperseded()) {
             runGen.isRunning = false;
             if (isRunLive()) updatePromptSendButton();
@@ -63,6 +80,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
         : taskForModel;
 
     const resolvedMsgId = msgId || genMessageId();
+    const preparedPrompt = opts && opts.materializedPrompt;
     const msgRecord = { id: resolvedMsgId, role: "user", content: userContent, ts: turnStartMs };
     if (isSyntheticWake) {
         msgRecord.synthetic = true;
@@ -74,6 +92,14 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     }
     if (opts && typeof opts.onUserCommitted === 'function') {
         try { opts.onUserCommitted(); } catch (_) {}
+    }
+    if (preparedPrompt) {
+        try {
+            if (isRunLive()) print(preparedPrompt.html, '', runSessionId);
+            else if (typeof window.print === 'function') window.print(preparedPrompt.html, '', runSessionId);
+        } finally {
+            delete msgRecord.controlId;
+        }
     }
     if (isSyntheticWake) {
         const noticeHtml = window.subagentsCore?.buildWakeNoticeHtml?.(opts.wakeItems)
@@ -94,6 +120,8 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
 
     if (runGen.retryCancelled) {
         runGen.isRunning = false;
+        settleRun();
+        deferSteerRequestsToQueue(runSessionId, mySeq);
         if (isRunLive()) updatePromptSendButton();
         return;
     }
@@ -108,7 +136,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
 
     let isDone = false;
 
-    const runMode = state.mode;
+    const runMode = opts.mode || state.mode;
     let activeTools = getToolsForMode(runMode, !!runModelVision);
     const runModeSession = state.sessions[runSessionId];
 
@@ -141,6 +169,63 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                 }
             }
             firstIteration = false;
+
+            // This is the only steering injection point. It runs after
+            // auto-compression and after the previous iteration has committed
+            // every tool result (including synthetic results for unexecuted calls).
+            if (!isSuperseded() && !runGen.retryCancelled) {
+                const steeringItems = consumeSteerRequestsForRun(runSessionId, mySeq);
+                if (steeringItems.length) {
+                    let steeringRecords;
+                    let steeringRenderHTML;
+                    try {
+                        steeringRecords = steeringItems.map(item => {
+                            const materialized = materializePendingPrompt(item, { sessionId: runSessionId, steered: true });
+                            const content = materialized.attachedImageUrls.length
+                                ? [{ type: 'text', text: materialized.fullPromptForLLM }, ...materialized.attachedImageUrls.map(url => ({ type: 'image_url', image_url: { url } }))]
+                                : materialized.fullPromptForLLM;
+                            return {
+                                id: materialized.msgId,
+                                role: 'user',
+                                content,
+                                ts: materialized.submitTs,
+                                deliveryMode: 'steer',
+                                runSeq: mySeq,
+                                sessionId: runSessionId,
+                                preparedPrompt: materialized
+                            };
+                        });
+                        // Validate every render payload before changing either
+                        // the transcript or the pending queue.
+                        steeringRenderHTML = steeringRecords.map(record => record.preparedPrompt?.html);
+                        if (steeringRenderHTML.some(html => !html)) throw new Error('Missing prepared steering HTML');
+                    } catch (error) {
+                        prependSteerRequests(runSessionId, steeringItems);
+                        throw error;
+                    }
+                    if (!isSuperseded() && !runGen.retryCancelled
+                        && steeringItems.every(item => !item.cancelled)
+                        && appendSteeringRecords(runCtx.messages, steeringRecords, mySeq)) {
+                        steeringRenderHTML.forEach(html => {
+                            try {
+                                if (isRunLive()) print(html, '', runSessionId);
+                                else if (typeof window.print === 'function') window.print(html, '', runSessionId);
+                            } catch (error) {
+                                // A rendering failure must not abort the model
+                                // turn after clean provider records were committed.
+                                console.warn('Failed to render steering message:', error);
+                            }
+                        });
+                        runGen.hasNewContent = true;
+                        await saveSession(runSessionId);
+                        if (isRunLive()) renderQueuedPromptBanner();
+                    } else {
+                        // Defensive: never split an assistant tool-call block.
+                        prependSteerRequests(runSessionId, steeringItems);
+                    }
+                }
+            }
+            if (isSuperseded() || runGen.retryCancelled) break;
 
             startSpinner(`Running (${runMode} mode...`, runSessionId);
             iterController = new AbortController();
@@ -988,7 +1073,11 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     }
 
     // Superseded by a newer run on this session: leave shared state/UI to that run.
-    if (isSuperseded()) return;
+    if (isSuperseded()) {
+        settleRun();
+        deferSteerRequestsToQueue(runSessionId, mySeq);
+        return;
+    }
 
     runGen.isRunning = false;
     if (isRunLive()) updatePromptSendButton();
@@ -1013,14 +1102,32 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     }
     await saveSession(runSessionId);
     if (isRunLive()) focusPrompt();
+    // A run that ended without another model iteration cannot consume steering.
+    // Move those items to the visible FIFO queue instead of silently dropping them.
+    const deferredSteering = deferSteerRequestsToQueue(runSessionId, mySeq);
+    if (deferredSteering.length && isRunLive()) {
+        showToast('No further safe step occurred; steering was queued for the next turn', 'info');
+    }
     if (typeof window.captureWorkspaceSnapshotForSession === 'function') {
         const snapPromise = window.captureWorkspaceSnapshotForSession(runSessionId);
-        if (state.queuedPrompts && state.queuedPrompts[runSessionId]) {
-            await snapPromise;
-        }
+        if (hasPendingControlInput(runSessionId)) await snapPromise;
     }
-    drainQueuedPrompt(runSessionId);
-    window.subagentsCore?.onSessionIdleChanged?.(runSessionId);
+    // Settle before starting the next queued turn. The next run may replace the
+    // shared gen state, so no idle callback may run after this handoff.
+    settleRun();
+    if (runGen.runSeq === mySeq && !isSessionRunning(runSessionId)) {
+        Promise.resolve(drainQueuedPrompt(runSessionId, mySeq)).catch(error => {
+            console.warn('Queued turn failed:', error);
+            if (isRunLive()) renderQueuedPromptBanner();
+        });
+    }
+    if (isRunLive()) renderQueuedPromptBanner();
+    if (runGen.runSeq === mySeq) window.subagentsCore?.onSessionIdleChanged?.(runSessionId);
+    } catch (error) {
+        if (!isSuperseded()) runGen.isRunning = false;
+        settleRun();
+        throw error;
+    }
 }
 
 // --- AST_EXPORTS_START ---

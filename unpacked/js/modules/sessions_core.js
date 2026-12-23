@@ -30,12 +30,13 @@ async function clearAllSessions() {
 
     if (isAnySessionRunning()) {
         for (const s of Object.values(state.sessions)) {
-            if (s._gen && s._gen.isRunning) {
-                abortGeneration({ showResumeUI: false, sessionId: s.id });
+            if (s._gen && (s._gen.isRunning || s._gen.compressionInFlight)) {
+                abortGeneration({ showResumeUI: false, sessionId: s.id, discard: true });
             }
         }
     }
     window.subagentsCore?.clearAllSubagents?.('All sessions cleared');
+    clearAllSessionControls();
 
     sessionIds.forEach(id => deletedSessionIds.add(id));
     for (const id of sessionIds) {
@@ -155,8 +156,9 @@ window.createNewSession = createNewSession;
 // --- deleteSession.js ---
 async function deleteSession(sessionId, e) {
     if (e) e.stopPropagation();
+    clearSessionControls(sessionId);
     if (isSessionRunning(sessionId)) {
-        abortGeneration({ showResumeUI: false, sessionId });
+        abortGeneration({ showResumeUI: false, sessionId, discard: true });
     }
     window.subagentsCore?.clearSubagentsForSession?.(sessionId, 'Session deleted');
     const keys = (state.sessionIds && state.sessionIds.length) ? state.sessionIds : Object.keys(state.sessions);
@@ -329,7 +331,7 @@ window.getSessionRunningMs = getSessionRunningMs;
 
 // --- isAnySessionRunning.js ---
 function isAnySessionRunning() {
-    return Object.values(state.sessions).some(s => s._gen && s._gen.isRunning);
+    return Object.values(state.sessions).some(s => s._gen && (s._gen.isRunning || s._gen.compressionInFlight));
 }
 
 // --- AST_EXPORTS_START ---
@@ -380,7 +382,15 @@ function makeGenState() {
         // once per LLM iteration and would erase mid-turn subagent spend.
         subagentTokens: 0,
         subagentTokensEstimated: 0,
-        subagentReadChars: 0
+        subagentReadChars: 0,
+        // Boundary-only steering for the current run. runSeq/runSession checks
+        // prevent a late request from crossing into a newer turn.
+        controlEpoch: 0,
+        steerQueue: [],
+        steerRequested: false,
+        steerSequence: 0,
+        steerRunSeq: 0,
+        suppressQueuedDrain: false
     };
 }
 

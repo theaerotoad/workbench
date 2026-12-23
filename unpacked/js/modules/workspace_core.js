@@ -39,8 +39,8 @@ function closeWorkspace() {
 
     if (isAnySessionRunning()) {
         for (const s of Object.values(state.sessions)) {
-            if (s._gen && s._gen.isRunning) {
-                abortGeneration({ showResumeUI: false, sessionId: s.id });
+            if (s._gen && (s._gen.isRunning || s._gen.compressionInFlight)) {
+                abortGeneration({ showResumeUI: false, sessionId: s.id, discard: true });
             }
         }
     }
@@ -78,6 +78,7 @@ function closeWorkspace() {
 
     // Drop the session that belonged to the workspace we just left: the next
     // workspace creates its own set, and nothing from this one can leak back.
+    clearAllSessionControls();
     state.sessions = {};
     state.sessionIds = null;
     state.sessionMeta = null;
@@ -1041,6 +1042,7 @@ async function setWorkspace(handle, opts = {}) {
         if (typeof disposeWorkspaceModels === 'function') {
             disposeWorkspaceModels({ keepDirty: true });
         }
+        clearAllSessionControls();
         state.sessions = {};
         state.sessionIds = null;
         state.sessionMeta = null;
