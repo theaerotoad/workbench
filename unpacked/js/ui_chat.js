@@ -288,15 +288,37 @@ term.addEventListener('wheel', (e) => {
 railObserver.observe(term, { childList: true });
 term.addEventListener('scroll', updatePromptRail);
 
+// PageUp/PageDown (and Home/End) used to scroll #chat via its native
+// scrollbar. With the native bar hidden in favor of the custom rail, focus
+// sits in the prompt input (or nowhere focusable) and the keys fall through.
+// Listen at document level and scroll #chat directly, but only when focus
+// isn't in something that owns these keys (prompt input, Monaco, fields).
+// Capture phase so we win before any other handler; Ctrl/Meta/Alt combos
+// (Ctrl+PageUp/Down = tab cycling) are left alone.
+term.tabIndex = 0;
+document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key !== 'PageDown' && e.key !== 'PageUp' && e.key !== 'End' && e.key !== 'Home') return;
+    const ae = document.activeElement;
+    if (ae && ae !== document.body && ae !== term && !term.contains(ae)) {
+        const tag = ae.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ae.isContentEditable ||
+            ae.closest?.('.monaco-editor, [contenteditable="true"], [contenteditable=""]')) return;
+    }
+    const page = Math.max(term.clientHeight * 0.9, 1);
+    if (e.key === 'PageDown') { e.preventDefault(); term.scrollBy({ top: page }); }
+    else if (e.key === 'PageUp') { e.preventDefault(); term.scrollBy({ top: -page }); }
+    else if (e.key === 'End') { e.preventDefault(); term.scrollTop = term.scrollHeight; }
+    else if (e.key === 'Home') { e.preventDefault(); term.scrollTop = 0; }
+}, true);
+
 if (term) {
     _railWrapCount = term.querySelectorAll('.chat-prompt-wrap').length;
     rebuildPromptRailTicks();
     updatePromptRail();
     initPromptRailDrag();
-    promptRail.addEventListener('pointerenter', () => setPromptRailVisible(true));
-    promptRail.addEventListener('pointerleave', () => {
-        if (!_railDragging) setPromptRailVisible(false, { scheduleFade: false });
-    });
+    promptRail.addEventListener('pointerenter', () => setPromptRailHovering(true));
+    promptRail.addEventListener('pointerleave', () => setPromptRailHovering(false));
 }
 
 document.getElementById('prompt-bar').addEventListener('click', (e) => {

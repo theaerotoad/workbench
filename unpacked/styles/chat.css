@@ -52,13 +52,14 @@
    when idle, so the chat edge stays clean. */
 #chat {
     scrollbar-width: none; /* Firefox */
+    outline: none; /* keyboard-focusable for PageUp/PageDown; no visible ring needed */
 }
 #chat::-webkit-scrollbar { display: none; /* WebKit / Chromium */ }
 .prompt-rail {
     position: absolute;
     top: 0;
-    right: 2px;
-    width: 14px;
+    right: 0;
+    width: 24px; /* wider than the visible track: hovering "near" it wakes the rail */
     height: 100%;
     /* Ticks are absolutely positioned by layoutPromptRailTicks(); no flex flow. */
     pointer-events: none;
@@ -77,16 +78,18 @@
 }
 .prompt-rail-thumb {
     position: absolute;
-    left: 2px;
+    left: 16px; /* flush with the chat edge, matching the old 6px native bar */
     width: 6px;
     border-radius: 3px;
-    background: var(--border);
+    /* App highlight color, like the send button / active accents. */
+    background: var(--highlight, var(--primary));
     cursor: grab;
     pointer-events: none; /* enabled only while .visible */
-    transition: background 0.15s ease;
+    transition: background 0.15s ease, box-shadow 0.15s ease;
+    box-shadow: 0 0 6px rgba(var(--primary-rgb), 0.45);
     touch-action: none;
 }
-.prompt-rail-thumb:hover { background: var(--border-highlight); }
+.prompt-rail-thumb:hover { background: var(--primary); box-shadow: 0 0 8px rgba(var(--primary-rgb), 0.6); }
 .prompt-rail-thumb:active { cursor: grabbing; background: var(--primary); }
 .prompt-rail-tick {
     position: absolute;

@@ -450,14 +450,23 @@ window.layoutPromptRailTicks = layoutPromptRailTicks;
 // --- AST_EXPORTS_END ---
 
 // --- promptRailVisibility.js ---
-// The rail only shows while scrolling, dragging the thumb, or hovering it;
-// idle it fades out so the chat edge stays clean.
+// The rail shows while scrolling, dragging the thumb, or hovering near it;
+// when idle it fades out (after a generous delay) so the chat edge stays
+// clean. Hover/drag suppress the idle fade entirely — the rail must not
+// vanish while the pointer is travelling to a dot.
 function setPromptRailVisible(visible, { scheduleFade = true } = {}) {
     promptRail.classList.toggle('visible', visible);
     clearTimeout(_railFadeTimer);
-    if (visible && scheduleFade && !_railDragging) {
-        _railFadeTimer = setTimeout(() => setPromptRailVisible(false, { scheduleFade: false }), 1500);
+    if (visible && scheduleFade && !_railDragging && !_railHovering) {
+        _railFadeTimer = setTimeout(() => setPromptRailVisible(false, { scheduleFade: false }), 3000);
     }
+}
+// Show on hover (no fade scheduled while hovering); on leaving the hit zone,
+// give a few seconds of grace before fading.
+function setPromptRailHovering(hovering) {
+    _railHovering = hovering;
+    if (hovering) setPromptRailVisible(true, { scheduleFade: false });
+    else if (!_railDragging) setPromptRailVisible(true);
 }
 function initPromptRailDrag() {
     const thumb = promptRail.querySelector('.prompt-rail-thumb');
@@ -496,6 +505,7 @@ function initPromptRailDrag() {
 
 // --- AST_EXPORTS_START ---
 window.setPromptRailVisible = setPromptRailVisible;
+window.setPromptRailHovering = setPromptRailHovering;
 window.initPromptRailDrag = initPromptRailDrag;
 // --- AST_EXPORTS_END ---
 
