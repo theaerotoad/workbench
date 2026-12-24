@@ -9,7 +9,7 @@ summary: Plan, Ask, and Code modes — plus sessions, subagents, and how state i
 
 ## The three modes
 
-**PLAN** — read-only exploration. Maps files and drafts a step-by-step plan into `.agent_plan.md` without touching your workspace. Best when you're not sure where a change belongs. `@file` to point it at something specific.
+**PLAN** — read-only exploration. Maps files and drafts a step-by-step plan into `.agent_plan.md` (creating it with `write`, revising it with `edit`) without touching any other file. Best when you're not sure where a change belongs. `@file` to point it at something specific.
 
 **ASK** — read-only Q&A. Explains behaviour, traces a call path, searches for us- ages. No file edits.
 

@@ -75,6 +75,51 @@ class TestKitExports(unittest.TestCase):
         self.assertNotIn("saveWorkspaceToolsState", body)
 
 
+class TestBulkResetDefaults(unittest.TestCase):
+    """Workspace-tab Danger Zone: bulk resets of shipped prompts / built-in tools."""
+
+    def _slice(self, src, start_marker, end_marker):
+        start = src.index(start_marker)
+        return src[start:src.index(end_marker, start)]
+
+    def test_danger_zone_lives_in_workspace_pane(self):
+        start = TEMPLATE.index('id="settings-pane-workspace"')
+        end = TEMPLATE.index('</section>', start)
+        block = TEMPLATE[start:end]
+        self.assertIn('id="settings-reset-prompts"', block)
+        self.assertIn('id="settings-reset-tools"', block)
+        self.assertIn('id="settings-reset-prompts-count"', block)
+        self.assertIn('id="settings-reset-tools-count"', block)
+        self.assertIn('s-button--danger', block)
+
+    def test_registry_bulk_wrappers_exported_and_scoped(self):
+        for name in ("countModifiedPrompts", "resetAllPromptsToDefault",
+                     "countModifiedBuiltinTools", "resetAllBuiltinToolsToDefault"):
+            with self.subTest(fn=name):
+                self.assertIn(f"window.{name} = {name};", REGISTRY)
+        prompts = self._slice(REGISTRY, "function resetAllPromptsToDefault", "// --- AST_EXPORTS_START ---")
+        self.assertIn("PROMPT_MODE_ORDER", prompts)
+        self.assertIn("saveModePrompts", prompts)
+        tools = self._slice(REGISTRY, "function resetAllBuiltinToolsToDefault", "// --- AST_EXPORTS_START ---")
+        self.assertIn("BUILTIN_TOOL_NAMES", tools)
+        self.assertIn("resetToolToDefault(name)", tools)
+        # Snapshot the modified set before mutating: re-counting inside the
+        # loop would stop after the first reset.
+        self.assertIn("const modified = new Set(", tools)
+        # Custom tools are outside BUILTIN_TOOL_NAMES and must never be touched.
+        self.assertNotIn("loadToolFilesState()", tools.split("modified.forEach")[1])
+
+    def test_modal_wires_both_buttons_with_count_aware_confirms(self):
+        self.assertIn("document.getElementById('settings-reset-prompts')", SETTINGS_MODAL_JS)
+        self.assertIn("document.getElementById('settings-reset-tools')", SETTINGS_MODAL_JS)
+        self.assertIn("window.resetAllPromptsToDefault()", SETTINGS_MODAL_JS)
+        self.assertIn("window.resetAllBuiltinToolsToDefault()", SETTINGS_MODAL_JS)
+        self.assertIn("danger: true", SETTINGS_MODAL_JS)
+        # Counts refresh when the workspace tab is shown, not just after a reset.
+        workspace = self._slice(SETTINGS_MODAL_JS, "} else if (tabId === 'workspace') {", "} else if (tabId === 'subagents') {")
+        self.assertIn("window.refreshResetCounts()", workspace)
+
+
 class TestTemplateKitMigration(unittest.TestCase):
     def test_no_tri_or_duo_switch_in_settings_panes(self):
         panes = settings_panes(TEMPLATE)
@@ -181,8 +226,10 @@ class TestKitCss(unittest.TestCase):
             self.assertIn(cls, KIT_CSS, f"alias for {cls} must exist")
 
     def test_danger_zone_lives_in_data_pane(self):
-        # Moved from Workspace to Data; the button id must survive (two JS
-        # call sites bind it by id).
+        # The destructive clear-data button moved from Workspace to Data; its
+        # id must survive (two JS call sites bind it by id). The Workspace
+        # pane now carries its own, separate Danger Zone (bulk defaults
+        # reset, see TestBulkResetDefaults) — only clear-data stays Data-only.
         data_start = TEMPLATE.index('id="settings-pane-data"')
         about_start = TEMPLATE.index('id="settings-pane-about"')
         data_block = TEMPLATE[data_start:about_start]
@@ -190,7 +237,7 @@ class TestKitCss(unittest.TestCase):
         self.assertIn("Danger Zone", data_block)
         workspace_start = TEMPLATE.index('id="settings-pane-workspace"')
         appearance_start = TEMPLATE.index('id="settings-pane-appearance"')
-        self.assertNotIn("Danger Zone", TEMPLATE[workspace_start:appearance_start])
+        self.assertNotIn('id="btn-clear-data"', TEMPLATE[workspace_start:appearance_start])
         self.assertEqual(TEMPLATE.count('id="btn-clear-data"'), 1)
 
     def test_models_detail_rows_use_kit_layout(self):

@@ -490,6 +490,70 @@ class TestToolWiring(unittest.TestCase):
         self.assertLess(src.index("args.filepath = stripRootPrefix(args.filepath);"),
                         src.index("if (!(await api.fileExists(args.filepath)))"))
 
+    def test_edit_is_offered_in_plan_mode(self):
+        # getToolsForMode filters on TOOL_META.modes; without "plan" the handler
+        # guard below is unreachable, so both layers must change together.
+        meta = slice_between(TOOL_SRC["edit"], 'const TOOL_META = {', "// --- Pure Search", "edit TOOL_META")
+        self.assertIn('"plan"', meta)
+        self.assertIn('"code"', meta)
+
+    def test_edit_plan_guard_is_scoped_to_plan_file_after_normalization(self):
+        src = TOOL_SRC["edit"]
+        # The blanket plan rejection is gone; the scoped guard compares the
+        # normalized path (so "/workspace/.agent_plan.md" is accepted) against
+        # api.planFile, and a missing api.planFile rejects instead of assuming.
+        self.assertNotIn("Do not edit source code files", src)
+        self.assertIn("normalizePath(args.filepath) !== normalizePath(api.planFile)", src)
+        self.assertIn("!api.planFile ||", src)
+        guard = src.index("if (api.mode === 'plan'")
+        # guard must come after normalization and before the existence check,
+        # so the bare root gets the invalid-path error and a missing plan file
+        # still reports "not found" rather than being created by edit.
+        self.assertLess(src.index("args.filepath = stripRootPrefix(args.filepath);"), guard)
+        self.assertLess(guard, src.index("if (!(await api.fileExists(args.filepath)))"))
+        # ask mode stays strictly read-only, checked before any mutation
+        self.assertIn("if (api.mode === 'ask')", src)
+        self.assertLess(src.index("if (api.mode === 'ask')"), guard)
+
+    def test_plan_file_comparison_mirror(self):
+        # Behavioural mirror of normalizePath(stripRootPrefix(x)) == '.agent_plan.md':
+        # bash-style and ./-prefixed forms are the plan file; a real folder named
+        # 'workspace' or a nested copy of the same filename is not.
+        def js_normalize(p):
+            # Mirrors stripRootPrefix (NORMALIZE_TABLE semantics) + normalizePath.
+            s = p.strip().replace("\\", "/")
+            import re as _re
+            s = _re.sub(r"/{2,}", "/", s)
+            s = _re.sub(r"^(?:\./)+", "", s)
+            s = _re.sub(r"^(?:/\.)+(?=/)", "", s)
+            if s.startswith("/"):
+                m = _re.match(r"^/workspace(?:/([\s\S]*))?$", s)
+                if m:
+                    rest = (m.group(1) or "").removesuffix("/.")
+                    if rest in ("", "."):
+                        return ""
+                    s = rest
+                elif s == "/":
+                    return ""
+            return s.strip().lstrip("/")
+
+        for path in (".agent_plan.md", "/workspace/.agent_plan.md", "./.agent_plan.md"):
+            with self.subTest(path=path):
+                self.assertEqual(js_normalize(path), ".agent_plan.md")
+        for path in ("src/app.js", "workspace/.agent_plan.md",
+                     "old_plans_ignore/.agent_plan.md", "/tmp/.agent_plan.md"):
+            with self.subTest(path=path):
+                self.assertNotEqual(js_normalize(path), ".agent_plan.md")
+
+    def test_edit_normalizePath_matches_write(self):
+        expected = ("function normalizePath(p) {\n"
+                    "    const rooted = stripRootPrefix(p);\n"
+                    "    return String(rooted == null ? '' : rooted).trim().replace(/^\\/+/, '');\n"
+                    "}")
+        for name in ("edit", "write"):
+            with self.subTest(tool=name):
+                self.assertIn(expected, TOOL_SRC[name])
+
     def test_search_tools_note_on_the_empty_result_too(self):
         # A wrong prefix used to look like "nothing matched"; the note is what distinguishes it.
         self.assertIn("const pathNote = _pathNote();\n    if (pathNote) output =", TOOL_SRC["find"])
@@ -647,6 +711,30 @@ class TestNudges(unittest.TestCase):
         plan = slice_between(PROMPT_MODES, "plan: `PLAN MODE", "ask: `ASK MODE", "plan prompt")
         self.assertIn("Write to '{{planFile}}' exactly", plan)
         self.assertIn("never '/workspace/{{planFile}}'", plan)
+
+    def test_stored_pre_edit_plan_prompt_is_migratable(self):
+        # Browsers that ran the pre-edit build saved the old plan prompt verbatim
+        # into mode_prompts_json, where it overrides seedDefaultModePrompts().
+        # legacyDefaultModePrompts() must register that exact text under a
+        # superseded-variant key, and upgradeLegacyModePrompts() must map it back
+        # to the "plan" default — otherwise the new prompt never reaches them.
+        legacy = slice_between(PROMPT_MODES, "function legacyDefaultModePrompts",
+                               "// --- AST_EXPORTS_START ---", "legacy prompts")
+        self.assertIn("planEditRestricted:", legacy)
+        self.assertIn("edit, rename, delete and py_run are unavailable here", legacy)
+        self.assertIn("Write the whole plan in one write call; if you revise it, rewrite it completely.", legacy)
+        upgrade = slice_between(PROMPT_MODES, "function upgradeLegacyModePrompts",
+                                "// --- AST_EXPORTS_START ---", "upgradeLegacyModePrompts")
+        self.assertIn("planEditRestricted: 'plan'", upgrade)
+        # The variant's body must be the pre-edit seed, not the current one.
+        self.assertNotIn("edit works ONLY for", legacy)
+
+    def test_plan_mode_prompt_teaches_edit_for_plan_file_only(self):
+        plan = slice_between(PROMPT_MODES, "plan: `PLAN MODE", "ask: `ASK MODE", "plan prompt")
+        self.assertNotIn("edit, rename, delete and py_run are unavailable here", plan)
+        self.assertIn("edit works ONLY for '{{planFile}}'", plan)
+        self.assertIn("revise it afterwards with edit on '{{planFile}}'", plan)
+        self.assertIn("Never edit any other file", plan)
 
     def test_plan_write_tool_description_is_qualified(self):
         self.assertIn('not "/workspace/${PLAN_FILE}"', TOOLS_REGISTRY)

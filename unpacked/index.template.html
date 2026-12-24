@@ -388,6 +388,30 @@
                                 <p class="s-field-hint">Requires LibreOffice on the machine running <code>server.py</code> (or start it with <code>--soffice-path</code>). Files up to 400 MB; conversion times out after 180 s.</p>
                             </div>
                         </div>
+
+                        <div class="s-section" id="settings-defaults-group">
+                            <div class="s-section-header">
+                                <span class="icon">restart_alt</span>
+                                <span>Danger Zone</span>
+                            </div>
+                            <div class="s-section-body">
+                                <p class="s-field-hint">Restore shipped defaults. Unmodified built-ins already refresh on every build — these reset only what you have changed. Custom tools, viewers, skills, models, and other settings are never touched.</p>
+                                <div class="s-field">
+                                    <button type="button" id="settings-reset-prompts" class="s-button s-button--danger" title="Reset all mode prompts (system, plan, ask, code, title) to the shipped defaults">
+                                        <span class="icon">description</span>
+                                        <span>Reset Prompts to Defaults</span>
+                                    </button>
+                                    <span id="settings-reset-prompts-count" class="s-field-hint"></span>
+                                </div>
+                                <div class="s-field">
+                                    <button type="button" id="settings-reset-tools" class="s-button s-button--danger" title="Reset all built-in tools to the shipped source">
+                                        <span class="icon">build</span>
+                                        <span>Reset Built-in Tools to Defaults</span>
+                                    </button>
+                                    <span id="settings-reset-tools-count" class="s-field-hint"></span>
+                                </div>
+                            </div>
+                        </div>
                     </section>
                     <section class="settings-pane" id="settings-pane-appearance" data-pane="appearance">
                         <div class="s-section-label">Theme &amp; Colors</div>

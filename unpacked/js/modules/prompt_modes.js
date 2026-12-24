@@ -523,7 +523,7 @@ COMMUNICATION
 - Be concise and concrete. Cite code as \`path:line\`. Separate what you verified from what you're assuming. Ask only when the answer would change what you do.`,
         plan: `PLAN MODE: investigate and write a concrete, step-by-step implementation plan to '{{planFile}}'.
 
-- write works ONLY for '{{planFile}}'. edit, rename, delete and py_run are unavailable here, so you cannot run code. Base the plan on the source.
+- write works ONLY for '{{planFile}}' (creating it). Once it exists, edit works ONLY for '{{planFile}}' too — revise the plan surgically with search/replace or line-anchored edits instead of rewriting it wholesale, and use unique search_blocks so you don't edit the wrong section. edit cannot create the file, and every other file is read-only here. rename, delete and py_run are unavailable, so you cannot run code. Base the plan on the source.
 - Write to '{{planFile}}' exactly — never '/workspace/{{planFile}}'. A leading "/workspace/" is the bash/py_run root, not a tool path; write corrects it, but the canonical name has no slash and no directory.
 - "/execute-plan" later sends the plan file's text as the Code-mode task, possibly in a fresh context. Make it self-contained; don't refer to anything that exists only in this conversation.
 - Investigate structurally: map the affected packages to get exact symbols and line ranges for the plan. grep for every usage of anything that will change. Read only the ranges you need to understand behaviour. Check existing tests, conventions and indentation style.
@@ -536,7 +536,7 @@ PLAN FORMAT
 4. Verification: specific tests, a py_run snippet (Code mode may have Python), or manual checks, with the expected outcome.
 5. Risks and open questions.
 
-Write the whole plan in one write call; if you revise it, rewrite it completely. Then give the user a 3-6 bullet summary.`,
+Create the plan in one write call; revise it afterwards with edit on '{{planFile}}'. Never edit any other file. Then give the user a 3-6 bullet summary.`,
         ask: `ASK MODE: read-only Q&A and code analysis.
 
 - You cannot modify files. edit, write, rename and delete are unavailable. If the user wants changes, describe them (a short diff or snippet is fine) and suggest Code mode.
@@ -592,6 +592,26 @@ window.seedDefaultModePrompts = seedDefaultModePrompts;
 // still equal one of these were never customised, so they can be upgraded to the new defaults.
 function legacyDefaultModePrompts() {
     return {
+        // The plan prompt as it shipped before edit was allowed on the plan file
+        // ("edit ... are unavailable here"). Browsers that ran that build saved it
+        // verbatim into mode_prompts_json, where it overrides seedDefaultModePrompts()
+        // until upgraded here. Keep this exact text: trim() equality is the test.
+        planEditRestricted: `PLAN MODE: investigate and write a concrete, step-by-step implementation plan to '{{planFile}}'.
+
+- write works ONLY for '{{planFile}}'. edit, rename, delete and py_run are unavailable here, so you cannot run code. Base the plan on the source.
+- Write to '{{planFile}}' exactly — never '/workspace/{{planFile}}'. A leading "/workspace/" is the bash/py_run root, not a tool path; write corrects it, but the canonical name has no slash and no directory.
+- "/execute-plan" later sends the plan file's text as the Code-mode task, possibly in a fresh context. Make it self-contained; don't refer to anything that exists only in this conversation.
+- Investigate structurally: map the affected packages to get exact symbols and line ranges for the plan. grep for every usage of anything that will change. Read only the ranges you need to understand behaviour. Check existing tests, conventions and indentation style.
+- Ask the user only about ambiguities that change the design. Otherwise state your assumption in the plan.
+
+PLAN FORMAT
+1. Goal: one or two sentences, plus non-goals and constraints (e.g. paths that must not be touched).
+2. Findings: relevant files and symbols as \`path:line\` (e.g. \`store/search.py:15-375 SearchMixin.hybrid_search\`), and how the current code works.
+3. Steps, numbered. For each: file, the symbol to anchor on (names survive line drift better than line numbers), what changes, and why. Mark new files NEW. Keep each step small enough for one or a few edit calls.
+4. Verification: specific tests, a py_run snippet (Code mode may have Python), or manual checks, with the expected outcome.
+5. Risks and open questions.
+
+Write the whole plan in one write call; if you revise it, rewrite it completely. Then give the user a 3-6 bullet summary.`,
         plan: `You are in PLAN MODE.
 
 RULES:
@@ -629,10 +649,15 @@ function upgradeLegacyModePrompts(prompts) {
     if (!prompts || typeof prompts !== 'object') return upgraded;
     const legacy = legacyDefaultModePrompts();
     const current = seedDefaultModePrompts();
+    // Superseded variants of the same mode key (e.g. the pre-edit plan prompt,
+    // stored under "plan" but registered as "planEditRestricted") map to the
+    // current default for the mode they replaced, not to a key of that name.
+    const legacyTargets = { planEditRestricted: 'plan' };
     for (const key of Object.keys(legacy)) {
-        if (typeof prompts[key] === 'string' && prompts[key].trim() === legacy[key].trim()) {
-            prompts[key] = current[key];
-            upgraded.push(key);
+        const target = legacyTargets[key] || key;
+        if (typeof prompts[target] === 'string' && prompts[target].trim() === legacy[key].trim()) {
+            prompts[target] = current[target];
+            upgraded.push(target);
         }
     }
     return upgraded;

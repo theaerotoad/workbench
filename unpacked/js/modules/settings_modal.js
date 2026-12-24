@@ -215,6 +215,9 @@ function notifyTabActivated(tabId, opts = {}) {
         if (typeof window.applyConfigToUI === 'function') {
             window.applyConfigToUI();
         }
+        if (typeof window.refreshResetCounts === 'function') {
+            window.refreshResetCounts();
+        }
     } else if (tabId === 'subagents') {
         if (typeof window.applyConfigToUI === 'function') {
             window.applyConfigToUI();
@@ -434,6 +437,70 @@ export function initSettingsModal() {
       if (layer) layer.style.setProperty('--bg-brightness', `${val}%`);
      });
     }
+
+    // Workspace tab: Danger Zone — bulk resets of shipped defaults.
+    // Counts are refreshed whenever the workspace tab is shown (see
+    // notifyTabActivated) and after each reset, so a stale count never
+    // confirms a reset that would be a no-op.
+    const refreshResetCounts = () => {
+        const promptsCount = document.getElementById('settings-reset-prompts-count');
+        const toolsCount = document.getElementById('settings-reset-tools-count');
+        if (promptsCount && typeof window.countModifiedPrompts === 'function') {
+            const n = window.countModifiedPrompts();
+            promptsCount.textContent = n === 0 ? 'All prompts match the shipped defaults.' : `${n} prompt${n === 1 ? '' : 's'} differ${n === 1 ? 's' : ''} from the shipped defaults.`;
+        }
+        if (toolsCount && typeof window.countModifiedBuiltinTools === 'function') {
+            const n = window.countModifiedBuiltinTools();
+            toolsCount.textContent = n === 0 ? 'All built-in tools match the shipped source.' : `${n} built-in tool${n === 1 ? '' : 's'} differ${n === 1 ? 's' : ''} from the shipped source.`;
+        }
+    };
+    const btnResetPrompts = document.getElementById('settings-reset-prompts');
+    const btnResetTools = document.getElementById('settings-reset-tools');
+    if (btnResetPrompts) {
+        btnResetPrompts.addEventListener('click', async () => {
+            if (typeof window.resetAllPromptsToDefault !== 'function') return;
+            const n = typeof window.countModifiedPrompts === 'function' ? window.countModifiedPrompts() : 0;
+            if (n === 0) {
+                if (typeof window.showToast === 'function') window.showToast('Prompts already match the shipped defaults.', 'info');
+                return;
+            }
+            const ok = typeof window.confirmDialog === 'function'
+                ? await window.confirmDialog(
+                    `Reset all mode prompts to the shipped defaults?\n\n${n} prompt${n === 1 ? '' : 's'} will be replaced (system, plan, ask, code, title). Custom modes are not affected.`,
+                    { confirmLabel: 'Reset', danger: true }
+                )
+                : window.confirm(`Reset all mode prompts to the shipped defaults? ${n} will be replaced.`);
+            if (!ok) return;
+            const changed = window.resetAllPromptsToDefault();
+            refreshResetCounts();
+            if (typeof window.showToast === 'function') {
+                window.showToast(changed === 0 ? 'Prompts already match the shipped defaults.' : `Reset ${changed} prompt${changed === 1 ? '' : 's'} to defaults.`, changed === 0 ? 'info' : 'success');
+            }
+        });
+    }
+    if (btnResetTools) {
+        btnResetTools.addEventListener('click', async () => {
+            if (typeof window.resetAllBuiltinToolsToDefault !== 'function') return;
+            const n = typeof window.countModifiedBuiltinTools === 'function' ? window.countModifiedBuiltinTools() : 0;
+            if (n === 0) {
+                if (typeof window.showToast === 'function') window.showToast('Built-in tools already match the shipped source.', 'info');
+                return;
+            }
+            const ok = typeof window.confirmDialog === 'function'
+                ? await window.confirmDialog(
+                    `Reset all built-in tools to the shipped source?\n\n${n} built-in tool${n === 1 ? '' : 's'} will be replaced, including any deleted built-ins. Custom tools are not affected.`,
+                    { confirmLabel: 'Reset', danger: true }
+                )
+                : window.confirm(`Reset all built-in tools to the shipped source? ${n} will be replaced.`);
+            if (!ok) return;
+            const reset = window.resetAllBuiltinToolsToDefault();
+            refreshResetCounts();
+            if (typeof window.showToast === 'function') {
+                window.showToast(reset === 0 ? 'Built-in tools already match the shipped source.' : `Reset ${reset} built-in tool${reset === 1 ? '' : 's'} to defaults.`, reset === 0 ? 'info' : 'success');
+            }
+        });
+    }
+    window.refreshResetCounts = refreshResetCounts;
 
     // Data tab: Backup & Restore Controls
     const btnDownloadBackup = document.getElementById('btn-download-backup');

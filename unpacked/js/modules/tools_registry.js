@@ -1037,6 +1037,84 @@ function restoreAgentFile(path) {
 window.restoreAgentFile = restoreAgentFile;
 // --- AST_EXPORTS_END ---
 
+// --- countModifiedPrompts.js ---
+// How many shipped prompt defaults the live MODE_PROMPTS currently differ from.
+// Custom modes are not in PROMPT_MODE_ORDER and are never counted or reset.
+function countModifiedPrompts() {
+    const defaults = seedDefaultModePrompts();
+    return PROMPT_MODE_ORDER.filter(mode => (MODE_PROMPTS[mode] || '').trim() !== (defaults[mode] || '').trim()).length;
+}
+
+// --- AST_EXPORTS_START ---
+window.countModifiedPrompts = countModifiedPrompts;
+// --- AST_EXPORTS_END ---
+
+// --- resetAllPromptsToDefault.js ---
+// Bulk counterpart of restoreAgentFile's 'prompt' branch: replace every shipped
+// prompt with its seed default. saveModePrompts() persists to localStorage and
+// rewrites the .agent/prompts/*.md virtual files, so both stores agree afterwards.
+// Returns how many prompts actually changed.
+function resetAllPromptsToDefault() {
+    const defaults = seedDefaultModePrompts();
+    let changed = 0;
+    PROMPT_MODE_ORDER.forEach(mode => {
+        if ((MODE_PROMPTS[mode] || '').trim() !== (defaults[mode] || '').trim()) changed++;
+        MODE_PROMPTS[mode] = defaults[mode];
+    });
+    if (typeof window.saveModePrompts === 'function') window.saveModePrompts();
+    if (typeof renderExplorerTree === 'function') renderExplorerTree();
+    return changed;
+}
+
+// --- AST_EXPORTS_START ---
+window.resetAllPromptsToDefault = resetAllPromptsToDefault;
+// --- AST_EXPORTS_END ---
+
+// --- countModifiedBuiltinTools.js ---
+// How many built-in tools differ from the shipped source: persisted overrides,
+// deleted built-ins, or an in-memory registry copy that no longer matches the seed.
+// Unmodified built-ins are never persisted, so a clean state counts zero.
+function countModifiedBuiltinTools() {
+    const persisted = loadToolFilesState();
+    const seeded = seedBuiltinToolSources();
+    return BUILTIN_TOOL_NAMES.filter(name => {
+        if (wasToolEverDeleted(name) || name in persisted) return true;
+        const current = registry.files[toolFilePath(name)];
+        return typeof current === 'string' && !!current.trim() && current !== seeded[name];
+    }).length;
+}
+
+// --- AST_EXPORTS_START ---
+window.countModifiedBuiltinTools = countModifiedBuiltinTools;
+// --- AST_EXPORTS_END ---
+
+// --- resetAllBuiltinToolsToDefault.js ---
+// Bulk counterpart of resetToolToDefault: restore every built-in tool to the
+// shipped source (forgetting persisted overrides and deleted markers). Custom
+// tools are not in BUILTIN_TOOL_NAMES and are never touched. Returns how many
+// built-ins were actually reset (0 when nothing differed).
+function resetAllBuiltinToolsToDefault() {
+    // Snapshot the modified set first: resetToolToDefault mutates the state
+    // countModifiedBuiltinTools() reads, so re-checking inside the loop would
+    // stop after the first reset.
+    const modified = new Set(BUILTIN_TOOL_NAMES.filter(name => {
+        if (wasToolEverDeleted(name) || name in loadToolFilesState()) return true;
+        const current = registry.files[toolFilePath(name)];
+        return typeof current === 'string' && !!current.trim() && current !== seedBuiltinToolSources()[name];
+    }));
+    let reset = 0;
+    modified.forEach(name => {
+        if (resetToolToDefault(name)) reset++;
+    });
+    if (reset && typeof renderToolsList === 'function') renderToolsList();
+    if (reset && typeof renderExplorerTree === 'function') renderExplorerTree();
+    return reset;
+}
+
+// --- AST_EXPORTS_START ---
+window.resetAllBuiltinToolsToDefault = resetAllBuiltinToolsToDefault;
+// --- AST_EXPORTS_END ---
+
 // --- saveToolFilesState.js ---
 function saveToolFilesState(filesMap) {
     const wsKey = getWorkspaceToolsKey();

@@ -84,6 +84,7 @@ const TOOL_META = {
         ]
     },
     "modes": [
+        "plan",
         "code"
     ],
     "permission": "ask",
@@ -1063,6 +1064,13 @@ function _pathNote() {
     return `[note: corrected ${_strippedPaths.length} bash-style path${_strippedPaths.length === 1 ? '' : 's'} \u2014 these tools take workspace-relative paths like "src/app.js", not the "/workspace/..." paths bash and py_run print. Corrected: ${ex}${more}. Use relative paths in later calls and subagent briefs.]`;
 }
 
+// Same as write.js's normalizePath: strip the bash-style root prefix, then trim and
+// drop leading slashes. Kept outside the byte-identical root-tolerance block above.
+function normalizePath(p) {
+    const rooted = stripRootPrefix(p);
+    return String(rooted == null ? '' : rooted).trim().replace(/^\/+/, '');
+}
+
 // --- Handler -----------------------------------------------------------------
 
 async function handler(args, api) {
@@ -1137,19 +1145,21 @@ async function handler(args, api) {
     // --- Mode Guards --------------------------------------------------------
 
     if (api.mode === 'ask') return { output: "ERROR: Ask mode is strictly read-only. File modification is disabled. Switch to Code mode to apply changes." };
-    if (api.mode === 'plan') return { output: `ERROR: Plan mode is for planning only. Do not edit source code files. Write the complete plan to ${api.planFile}.` };
 
     // Correct a bash-style "/workspace/..." path ONCE, here, so every later read of
     // args.filepath (guards, readFile/writeFile, headers, summaries, error cards) sees the same
     // target the host will resolve. args is this call's own deserialized object, so mutating it
-    // cannot be observed outside the run.
+    // cannot be observed outside the run. Normalize before the plan guard so it compares the
+    // same target the host will write — a raw "/workspace/.agent_plan.md" must be accepted.
     args.filepath = stripRootPrefix(args.filepath);
     if (!args.filepath || typeof args.filepath !== 'string') {
         const msg = 'Invalid filepath. Pass a workspace-relative path such as "src/app.js" — the bare workspace root is not a file.';
         await api.showUI(renderErrorHtml(String(args.filepath || ''), msg));
         return { output: `ERROR: ${msg}` };
     }
-
+    if (api.mode === 'plan' && (!api.planFile || normalizePath(args.filepath) !== normalizePath(api.planFile))) {
+        return { output: `ERROR: Plan mode can only edit "${api.planFile}" (workspace-relative, with no leading slash or "/workspace/" prefix). Write the complete plan to ${api.planFile}, or use edit on it once it exists. You cannot modify other files until the plan is approved.` };
+    }
     if (!(await api.fileExists(args.filepath))) {
         const msg = `${args.filepath} not found`;
         await api.showUI(renderErrorHtml(args.filepath, msg));
