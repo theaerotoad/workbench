@@ -14,8 +14,10 @@ WebDAV lets workbench read and write real project folders over HTTP. It works in
 workbench ships one:
 
 ```bash
-python3 server.py --static-dir unpacked --webdav-dir ~/projects/my-app --kb-dir kb
+python3 server.py --config workbench.yml
 ```
+
+Generate that file once with `python3 server.py --setup`, or start with `--static-dir unpacked --webdav-dir ~/projects/my-app --kb-dir kb` on the command line instead.
 
 Then **Connect WebDAV** in the left rail, and use `http://127.0.0.1:8000/webdav/<folder>/`. When the app is served by that same `server.py`, the dialog prefills the URL for you.
 

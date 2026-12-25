@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import logging
 import argparse
 import uvicorn
@@ -26,6 +27,7 @@ from wsgidav.wsgidav_app import WsgiDAVApp
 
 # Local Proxy
 from mcp_proxy import StdioToSSEProxy
+from server_config import ConfigError, expand_paths, load_config, merge_with_cli, run_setup
 from state_store import StateStore
 from lease_manager import LeaseManager
 from state_api import make_state_routes
@@ -1039,45 +1041,74 @@ def create_app(
 
 def main():
     parser = argparse.ArgumentParser(description="Unified Coding Agent Server")
-    parser.add_argument("--port", type=int, default=5050, help="Port to run the server on")
-    parser.add_argument("--host", type=str, default="127.0.0.1", help="Host to bind to")
-    parser.add_argument("--webdav-dir", type=str, default=".", help="Directory to serve via WebDAV")
-    parser.add_argument("--static-dir", type=str, default="extracted", help="Directory to serve static HTML frontend from")
-    parser.add_argument("--jsutils-dir", type=str, default="jsutils", help="Directory containing JS tool utilities to serve")
-    parser.add_argument("--mcp-command", type=str, nargs="+", help="Command to run for MCP stdio (e.g., npx -y @modelcontextprotocol/server-everything)")
-    parser.add_argument("--stdio-mcp-cfg", type=str, help="Path to YAML config for multiple dynamic stdio MCP servers")
+    # Defaults are None sentinels so server_config.merge_with_cli() can tell
+    # "flag given on the command line" from "flag not given" (config file /
+    # built-in defaults then apply). office_allowed_origin keeps default=[]:
+    # emptiness means unset there.
+    parser.add_argument("--port", type=int, default=None, help="Port to run the server on (default: 5050, or from --config)")
+    parser.add_argument("--host", type=str, default=None, help="Host to bind to (default: 127.0.0.1, or from --config)")
+    parser.add_argument("--webdav-dir", type=str, default=None, help="Directory to serve via WebDAV (default: ., or from --config)")
+    parser.add_argument("--static-dir", type=str, default=None, help="Directory to serve static HTML frontend from (default: extracted, or from --config)")
+    parser.add_argument("--jsutils-dir", type=str, default=None, help="Directory containing JS tool utilities to serve (default: jsutils, or from --config)")
+    parser.add_argument("--mcp-command", type=str, nargs="+", default=None, help="Command to run for MCP stdio (e.g., npx -y @modelcontextprotocol/server-everything)")
+    parser.add_argument("--stdio-mcp-cfg", type=str, default=None, help="Path to YAML config for multiple dynamic stdio MCP servers")
     parser.add_argument("--data-dir", type=str, default=None, help="Directory for persistent SQLite state storage (enables server sync)")
     parser.add_argument("--sync-secrets", action="store_true", default=False, help="Allow syncing model API keys and WebDAV passwords to the server")
-    parser.add_argument("--max-record-mb", type=int, default=64, help="Maximum decompressed size of a single stored record in MB (default: 64)")
+    parser.add_argument("--no-sync-secrets", action="store_true", default=False, help="Disable --sync-secrets from the config file")
+    parser.add_argument("--max-record-mb", type=int, default=None, help="Maximum decompressed size of a single stored record in MB (default: 64)")
     parser.add_argument("--soffice-path", type=str, default=None, help="Path to the LibreOffice soffice executable for Office->PDF conversion (default: $WORKBENCH_SOFFICE, then PATH and common install locations)")
-    parser.add_argument("--office-max-mb", type=int, default=400, help="Maximum Office document size to convert, in MB (default: 400)")
-    parser.add_argument("--office-timeout-s", type=int, default=180, help="Timeout for one Office conversion, in seconds (default: 180)")
-    parser.add_argument("--office-concurrency", type=int, default=1, help="Maximum concurrent Office conversions (default: 1)")
+    parser.add_argument("--office-max-mb", type=int, default=None, help="Maximum Office document size to convert, in MB (default: 400)")
+    parser.add_argument("--office-timeout-s", type=int, default=None, help="Timeout for one Office conversion, in seconds (default: 180)")
+    parser.add_argument("--office-concurrency", type=int, default=None, help="Maximum concurrent Office conversions (default: 1)")
     parser.add_argument("--office-allowed-origin", action="append", default=[], help="Extra Origin allowed to call the Office conversion API (repeatable; default: same-origin only)")
     parser.add_argument("--skills-dir", type=str, default=None, help="Directory of available skills to import into workspaces (each subdirectory with a SKILL.md becomes a skill)")
     parser.add_argument("--kb-dir", type=str, default=None, help="Directory of cross-referenceable markdown docs (kb/) served to the start screen's Welcome panel at /api/kb")
-    
+    parser.add_argument("--config", type=str, default=None, help="Path to a YAML server config file (default: ./workbench.yml if present)")
+    parser.add_argument("--setup", action="store_true", default=False, help="Interactively generate a config file and exit (does not start the server)")
+    parser.add_argument("--setup-output", type=str, default="workbench.yml", help="Where --setup writes the config file (default: workbench.yml)")
+    parser.add_argument("--setup-force", action="store_true", default=False, help="Overwrite the --setup output file if it already exists")
+    parser.add_argument("--yes", "-y", action="store_true", default=False, help="With --setup: write defaults without prompting")
+
     args = parser.parse_args()
+    if args.setup:
+        run_setup(args)
+        return
+
+    config_path = args.config
+    if config_path is None and os.path.exists("workbench.yml"):
+        config_path = "workbench.yml"
+    cfg = {}
+    if config_path is not None:
+        if args.config is not None and not os.path.exists(config_path):
+            parser.error(f"config file not found: {config_path}")
+        try:
+            cfg = expand_paths(load_config(config_path), os.path.dirname(os.path.abspath(config_path)))
+        except ConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        logger.info(f"Loaded config from {config_path}")
+
+    settings = merge_with_cli(cfg, args)
     app = create_app(
-        webdav_dir=args.webdav_dir,
-        static_dir=args.static_dir,
-        jsutils_dir=args.jsutils_dir,
-        stdio_mcp_cfg=args.stdio_mcp_cfg,
-        mcp_command=args.mcp_command,
-        data_dir=args.data_dir,
-        sync_secrets=args.sync_secrets,
-        max_record_mb=args.max_record_mb,
-        skills_dir=args.skills_dir,
-        kb_dir=args.kb_dir,
-        soffice_path=args.soffice_path,
-        max_office_mb=args.office_max_mb,
-        office_timeout_s=args.office_timeout_s,
-        office_concurrency=args.office_concurrency,
-        office_allowed_origins=args.office_allowed_origin,
+        webdav_dir=settings["webdav_dir"],
+        static_dir=settings["static_dir"],
+        jsutils_dir=settings["jsutils_dir"],
+        stdio_mcp_cfg=settings["stdio_mcp_cfg"],
+        mcp_command=settings["mcp_command"],
+        data_dir=settings["data_dir"],
+        sync_secrets=settings["sync_secrets"],
+        max_record_mb=settings["max_record_mb"],
+        skills_dir=settings["skills_dir"],
+        kb_dir=settings["kb_dir"],
+        soffice_path=settings["soffice_path"],
+        max_office_mb=settings["max_office_mb"],
+        office_timeout_s=settings["office_timeout_s"],
+        office_concurrency=settings["office_concurrency"],
+        office_allowed_origins=settings["office_allowed_origins"],
     )
 
-    logger.info(f"Starting Unified Server on http://{args.host}:{args.port}")
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    logger.info(f"Starting Unified Server on http://{settings['host']}:{settings['port']}")
+    uvicorn.run(app, host=settings["host"], port=settings["port"], log_level="info")
 
 if __name__ == "__main__":
     main()

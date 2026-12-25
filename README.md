@@ -19,6 +19,27 @@ The main changes are:
 
 I highly recommend starting from the original, though.
 
+## Configuration File
+
+Instead of a long list of flags, put the server settings in one YAML file:
+
+```bash
+python3 server.py --setup            # first time: guided wizard writes workbench.yml
+python3 server.py --config workbench.yml
+```
+
+`--setup` asks about host/port, directories, state persistence, MCP and LibreOffice, and writes a fully-commented `workbench.yml` (refuses to overwrite without `--setup-force`; `--setup --yes` writes defaults without prompting). Prefer editing by hand? Copy `workbench.example.yml` instead.
+
+Precedence: explicit CLI flag > config file > built-in defaults, so `python3 server.py --config workbench.yml --port 9000` still works for one-off overrides. Relative paths in the file resolve against the file's directory (not the launch directory), and `~` / `$VAR` are expanded. Unknown keys and wrong types are rejected at startup. The file holds paths, ports and flags only — no secrets; MCP env values stay in the separate stdio MCP config.
+
+| Section | Keys |
+|---|---|
+| `server:` | `host`, `port` |
+| `paths:` | `static_dir`, `jsutils_dir`, `webdav_dir`, `kb_dir`, `skills_dir` |
+| `state:` | `data_dir`, `sync_secrets`, `max_record_mb` |
+| `mcp:` | `stdio_cfg` **or** `command` (mutually exclusive) |
+| `office:` | `soffice_path` (empty = auto-detect), `max_mb`, `timeout_s`, `concurrency`, `allowed_origins` |
+
 ## Optional Server Persistence
 
 Start `server.py` with `--data-dir` to store a durable copy of browser state in SQLite (`<data-dir>/workbench_state.sqlite3`):
@@ -55,7 +76,7 @@ The start screen's **Welcome to Workbench** panel renders the markdown files in
 resolved client-side (clicking `./webdav.md` swaps the panel content in place, it
 never navigates).
 
-Serve them from the folder, live and always current:
+Serve them from the folder, live and always current (see [Configuration File](#configuration-file) for the `--config` / `--setup` alternative):
 
 ```bash
 python3 server.py --static-dir unpacked --webdav-dir <workspace-dir> --kb-dir kb
@@ -101,7 +122,7 @@ summary: Mount a real project folder over HTTP, in any browser
 
 ## MCP tools (stdio servers bundled into the browser)
 
-`server.py` can expose stdio-based MCP servers over SSE (`--stdio-mcp-cfg mcp-example.yml`, see that file for the schema) and advertise them to the browser, so no SSE URL has to be typed by hand.
+`server.py` can expose stdio-based MCP servers over SSE (`--stdio-mcp-cfg mcp-example.yml`, or `mcp.stdio_cfg` in the [config file](#configuration-file); see that file for the schema) and advertise them to the browser, so no SSE URL has to be typed by hand.
 
 `GET /api/server/info` (unauthenticated, like every other `/api/*` route here — it exposes mount names and env **key** names only, never values or absolute paths) answers:
 
