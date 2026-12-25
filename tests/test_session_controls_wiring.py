@@ -169,11 +169,32 @@ class TestRunnerBoundaries(unittest.TestCase):
         self.assertLess(runner.index("deferSteerRequestsToQueue(runSessionId, mySeq)"), runner.index("drainQueuedPrompt(runSessionId, mySeq)"))
         self.assertIn("settleRun();", runner)
 
-    def test_transcript_guard_checks_all_tool_results(self):
+    def test_transcript_guard_checks_suffix_not_whole_history(self):
         controls = read("unpacked/js/modules/session_controls.js")
-        self.assertIn("function isSafeSteeringBoundary(messages)", controls)
-        self.assertIn("pending.get(message.tool_call_id) + 1", controls)
-        self.assertIn("return [...pending.values()].every(count => count === 1);", controls)
+        guard = controls.split("function isSafeSteeringBoundary", 1)[1].split("function appendSteeringRecords", 1)[0]
+        self.assertIn("messages.slice(start)", guard)
+        self.assertIn("pending.get(message.tool_call_id) + 1", guard)
+        self.assertIn("return [...pending.values()].every(count => count === 1);", guard)
+        self.assertIn("console.warn('appendSteeringRecords: unsafe steering boundary", controls)
+
+    def test_outer_catch_flushes_pending_controls(self):
+        runner = read("unpacked/js/modules/task_runner.js")
+        catch_fn = runner.rsplit("} catch (error) {", 1)[1].split("window.runTask = runTask;", 1)[0]
+        self.assertLess(catch_fn.index("deferSteerRequestsToQueue(runSessionId, mySeq)"),
+                        catch_fn.index("window.drainQueuedPrompt(runSessionId, mySeq)"))
+
+    def test_run_start_resets_drain_suppression_unless_preserved(self):
+        runner = read("unpacked/js/modules/task_runner.js")
+        init = runner.split("runGen.isRunning = true;", 1)[1].split("if (isRunLive()) updatePromptSendButton();", 1)[0]
+        self.assertIn("runGen.suppressQueuedDrain = false;", init)
+        self.assertIn("opts.preserveQueuedDrainSuppression", init)
+        chat = read("unpacked/js/modules/chat_input.js")
+        self.assertIn("runTaskOpts.preserveQueuedDrainSuppression = true;", chat)
+
+    def test_compression_finish_redrains_queue(self):
+        compression = read("unpacked/js/modules/prompt_compression.js")
+        self.assertEqual(compression.count("if (typeof window.drainQueuedPrompt === 'function') window.drainQueuedPrompt(sid);"), 2)
+        self.assertEqual(compression.count("if (!isSessionRunning(sid)) {"), 2)
 
 
 class TestTransientStateAndCleanup(unittest.TestCase):
@@ -248,9 +269,11 @@ class TestTransientStateAndCleanup(unittest.TestCase):
         self.assertIn("setRunPaused(sessionId, true)", open_fn)
         self.assertIn("isSessionRunning(sessionId)", open_fn)
         self.assertIn("!isRunPaused(sessionId)", open_fn)
-        # Closing must not auto-resume.
+        # Closing must not auto-resume, but must surface the paused state.
         close_fn = modal.split("function closePendingMessagesModal()", 1)[1].split("function _bindModal()", 1)[0]
         self.assertNotIn("setRunPaused", close_fn)
+        self.assertIn("window.renderPendingTray()", close_fn)
+        self.assertIn("Run paused while managing pending messages", close_fn)
 
     def test_submit_arrow_not_nudged(self):
         # The send glyph is the chevron_right Material Symbols ligature, which

@@ -206,7 +206,10 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
             showToast(wasAborted ? 'Compression cancelled' : `Compression failed: ${e.message}`, wasAborted ? 'info' : 'error');
         }
         setTimeout(() => {
-            if (!isSessionRunning(sid)) window.subagentsCore?.onSessionIdleChanged?.(sid);
+            if (!isSessionRunning(sid)) {
+                window.subagentsCore?.onSessionIdleChanged?.(sid);
+                if (typeof window.drainQueuedPrompt === 'function') window.drainQueuedPrompt(sid);
+            }
         }, 0);
         return { ok: false, error: wasAborted ? 'Cancelled' : e.message, aborted: wasAborted };
     } finally {
@@ -258,7 +261,10 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
     gen.postCompressTokenOverride = estimateMessagesTokens(ctx.messages);
 
     setTimeout(() => {
-        if (!isSessionRunning(sid)) window.subagentsCore?.onSessionIdleChanged?.(sid);
+        if (!isSessionRunning(sid)) {
+            window.subagentsCore?.onSessionIdleChanged?.(sid);
+            if (typeof window.drainQueuedPrompt === 'function') window.drainQueuedPrompt(sid);
+        }
     }, 0);
 
     settleCompression();

@@ -1526,6 +1526,9 @@ async function submitPrompt(options = {}) {
         }
         // Set after the opts reassignment above so it always survives.
         runTaskOpts.submitTs = submitTs;
+        if (options && options.preserveQueuedDrainSuppression) {
+            runTaskOpts.preserveQueuedDrainSuppression = true;
+        }
         await runTask(fullPromptForLLM, msgId, attachedImageUrls, runSessionId, runTaskOpts);
         if (runSessionId === state.activeSessionId) focusPrompt();
 }

@@ -7,6 +7,9 @@ import './session_controls.js';
 let _editingItemId = null;
 let _clearConfirmPending = false;
 let _lastFocusedElement = null;
+// True when opening the modal paused the run, so closing can surface the
+// paused state (without auto-resuming) exactly once.
+let _pausedByModal = false;
 
 function _esc(value) {
     if (typeof escapeHTML === 'function') return escapeHTML(String(value ?? ''));
@@ -121,10 +124,12 @@ function openPendingMessagesModal() {
     // what should happen next, so the run waits at the next gate. Closing
     // the modal does not auto-resume; the header button / tray Resume do.
     const sessionId = state.activeSessionId;
+    _pausedByModal = false;
     if (typeof isSessionRunning === 'function' && isSessionRunning(sessionId)
         && typeof setRunPaused === 'function' && typeof isRunPaused === 'function'
         && !isRunPaused(sessionId)) {
         setRunPaused(sessionId, true);
+        _pausedByModal = true;
     }
     _lastFocusedElement = document.activeElement;
     _editingItemId = null;
@@ -140,6 +145,19 @@ function closePendingMessagesModal() {
     if (overlay) overlay.style.display = 'none';
     _editingItemId = null;
     _clearConfirmPending = false;
+    if (_pausedByModal) {
+        _pausedByModal = false;
+        // Closing does not auto-resume (deliberate), but the paused state
+        // must be visible: refresh the tray so its Resume button shows and
+        // tell the user once.
+        if (typeof isRunPaused === 'function' && isRunPaused(state.activeSessionId)
+            && typeof window.renderPendingTray === 'function') {
+            window.renderPendingTray();
+        }
+        if (typeof window.showToast === 'function') {
+            window.showToast('Run paused while managing pending messages — Resume from the tray', 'info');
+        }
+    }
     if (_lastFocusedElement && typeof _lastFocusedElement.focus === 'function') _lastFocusedElement.focus();
     else if (typeof window.focusPrompt === 'function') window.focusPrompt();
 }
@@ -157,12 +175,15 @@ function _bindModal() {
     const pauseBtn = document.getElementById('btn-modal-pause');
     if (pauseBtn) pauseBtn.addEventListener('click', () => {
         const sessionId = state.activeSessionId;
-        if (typeof setRunPaused === 'function') setRunPaused(sessionId, !(typeof isRunPaused === 'function' ? isRunPaused(sessionId) : false));
+        const resuming = typeof isRunPaused === 'function' && isRunPaused(sessionId);
+        if (typeof setRunPaused === 'function') setRunPaused(sessionId, !resuming);
+        if (resuming) _pausedByModal = false;
         _refresh();
     });
     const doneBtn = document.getElementById('btn-modal-done');
     if (doneBtn) doneBtn.addEventListener('click', () => {
         if (doneBtn.dataset.pmResumeFirst && typeof setRunPaused === 'function') setRunPaused(state.activeSessionId, false);
+        _pausedByModal = false;
         closePendingMessagesModal();
     });
     const addSteer = document.getElementById('btn-modal-add-steer');

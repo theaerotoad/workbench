@@ -369,12 +369,24 @@ function clearAllSessionControls() {
     if (typeof window.updatePromptSendButton === 'function') window.updatePromptSendButton();
 }
 
-// Validate the complete transcript suffix. Every assistant tool call must have
-// exactly one result before any later user/steering record.
+// Validate the transcript suffix since the last non-tool-block message.
+// Only the currently-open assistant tool-call block must be fully paired
+// (exactly one result per call). Historical blocks are not validated:
+// prompt compression rewrites the transcript (summary + recent slice) and
+// may legitimately cut a historical block, which must not poison steering
+// for the rest of the session.
 function isSafeSteeringBoundary(messages) {
     if (!Array.isArray(messages)) return false;
+    let start = 0;
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i];
+        if (!m) continue;
+        if (m.role === 'tool' || (m.role === 'assistant' && Array.isArray(m.tool_calls))) continue;
+        start = i + 1;
+        break;
+    }
     const pending = new Map();
-    for (const message of messages) {
+    for (const message of messages.slice(start)) {
         if (!message) continue;
         if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
             if (pending.size && [...pending.values()].some(count => count !== 1)) return false;
@@ -398,7 +410,10 @@ function isSafeSteeringBoundary(messages) {
 function appendSteeringRecords(messages, records, expectedRunSeq = null) {
     if (!Array.isArray(messages) || !Array.isArray(records) || !records.length) return false;
     if (records.some(record => !record || record.cancelled)) return false;
-    if (!isSafeSteeringBoundary(messages)) return false;
+    if (!isSafeSteeringBoundary(messages)) {
+        console.warn('appendSteeringRecords: unsafe steering boundary (open tool block not fully paired); refusing injection');
+        return false;
+    }
     const sessionId = records[0]?.sessionId || state.activeSessionId;
     const currentRunSeq = typeof getGenState === 'function' ? getGenState(sessionId)?.runSeq : null;
     const runSeq = expectedRunSeq != null ? expectedRunSeq : currentRunSeq;

@@ -73,6 +73,29 @@ test('abort/superseded run cannot inject into newer history', () => {
     pairing(messages);
 });
 function equalLength(value, expected) { assert(value.length === expected, `expected ${expected}, got ${value.length}`); }
+test('unpaired historical tool block does not poison steering (compression-style cut)', () => {
+    // Historical block lost its tool result when compression replaced the
+    // transcript with a summary + recent slice; the current suffix is clean.
+    const messages = [
+        { role: 'assistant', content: null, tool_calls: [{ id: 'cut' }] },
+        { role: 'user', content: '[COMPRESSED CONTEXT — summary of 3 earlier messages]' },
+        { role: 'user', content: 'continue' }
+    ];
+    assert(c.isSafeSteeringBoundary(messages));
+    assert(c.appendSteeringRecords(messages, [{ role: 'user', content: 'steer' }]));
+    assert(messages.at(-1).content === 'steer');
+});
+test('open incomplete tool block still blocks steering', () => {
+    const messages = [
+        { role: 'user', content: 'start' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'a' }, { id: 'b' }] },
+        { role: 'tool', tool_call_id: 'a', content: 'done' }
+    ];
+    assert(!c.isSafeSteeringBoundary(messages));
+    const before = messages.length;
+    assert(!c.appendSteeringRecords(messages, [{ role: 'user', content: 'too early' }]));
+    assert(messages.length === before);
+});
 test('a completed tool block followed by steering has exactly one result per call', () => {
     const messages = [{ role: 'assistant', tool_calls: [{ id: 'x' }] }, { role: 'tool', tool_call_id: 'x', content: 'done' }];
     assert(c.appendSteeringRecords(messages, [{ role: 'user', content: 'guidance' }, { role: 'user', content: 'more' }]));

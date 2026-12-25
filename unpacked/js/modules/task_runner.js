@@ -54,6 +54,9 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     runGen.retryCancelled = false;
     runGen.paused = false;
     runGen.pauseWaiters = [];
+    // A new explicit run is a fresh decision about pending work. Stop +
+    // correction is the exception: older queued items stay gated.
+    if (!opts || !opts.preserveQueuedDrainSuppression) runGen.suppressQueuedDrain = false;
     if (isRunLive()) updatePromptSendButton();
 
     let taskForModel = task;
@@ -69,6 +72,13 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     if (isSuperseded() || runGen.retryCancelled) {
         settleRun();
         deferSteerRequestsToQueue(runSessionId, mySeq);
+        // If the superseding run has already settled, no one else will drain
+        // the deferred items; drain one queued turn here. If it is still in
+        // flight, its own cleanup performs the drain.
+        if (isSuperseded() && !runGen.runSettledPromise && !isSessionRunning(runSessionId)
+            && typeof window.drainQueuedPrompt === 'function') {
+            window.drainQueuedPrompt(runSessionId);
+        }
         if (!isSuperseded()) {
             runGen.isRunning = false;
             if (isRunLive()) updatePromptSendButton();
@@ -229,6 +239,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                         if (isRunLive()) renderQueuedPromptBanner();
                     } else {
                         // Defensive: never split an assistant tool-call block.
+                        console.warn('Steering injection deferred: unsafe boundary or superseded run; restoring steering requests');
                         prependSteerRequests(runSessionId, steeringItems);
                     }
                 }
@@ -1143,6 +1154,18 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
         if (!isSuperseded()) runGen.isRunning = false;
         if (typeof window.releasePauseWaiters === 'function') window.releasePauseWaiters(runGen);
         settleRun();
+        // Mirror the normal exit: never strand steering/queued items on a
+        // throw. Defer unconsumed steering first, then drain one queued turn.
+        if (!isSuperseded() && runGen.runSeq === mySeq) {
+            try {
+                deferSteerRequestsToQueue(runSessionId, mySeq);
+                if (!isSessionRunning(runSessionId) && typeof window.drainQueuedPrompt === 'function') {
+                    window.drainQueuedPrompt(runSessionId, mySeq);
+                }
+            } catch (flushError) {
+                console.warn('Pending-control flush after run error failed:', flushError);
+            }
+        }
         throw error;
     }
 }
