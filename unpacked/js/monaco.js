@@ -112,6 +112,10 @@ function initMonaco() {
         window.require(['vs/editor/editor.main'], () => {
             try {
                 MONACO = window.monaco;
+                window.MONACO = MONACO; // constants.js snapshotted null at init; keep window in sync
+                if (!MONACO || !MONACO.editor || typeof MONACO.editor.createModel !== 'function') {
+                    throw new Error('Monaco loaded but editor API is incomplete');
+                }
 
             defineMonacoThemes();
 
@@ -260,6 +264,10 @@ function initMonaco() {
                 clearTimeout(timeoutId);
                 settle();
             }
+        }, (err) => {
+            console.warn('Monaco editor failed to load:', err && err.message ? err.message : err);
+            clearTimeout(timeoutId);
+            settle();
         });
     });
 }

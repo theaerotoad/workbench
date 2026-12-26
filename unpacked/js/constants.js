@@ -1181,6 +1181,9 @@ const TOOL_API_METHODS = {
         if (window.monacoModels) {
             for (const [p, model] of Array.from(window.monacoModels.entries())) {
                 if (matchesDeleted(p)) {
+                    if (typeof window.monacoEditor !== 'undefined' && window.monacoEditor && window.monacoEditor.getModel() === model) {
+                        try { window.monacoEditor.setModel(null); } catch (_) {}
+                    }
                     try { model.dispose(); } catch (_) {}
                     window.monacoModels.delete(p);
                 }

@@ -902,8 +902,25 @@ async function runSyncWorkspace(silent = true) {
                 const contentAlreadyLoaded = registry.files[fp] !== undefined;
                 const mtimeUnchanged = root.isWebDAV && meta.mtime !== undefined && meta._syncedMtime === meta.mtime;
                 const sizeUnchanged = root.isWebDAV && meta.size !== undefined && meta._syncedSize === meta.size;
-                if (!contentAlreadyLoaded || !mtimeUnchanged || !sizeUnchanged) {
-                    const freshContent = await readFileContent(fp, { force: true });
+                // Back off after a failed refresh: the 3s auto-sync poll must not
+                // re-attempt (and re-log) the same aborted read on every tick.
+                // When content is not loaded yet, only a user opening the tab
+                // (switchTab) should drive the read; the poll must not fight it.
+                // The backoff is cleared on the next successful refresh.
+                const lastFail = window._readRefreshFailures?.get(fp) || 0;
+                const refreshBackedOff = Date.now() - lastFail < 30000;
+                if ((!contentAlreadyLoaded || !mtimeUnchanged || !sizeUnchanged) && !refreshBackedOff) {
+                    // throwOnError: a failed force-read must not wipe the editor or
+                    // poison registry.files with "" while meta.size still says non-zero.
+                    let freshContent;
+                    try {
+                        freshContent = await readFileContent(fp, { force: true, throwOnError: true });
+                        if (window._readRefreshFailures) window._readRefreshFailures.delete(fp);
+                    } catch (e) {
+                        if (window._readRefreshFailures) window._readRefreshFailures.set(fp, Date.now());
+                        if (typeof console !== 'undefined' && console.warn) console.warn('[runSyncWorkspace] active-tab refresh read failed, keeping current content:', fp, e);
+                        return;
+                    }
                     if (!alive()) return;
                     const metaNow = registry.meta[fp];
                     if (metaNow) {

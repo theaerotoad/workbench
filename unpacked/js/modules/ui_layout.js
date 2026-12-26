@@ -929,6 +929,21 @@ function closeTabNoConfirm(tabId) {
     }
     state.openTabs = state.openTabs.filter(t => t !== tabId);
     releaseTabResources(tabId);
+    if (tabId !== 'chat' && !tabId.startsWith('attachment:')) {
+        // Detach from the editor BEFORE disposing, and dispose only after
+        // the switch away has begun: disposing a model that is still attached
+        // corrupts Monaco's model service (later createModel throws
+        // "t.create is not a function").
+        if (typeof monacoEditor !== 'undefined' && monacoEditor && monacoEditor.getModel() === monacoModels.get(tabId)) {
+            try { monacoEditor.setModel(null); } catch (e) {}
+        }
+        const model = monacoModels.get(tabId);
+        if (model) {
+            try { model.dispose(); } catch (e) {}
+        }
+        monacoModels.delete(tabId);
+        if (state.fileBase) state.fileBase.delete(tabId);
+    }
     if (state.activeTab === tabId) {
         const prevTab = state.openTabs[state.openTabs.length - 1] || 'chat';
         switchTab(prevTab);
@@ -936,22 +951,22 @@ function closeTabNoConfirm(tabId) {
         renderTabs();
         persistTabState();
     }
-    if (tabId !== 'chat' && !tabId.startsWith('attachment:')) {
-        const model = monacoModels.get(tabId);
-        if (model) model.dispose();
-        monacoModels.delete(tabId);
-        if (state.fileBase) state.fileBase.delete(tabId);
-    }
 }
 
 function disposeWorkspaceModels({ keepDirty = false } = {}) {
     if (typeof monacoModels === 'undefined' || !monacoModels) return;
     const activeModel = (typeof monacoEditor !== 'undefined' && monacoEditor) ? monacoEditor.getModel() : null;
+    // Detach every model from its editor first, then dispose: disposing an
+    // attached model corrupts Monaco's model service (later createModel
+    // throws "t.create is not a function").
+    if (activeModel) {
+        try { monacoEditor.setModel(null); } catch (e) {}
+    }
+    if (typeof monacoDiffEditor !== 'undefined' && monacoDiffEditor) {
+        try { monacoDiffEditor.setModel(null); } catch (e) {}
+    }
     for (const [fp, model] of Array.from(monacoModels.entries())) {
         if (keepDirty && isFileDirty(fp)) continue;
-        if (activeModel && model === activeModel) {
-            try { monacoEditor.setModel(null); } catch (e) {}
-        }
         try { model.dispose(); } catch (e) {}
         monacoModels.delete(fp);
         if (state && state.fileBase) state.fileBase.delete(fp);
@@ -1023,9 +1038,13 @@ window.getDuoSwitch = getDuoSwitch;
 // [AST_MERGED]: ./js/monaco.js
 
 
-function setModelFromDisk(fp, model, content) {
+function setModelFromDisk(fp, model, content, opts) {
     if (!state.fileBase) state.fileBase = new Map();
-    if (content !== undefined) {
+    // Only record a disk base when the content is known to come from a successful
+    // read/write. Callers passing an unconfirmed "" (e.g. the legacy fail-silent
+    // read contract) must not clobber fileBase/model with a phantom empty file.
+    const confirmed = !(opts && opts.unconfirmed === true);
+    if (content !== undefined && confirmed) {
         state.fileBase.set(fp, content);
         if (model && model.getValue() !== content) {
             withDirtyTrackingSuppressed(() => model.setValue(content));
@@ -1046,17 +1065,36 @@ async function confirmNoExternalChange(fp, base) {
     );
 }
 
-function getOrCreateModel(filepath, content) {
+function getOrCreateModel(filepath, content, opts) {
+    if (!MONACO || !MONACO.editor || typeof MONACO.editor.createModel !== 'function') {
+        throw new Error('Monaco editor is not initialized');
+    }
     const uri = MONACO.Uri.parse(`inmemory://agent2/${encodeURIComponent(filepath)}`);
-    let model = monacoModels.get(filepath) || (MONACO.editor ? MONACO.editor.getModel(uri) : null);
-    
+    let model = monacoModels.get(filepath) || MONACO.editor.getModel(uri);
+    if (model && model.isDisposed && model.isDisposed()) {
+        // Stale disposed model (map or service desync): drop it before
+        // createModel, which throws on a disposed model with the same URI.
+        monacoModels.delete(filepath);
+        model = null;
+    }
+
     if (model) {
         if (content !== undefined && !isFileDirty(filepath)) {
-            setModelFromDisk(filepath, model, content);
+            setModelFromDisk(filepath, model, content, opts);
         }
     } else {
-        model = MONACO.editor.createModel(content || '', langOf(filepath), uri);
-        if (content !== undefined) {
+        // createModel throws "A model with the same URI already exists" if the
+        // service still holds a model for this URI that our map lost track of.
+        const existingByUri = MONACO.editor.getModel(uri);
+        if (existingByUri) {
+            model = existingByUri;
+            if (content !== undefined && !isFileDirty(filepath)) {
+                setModelFromDisk(filepath, model, content, opts);
+            }
+        } else {
+            model = MONACO.editor.createModel(content || '', langOf(filepath), uri);
+        }
+        if (content !== undefined && !(opts && opts.unconfirmed === true)) {
             if (!state.fileBase) state.fileBase = new Map();
             state.fileBase.set(filepath, content);
         }
@@ -1199,10 +1237,17 @@ window.openAttachmentTab = openAttachmentTab;
 
 // --- openFileTab.js ---
 async function openFileTab(filepath, opts = {}) {
-    if (!state.openTabs.includes(filepath)) {
+    const added = !state.openTabs.includes(filepath);
+    if (added) {
         state.openTabs.push(filepath);
     }
-    await switchTab(filepath, opts);
+    try {
+        await switchTab(filepath, opts);
+    } catch (e) {
+        // Roll back the tab chip so a failed open does not leave a blank tab.
+        if (added) state.openTabs = state.openTabs.filter((t) => t !== filepath);
+        throw e;
+    }
 }
 
 // --- AST_EXPORTS_START ---
@@ -3004,7 +3049,14 @@ async function switchTab(tabId, opts = {}) {
 
         const isImage = /\.(png|jpg|jpeg|gif|ico|svg|webp)$/i.test(tabId);
         const meta = registry.meta[tabId];
-        const isBinaryFile = (meta && meta.isBinary === false) ? false : await resolveIsBinary(tabId);
+        // meta.isBinary === false is only an extension hint from the scan
+        // (fastTraverseDirectory stamps isBinaryByExtension, and extensions like
+        // .mid are in neither binary list), so it must NOT short-circuit the
+        // content sniff. Trust it only when the sniff actually confirmed it:
+        // resolveIsBinary sets meta._isBinaryConfirmed on a successful sniff.
+        const isBinaryFile = (meta && meta.isBinary === false && meta._isBinaryConfirmed)
+            ? false
+            : await resolveIsBinary(tabId);
 
         if (isBinaryFile && !isImage) {
             const explicitViewer = (opts && opts.viewerId && typeof window.getViewerById === 'function')
@@ -3087,9 +3139,66 @@ async function switchTab(tabId, opts = {}) {
             } catch(e) {}
         }
 
-        const content = await readFileContent(tabId);
+        // A binary file can slip past resolveIsBinary() when the sniff fails
+        // (e.g. a concurrent getFile() was aborted) and meta still holds the
+        // scan's extension hint. readFileContent then decodes it as text and
+        // the editor shows garbage. Re-check the content itself: if it looks
+        // binary, treat it as binary (and re-run the viewer routing) rather
+        // than rendering it as plaintext.
+        let content;
+        try {
+            content = await readFileContent(tabId, { throwOnError: true });
+        } catch (e) {
+            // Failed read: never create/overwrite a model with "" (a genuine empty
+            // file is the only case where "" is valid). Keep the last good model if
+            // we have one, otherwise surface the failure instead of a blank editor.
+            if (state.activeTab !== tabId) return;
+            const existing = typeof monacoModels !== 'undefined' ? monacoModels.get(tabId) : null;
+            if (existing && monacoEditor) {
+                withDirtyTrackingSuppressed(() => monacoEditor.setModel(existing));
+                state.isEditorDirty = isFileDirty(tabId);
+                activateTextOrRenderedView();
+            } else if (typeof showToast === 'function') {
+                showToast(`Failed to load ${tabId}: ${e && e.message ? e.message : e}`, 'error');
+            }
+            return;
+        }
+        // The user may have switched tabs while the read was in flight; attaching
+        // this model now would blank/replace the visible tab's editor.
+        if (state.activeTab !== tabId || !state.openTabs.includes(tabId)) return;
+        if (typeof window.isBinaryContent === 'function' && window.isBinaryContent(content)) {
+            if (typeof window.getPrimaryFileTypeViewer === 'function' && window.viewerHost && typeof window.viewerHost.open === 'function') {
+                const binViewer = window.getPrimaryFileTypeViewer(tabId, { mode: 'binary' });
+                if (binViewer) {
+                    hideFileTypeSurface();
+                    monacoContainer.style.display = 'none';
+                    htmlPreviewFrame.style.display = 'none';
+                    const mdContainer = document.getElementById('markdown-preview-container');
+                    if (mdContainer) mdContainer.style.display = 'none';
+                    editorBinaryNotice.style.display = 'none';
+                    editorImagePreview.style.display = 'none';
+                    showImgZoomBar(false);
+                    _tabDocMetaCache.set(tabId, { kind: 'filetype', viewerId: binViewer.id, size: meta?.size || 0 });
+                    window.viewerHost.open(tabId, binViewer.id, opts);
+                    updateDocumentControlBar(tabId, _tabDocMetaCache.get(tabId));
+                    return;
+                }
+            }
+            hideFileTypeSurface();
+            monacoContainer.style.display = 'none';
+            htmlPreviewFrame.style.display = 'none';
+            const mdContainer = document.getElementById('markdown-preview-container');
+            if (mdContainer) mdContainer.style.display = 'none';
+            editorBinaryNotice.style.display = 'flex';
+            editorImagePreview.style.display = 'none';
+            showImgZoomBar(false);
+            _tabDocMetaCache.set(tabId, { kind: 'binary', size: meta?.size || 0 });
+            updateDocumentControlBar(tabId, _tabDocMetaCache.get(tabId));
+            editorBinaryMsg.innerText = `Binary file (${formatFileSize(meta?.size || 0)}) - cannot be displayed in text editor.`;
+            return;
+        }
         if (monacoEditor) {
-            const model = getOrCreateModel(tabId, content);
+            const model = getOrCreateModel(tabId, content, { unconfirmed: false });
             withDirtyTrackingSuppressed(() => monacoEditor.setModel(model));
             state.isEditorDirty = isFileDirty(tabId);
             clearGutterDiffMarkers();

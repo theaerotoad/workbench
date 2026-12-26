@@ -258,6 +258,7 @@ function _migrateRenamedPathUI(oldPath, newPath) {
 
 export async function rawRename(oldPath, newPath, opts = {}) {
     if (window.isWorkspaceReadOnly?.()) throw new Error('Workspace is read-only');
+    if (typeof window._bumpFileEpoch === 'function') { window._bumpFileEpoch(oldPath); window._bumpFileEpoch(newPath); }
     window.wsMutationEpoch++;
 
     const resolved = resolveRenamePaths(oldPath, newPath, opts);
@@ -783,7 +784,20 @@ export async function sniffWorkspaceFile(fp) {
 
     const handle = meta?.handle || await getHandleByPath(fp);
     if (!handle) throw new Error('no handle');
-    const file = await handle.getFile();
+    // getFile() is the only abort-prone step here (slice/text/arrayBuffer operate
+    // on the already-fetched File). Retry it on AbortError: a concurrent
+    // readFileContent() on the same handle aborts one of the two calls.
+    let file;
+    for (let attempt = 0; ; attempt++) {
+        try { file = await handle.getFile(); break; }
+        catch (e) {
+            if (e && e.name === 'AbortError' && attempt < 3) {
+                await new Promise((r) => setTimeout(r, 60 * (attempt + 1)));
+                continue;
+            }
+            throw e;
+        }
+    }
     const sig = `${file.size}:${file.lastModified}`;
     const hit = window.sniffCache.get(fp);
     if (hit && hit.sig === sig) {
@@ -851,13 +865,22 @@ export async function resolveIsBinary(fp) {
     if (!meta || meta.kind !== 'file') return false;
     if (meta.virtual || !window.rootHandle) return !!meta.isBinary;
     if (typeof window.isFileDirty === 'function' && window.isFileDirty(fp)) return false;
-    if (window.BINARY_EXT_DEFINITE.test(fp)) return true;
+    if (window.BINARY_EXT_DEFINITE.test(fp)) {
+        meta._isBinaryConfirmed = true;
+        return true;
+    }
     try {
         const r = await sniffWorkspaceFile(fp);
         meta.isBinary = r.binary;
+        meta._isBinaryConfirmed = true;
         if (r.encoding) meta.encoding = r.encoding; else delete meta.encoding;
         return r.binary;
     } catch (e) {
+        // Sniff failed: meta.isBinary still holds the extension hint only.
+        // Mark it unconfirmed so switchTab re-sniffs next time instead of
+        // trusting a stale hint (e.g. .mid sniffed as binary once, then the
+        // scan re-stamped isBinary: false and the hint won).
+        meta._isBinaryConfirmed = false;
         return !!meta.isBinary;
     }
 }
