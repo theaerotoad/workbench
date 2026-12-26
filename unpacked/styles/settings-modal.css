@@ -295,6 +295,13 @@
     font-family: var(--font-mono);
 }
 
+.settings-about-card .about-build {
+    font-size: 12px;
+    color: var(--dim);
+    margin-top: 4px;
+    font-family: var(--font-mono);
+}
+
 .settings-about-card .about-divider {
     width: 160px;
     border: none;

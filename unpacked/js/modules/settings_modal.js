@@ -7,6 +7,7 @@ let _activeSettingsTab = 'workspace';
 let _isInitialized = false;
 let _settingsFocusRestoreEl = null;
 let _settingsTrapHandler = null;
+let _aboutBuildRendered = false;
 
 /**
  * Open the Settings Modal focused on a specific category tab.
@@ -227,7 +228,40 @@ function notifyTabActivated(tabId, opts = {}) {
         if (typeof window.renderSubagentToolMatrix === 'function') {
             window.renderSubagentToolMatrix();
         }
+    } else if (tabId === 'about') {
+        renderAboutBuildInfo();
     }
+}
+
+/**
+ * Fill the About pane's rev/date line. Prefers the #build-stamp JSON
+ * baked into single-file builds (no network); falls back to the
+ * /api/server/info probe for unpacked serving. Never throws, never
+ * shows the raw "unknown" sentinel — date-only when rev is unknown.
+ */
+async function renderAboutBuildInfo() {
+    if (_aboutBuildRendered) return;
+    try {
+        let stamp = null;
+        const baked = document.getElementById('build-stamp');
+        if (baked && baked.textContent) {
+            try { stamp = JSON.parse(baked.textContent); } catch (e) { stamp = null; }
+        }
+        if (!stamp || typeof stamp !== 'object' || typeof stamp.date !== 'string') {
+            if (typeof window.getServerInfo === 'function') {
+                const info = await window.getServerInfo();
+                stamp = (info && info.build && typeof info.build === 'object') ? info.build : null;
+            }
+        }
+        if (!stamp) return;
+        const el = document.getElementById('about-build');
+        if (!el) return;
+        const hasRev = typeof stamp.rev === 'string' && stamp.rev && stamp.rev !== 'unknown';
+        el.textContent = hasRev
+            ? `Revision ${stamp.rev} · ${stamp.date}`
+            : `Build date ${stamp.date}`;
+        _aboutBuildRendered = true;
+    } catch (e) { /* fail soft: leave the placeholder */ }
 }
 
 /**

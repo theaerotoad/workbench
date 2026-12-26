@@ -7,6 +7,16 @@ import subprocess
 import argparse
 import sys
 
+try:
+    from build_stamp import get_build_stamp
+except ImportError:  # invoked from a cwd where the script dir isn't on sys.path
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location(
+        "build_stamp", os.path.join(os.path.dirname(os.path.abspath(__file__)), "build_stamp.py"))
+    _mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    get_build_stamp = _mod.get_build_stamp
+
 MAX_KB_FILE_BYTES = 512 * 1024
 
 # Placeholder for the document's real </body>, reserved before any generated
@@ -137,6 +147,18 @@ def inline_kb_docs(html, kb_dir):
     print(f"  [KB] Inlining {len(docs)} docs")
     return splice_before_body(html, block)
 
+
+def inline_build_stamp(html, stamp):
+    """Inject the git build stamp (short rev + commit date) as one JSON
+    <script> block before </body>, so the single-file build's About tab
+    shows the same rev/date the unpacked server advertises via
+    /api/server/info. Same breakout escaping as inline_kb_docs."""
+    payload = json.dumps(stamp, ensure_ascii=True).replace('</', '<\\/')
+    block = ('<script id="build-stamp" type="application/json">'
+             + payload + '</script>\n')
+    print(f"  [STAMP] rev={stamp.get('rev')} date={stamp.get('date')}")
+    return splice_before_body(html, block)
+
 def build_with_esbuild(template_path, out_path, kb_dir=None):
     unpacked_dir = os.path.dirname(os.path.abspath(template_path))
     with open(template_path, 'r', encoding='utf-8') as f:
@@ -253,6 +275,13 @@ def build_with_esbuild(template_path, out_path, kb_dir=None):
         html = inline_kb_docs(html, kb_dir)
     except Exception as e:  # never fail the build over docs
         print(f"  [KB] Skipped ({e})")
+
+    # 4b. Bake the git build stamp so the About tab works without a server.
+    #     get_build_stamp() itself never raises; still guard the splice.
+    try:
+        html = inline_build_stamp(html, get_build_stamp(unpacked_dir))
+    except Exception as e:  # never fail the build over the stamp
+        print(f"  [STAMP] Skipped ({e})")
 
     html = drop_body_anchor(html)
 

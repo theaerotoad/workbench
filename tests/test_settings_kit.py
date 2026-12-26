@@ -240,6 +240,16 @@ class TestKitCss(unittest.TestCase):
         self.assertNotIn('id="btn-clear-data"', TEMPLATE[workspace_start:appearance_start])
         self.assertEqual(TEMPLATE.count('id="btn-clear-data"'), 1)
 
+    def test_about_pane_has_build_stamp_placeholder(self):
+        # The About pane shows git rev/date (filled by renderAboutBuildInfo);
+        # the old hardcoded version must not survive anywhere in the template.
+        about_start = TEMPLATE.index('id="settings-pane-about"')
+        end = TEMPLATE.index('</main>', about_start)
+        about_block = TEMPLATE[about_start:end]
+        self.assertIn('id="about-build"', about_block)
+        self.assertIn('id="about-version"', about_block)
+        self.assertNotIn('v0.2.8', TEMPLATE)
+
     def test_models_detail_rows_use_kit_layout(self):
         # Legacy .mm-row rules (60px label, centered flex) must not squeeze
         # the API Key input once rows carry the kit s-field classes.

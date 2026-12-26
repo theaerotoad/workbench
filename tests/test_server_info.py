@@ -3,10 +3,14 @@ import sys
 import tempfile
 import unittest
 import json
+import re
 import asyncio
 
-# Add repository root to path
+# Add repository root to path, and this tests dir (for sibling test imports
+# such as test_server_webdav_api below; needed under `python3 -m unittest
+# tests.…` as well as `python3 -m unittest discover -s tests`).
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from server import create_app
 
@@ -51,6 +55,18 @@ class TestServerInfoAPI(unittest.TestCase):
     def _info(self, **kwargs):
         app = create_app(webdav_dir=self.webdav_dir, static_dir=self.static_dir, **kwargs)
         return make_asgi_request(app, "/api/server/info")
+
+    def test_server_info_reports_build_stamp(self):
+        data = self._info().json()
+        build = data["build"]
+        self.assertEqual(set(build), {"rev", "date"})
+        self.assertIsInstance(build["rev"], str)
+        self.assertIsInstance(build["date"], str)
+        self.assertRegex(build["date"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertTrue(build["rev"] == "unknown" or re.match(r"^[0-9a-f]{7,40}$", build["rev"]))
+        # A rev/date pair is safe: neither carries a filesystem path.
+        self.assertNotIn("/", build["rev"])
+        self.assertNotIn("/", build["date"])
 
     def test_server_info_reports_unpacked_and_webdav(self):
         resp = self._info()

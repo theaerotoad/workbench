@@ -38,6 +38,7 @@ from office_convert import (
     safe_source_name,
     soffice_version,
 )
+from build_stamp import get_build_stamp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("unified_server")
@@ -616,6 +617,11 @@ def create_app(
     # (dev/unpacked vs. single-file build, WebDAV mount, advertised stdio MCP servers).
     # Exposes only relative mount paths and env *key* names: never env values, never
     # absolute filesystem paths. Absent on a static build, so the client feature-detects.
+    # Git build stamp (short rev + commit date) for the Settings → About
+    # tab, computed once at startup so every probe agrees and no
+    # subprocess runs per request. Never raises (see build_stamp).
+    build_stamp = get_build_stamp()
+
     async def server_info(request: Request):
         try:
             static_mode = "unpacked" if os.path.isdir(os.path.abspath(static_dir)) else "single-file"
@@ -625,6 +631,10 @@ def create_app(
             "apiVersion": 1,
             "served": True,
             "static_mode": static_mode,
+            "build": {
+                "rev": build_stamp["rev"],
+                "date": build_stamp["date"],
+            },
             "webdav": {
                 "enabled": bool(webdav_exists),
                 "mount_path": "/webdav" if webdav_exists else None,
