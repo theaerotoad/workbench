@@ -157,7 +157,7 @@ export function vfsPutFile(root, path, blob) {
 }
 
 export async function vfsReadBlob(path) {
-    if (window.rootHandle) { try { return await (await getHandleByPath(path)).getFile(); } catch (e) {} }
+    if (window.rootHandle) { try { return await getFileByPath(path); } catch (e) {} }
     if (registry.files[path] !== undefined) return new Blob([registry.files[path]]);
     return null;
 }
@@ -264,6 +264,10 @@ export async function rawRename(oldPath, newPath, opts = {}) {
     const resolved = resolveRenamePaths(oldPath, newPath, opts);
     if (resolved.error) return resolved;
 
+    // Bump the normalized paths too: the pre-resolution bumps above key on the
+    // raw arguments, while getFileByPath dedupes on the normalized path.
+    if (typeof window._bumpFileEpoch === 'function') { window._bumpFileEpoch(resolved.oldPath); window._bumpFileEpoch(resolved.newPath); }
+
     const normOldPath = resolved.oldPath;
     const resolvedNewPath = resolved.newPath;
 
@@ -292,11 +296,10 @@ export async function rawRename(oldPath, newPath, opts = {}) {
         let oldContent;
         if (isBinary) {
             if (window.rootHandle) {
-                const h = oldMeta.handle || await getHandleByPath(normOldPath);
-                if (h && typeof h.getFile === 'function') {
-                    const f = await h.getFile();
+                try {
+                    const f = await getFileByPath(normOldPath, { noJoin: true });
                     oldContent = new Uint8Array(await f.arrayBuffer());
-                }
+                } catch (_) {}
             }
             if (oldContent === undefined && registry.files[normOldPath] !== undefined) {
                 oldContent = registry.files[normOldPath];
@@ -650,12 +653,9 @@ export async function readImageBlobUrl(filepath) {
             let blob = null;
             if (window.rootHandle) {
                 try {
-                    const handle = await getHandleByPath(filepath);
-                    if (handle && typeof handle.getFile === 'function') {
-                        const file = await handle.getFile();
-                        const mime = file.type || (window.guessImageMimeType ? window.guessImageMimeType(filepath) : '') || 'image/png';
-                        blob = file.slice(0, file.size, mime);
-                    }
+                    const file = await getFileByPath(filepath);
+                    const mime = file.type || (window.guessImageMimeType ? window.guessImageMimeType(filepath) : '') || 'image/png';
+                    blob = file.slice(0, file.size, mime);
                 } catch (e) {}
             }
             if (!blob && registry.files[filepath] !== undefined) {
@@ -698,23 +698,21 @@ export async function readImageDataUrl(filepath) {
         return registry.files[filepath];
     }
 
-    let handle = registry.meta[filepath]?.handle || null;
-    if (!handle && window.rootHandle) {
-        try { handle = await getHandleByPath(filepath); } catch (e) { handle = null; }
+    if (!registry.meta[filepath]?.handle && !window.rootHandle) {
+        if (registry.files[filepath] instanceof Blob) {
+            const blob = registry.files[filepath];
+            return await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
+                reader.readAsDataURL(blob);
+            });
+        }
+        return null;
     }
-    if (!handle && registry.files[filepath] instanceof Blob) {
-        const blob = registry.files[filepath];
-        return await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
-            reader.readAsDataURL(blob);
-        });
-    }
-    if (!handle) return null;
 
     try {
-        const file = await handle.getFile();
+        const file = await getFileByPath(filepath);
         const mime = file.type || (window.guessImageMimeType ? window.guessImageMimeType(filepath) : '') || 'image/png';
         const blob = file.slice(0, file.size, mime);
         return await new Promise((resolve, reject) => {
@@ -782,21 +780,18 @@ export async function sniffWorkspaceFile(fp) {
         if (cached && cached.metaSig === metaSig) return cached;
     }
 
-    const handle = meta?.handle || await getHandleByPath(fp);
-    if (!handle) throw new Error('no handle');
-    // getFile() is the only abort-prone step here (slice/text/arrayBuffer operate
-    // on the already-fetched File). Retry it on AbortError: a concurrent
-    // readFileContent() on the same handle aborts one of the two calls.
+    // Fetch the File through the shared helper: it dedupes against
+    // readFileContent() and every other getFile() caller on this path and
+    // owns AbortError retry (3 attempts, handle re-resolved each time).
+    // A missing handle still surfaces as the legacy 'no handle' error.
     let file;
-    for (let attempt = 0; ; attempt++) {
-        try { file = await handle.getFile(); break; }
-        catch (e) {
-            if (e && e.name === 'AbortError' && attempt < 3) {
-                await new Promise((r) => setTimeout(r, 60 * (attempt + 1)));
-                continue;
-            }
-            throw e;
+    try {
+        file = await getFileByPath(fp, { root });
+    } catch (e) {
+        if (e && (e.name === 'NotFoundError' || e.name === 'TypeMismatchError' || e.message === `File not found: ${fp}`)) {
+            throw new Error('no handle');
         }
+        throw e;
     }
     const sig = `${file.size}:${file.lastModified}`;
     const hit = window.sniffCache.get(fp);
@@ -809,9 +804,10 @@ export async function sniffWorkspaceFile(fp) {
     const res = { sig, metaSig, binary: s.binary, encoding: s.encoding };
     window.sniffCache.set(fp, res);
 
-    // On WebDAV, handle.getFile() already fetched the full response; cache decoded text
-    // so an immediately following readFile() doesn't perform a second HTTP GET.
-    if (handle.isWebDAV && !s.binary && window.rootHandle === root &&
+    // On WebDAV, the helper's getFile() already fetched the full response;
+    // cache decoded text so an immediately following readFile() doesn't
+    // perform a second HTTP GET.
+    if (root && root.isWebDAV && !s.binary && window.rootHandle === root &&
         registry.files[fp] === undefined &&
         (typeof window.isFileDirty !== 'function' || !window.isFileDirty(fp)) &&
         file.size <= 16 * 1024 * 1024) {
@@ -941,6 +937,95 @@ export async function getHandleByPath(filepath, create = false, root = window.ro
     return await curr.getFileHandle(parts[parts.length - 1], { create });
 }
 
+// Key normalization for the getFileByPath dedupe map. Registry paths are
+// already normalized; this only strips leading '/' and empty/'.' segments so
+// that 'a//b', '/a/b' and 'a/b' share one in-flight entry. No '..' handling.
+function _normalizeGetFileKey(filepath) {
+    if (typeof filepath !== 'string') return filepath;
+    return filepath.split('/').filter((seg) => seg !== '' && seg !== '.').join('/');
+}
+
+// Per-path in-flight map for handle.getFile() calls that must not be cached
+// as text (binary blobs, stats, conflict checks). Same dedupe + retry shape
+// as _inFlightReads in fs.js, keyed by normalized path, not by handle
+// identity: Chrome aborts concurrent getFile() calls on the same file even
+// via two distinct handle objects resolved by getHandleByPath().
+// Scope: readFileContent() and sniffWorkspaceFile() now fetch their File
+// through this helper, so all hot-path reads dedupe on the same map. The
+// _inFlightReads text-level dedupe in fs.js remains on top of it.
+const _getFileInflight = new Map(); // key -> { root, p, fileEpoch }
+
+export async function getFileByPath(filepath, opts = {}) {
+    // Captured synchronously, before any await, so two callers racing on the
+    // same path cannot both miss the in-flight entry. `root` and `key` are
+    // captured once and never re-read, so a workspace switch mid-operation
+    // cannot join (or populate) state for the new root. The *handle* is
+    // deliberately not captured: it is resolved on each retry attempt (see
+    // the loop below), because meta.handle can be swapped mid-read.
+    const root = opts.root !== undefined ? opts.root : window.rootHandle;
+    const key = opts.key !== undefined ? opts.key : _normalizeGetFileKey(filepath);
+    const epochKey = 'epochKey' in opts ? opts.epochKey : (opts.key !== undefined ? null : key);
+    const fileEpoch = (epochKey == null || typeof window._fileEpoch !== 'function')
+        ? null : window._fileEpoch(epochKey);
+    const metaHandle = (opts.metaHandleOnly || opts.handle !== undefined)
+        ? null : (registry.meta[filepath]?.handle || null);
+    const preferredHandle = opts.handle !== undefined ? opts.handle : metaHandle;
+
+    if (!opts.noJoin) {
+        const existing = _getFileInflight.get(key);
+        if (existing && existing.root === root && existing.fileEpoch === fileEpoch) {
+            return existing.p;
+        }
+    }
+
+    const p = (async () => {
+        try {
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    // Re-resolve the handle on every retry: the entry-captured
+                    // meta.handle may have been swapped by mergeWorkspaceMeta
+                    // or invalidated by a rename, and re-hitting the same stale
+                    // handle is exactly what re-aborts. Caller-supplied
+                    // opts.handle (entry/.git/drop handles) is kept as-is.
+                    let handle = (attempt === 0) ? preferredHandle
+                        : (opts.handle !== undefined ? opts.handle : null);
+                    if (!handle && !opts.metaHandleOnly) {
+                        try {
+                            handle = await getHandleByPath(filepath, false, root);
+                        } catch (e) {
+                            // A throwing resolution (NotFoundError) is "no handle"
+                            // for allowNullHandle callers, not a read error.
+                            if (opts.allowNullHandle) handle = null;
+                            else throw e;
+                        }
+                    } else if (!handle && opts.metaHandleOnly) {
+                        handle = registry.meta[filepath]?.handle || null;
+                    }
+                    if (!handle) {
+                        if (opts.allowNullHandle) return null;
+                        throw new Error(`File not found: ${filepath}`);
+                    }
+                    return await handle.getFile();
+                } catch (e) {
+                    if (e && e.name === 'AbortError' && attempt < 3) {
+                        await new Promise((r) => setTimeout(r, 60 * (attempt + 1)));
+                        continue;
+                    }
+                    throw e;
+                }
+            }
+        } finally {
+            if (!opts.noJoin) {
+                const cur = _getFileInflight.get(key);
+                if (cur && cur.p === p) _getFileInflight.delete(key);
+            }
+        }
+    })();
+
+    if (!opts.noJoin) _getFileInflight.set(key, { root, p, fileEpoch });
+    return p;
+}
+
 export async function fileExistsOnDisk(filePath) {
     if (!window.rootHandle) return false;
     try {
@@ -1051,10 +1136,7 @@ function _makeBinaryBackupFromBytes(u8, remainingSessionBytes) {
 export async function captureBinaryBackupForFile(fp, remainingSessionBytes = BINARY_BACKUP_MAX_SESSION_BYTES) {
     try {
         if (window.rootHandle) {
-            const meta = registry.meta[fp];
-            const handle = meta?.handle || await getHandleByPath(fp, false);
-            if (!handle || typeof handle.getFile !== 'function') return null;
-            const file = await handle.getFile();
+            const file = await getFileByPath(fp);
             const size = typeof file.size === 'number' ? file.size : null;
             if (size !== null && size > BINARY_BACKUP_MAX_FILE_BYTES) {
                 return { payload: { __wb_binary__: true, omitted: true, size, reason: 'file-limit' }, bytesUsed: 0 };
@@ -1598,7 +1680,7 @@ Object.entries({
     vfsReadBlob, vfsRoot, vfsWrap, resolveRenamePaths, rawRename, writeAgentFileToDisk, writeDisk,
     readFileTextSniffed, readImageDataUrl, readImageBlobUrl, getCachedImageBlobUrl, invalidateImageBlobCache, sniffBytes, sniffWorkspaceFile,
     isBinaryByExtension, isBinaryContent, resolveIsBinary, encodeForDisk,
-    getDirectoryHandleByPath, getHandleByPath, fileExistsOnDisk, workspaceDirExists,
+    getDirectoryHandleByPath, getHandleByPath, getFileByPath, fileExistsOnDisk, workspaceDirExists,
     BINARY_BACKUP_MAX_FILE_BYTES, BINARY_BACKUP_MAX_SESSION_BYTES,
     isBinaryBackupPayload, decodeBinaryBackupPayload, estimateSessionBinaryBackupBytes, captureBinaryBackupForFile,
     checkDirectoryOnDisk, walkDirectoryOnDisk, listFilesUnderDir,

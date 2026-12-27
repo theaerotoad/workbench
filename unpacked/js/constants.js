@@ -767,7 +767,7 @@ async function _walkGitDirHandle(dirHandle, prefix, out, isWebDAV) {
             out.push({ path: rel, kind: 'file' });
         } else {
             try {
-                const f = await entry.getFile();
+                const f = await window.getFileByPath(rel, { handle: entry, key: 'git:' + rel });
                 out.push({
                     path: rel,
                     kind: 'file',
@@ -1038,9 +1038,7 @@ const TOOL_API_METHODS = {
                 if (text === undefined) return `ERROR: ${fp} not found`;
                 return new TextEncoder().encode(text);
             }
-            const handle = await window.getHandleByPath(fp);
-            if (!handle) return `ERROR: ${fp} not found`;
-            const file = await handle.getFile();
+            const file = await window.getFileByPath(fp);
 
             const buf = await file.arrayBuffer();
             return new Uint8Array(buf);
@@ -1232,11 +1230,10 @@ const TOOL_API_METHODS = {
             return { size: meta.size, mtime: meta.mtime, isBinary: isBin };
         }
         try {
-            const handle = meta.handle || await window.getHandleByPath(fp);
-            if (!handle || typeof handle.getFile !== 'function') {
+            const file = await window.getFileByPath(fp, { allowNullHandle: true });
+            if (!file) {
                 return { size: typeof meta.size === 'number' ? meta.size : 0, mtime: meta.mtime ?? null, isBinary: isBin };
             }
-            const file = await handle.getFile();
             const size = typeof file.size === 'number' ? file.size : 0;
             const mtime = file.lastModified ? file.lastModified / 1000 : (meta.mtime ?? null);
             meta.size = size;
@@ -1372,7 +1369,7 @@ const TOOL_API_METHODS = {
                     let forceRead = false;
                     if (root && !root.isWebDAV && !root.isVirtual && meta && !meta.virtual && meta.handle && typeof meta.handle.getFile === 'function') {
                         try {
-                            const f = await meta.handle.getFile();
+                            const f = await window.getFileByPath(fp, { metaHandleOnly: true });
                             const diskMtime = f.lastModified ? f.lastModified / 1000 : null;
                             if ((diskMtime !== null && meta._syncedMtime !== diskMtime) ||
                                 (typeof f.size === 'number' && meta._syncedSize !== f.size)) {
@@ -1687,7 +1684,7 @@ const TOOL_API_METHODS = {
                     curr = await curr.getDirectoryHandle(norm.segs[i], { create: false });
                 }
                 const fh = await curr.getFileHandle(norm.segs[norm.segs.length - 1], { create: false });
-                const file = await fh.getFile();
+                const file = await window.getFileByPath(norm.path, { handle: fh, key: '.git/' + norm.path });
                 let bytes = new Uint8Array(await file.arrayBuffer());
                 if (_isGitConfigPath(norm.path)) {
                     const text = new TextDecoder('utf-8').decode(bytes);

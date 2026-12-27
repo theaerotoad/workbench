@@ -183,7 +183,9 @@
         let toFree = vs.mounted.size - MAX_MOUNTED;
         if (toFree <= 0) return;
         // Free from the end (oldest pages) first, skipping intersecting slots.
-        for (const [pageNum] of Array.from(vs.mounted).sort((a, b) => b[0] - a[0])) {
+        // vs.mounted is a Set of page numbers (not a Map of entries), so sort
+        // the numbers themselves and iterate them directly.
+        for (const pageNum of Array.from(vs.mounted).sort((a, b) => b - a)) {
             if (toFree <= 0) break;
             const slot = vs.slots && vs.slots.get(pageNum);
             if (slot && intersecting.has(slot)) continue;

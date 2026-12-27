@@ -50,7 +50,10 @@ class TestReadFileContentContract(unittest.TestCase):
         # epoch, not the global wsMutationEpoch, and ALL reads (fromDisk too)
         # register in _inFlightReads.
         self.assertIn("if (existing && existing.root === root && existing.fileEpoch === _fileEpoch(filepath))", fn)
-        self.assertIn("e.name === 'AbortError' && attempt < 3", fn)
+        # AbortError retry lives in getFileByPath (fs_core.js), not here:
+        # readFileContent fetches its File through the shared helper.
+        self.assertIn("const file = await getFileByPath(filepath, { root });", fn)
+        self.assertNotIn("e.name === 'AbortError' && attempt < 3", fn)
         self.assertIn("fileEpoch: _fileEpoch(filepath)", fn)
         self.assertNotIn("if (!fromDisk) {\n        // Shared promise", fn)
         self.assertIn("const _fileEpochs = new Map();", src)
@@ -130,10 +133,13 @@ class TestBinaryHintNotTrusted(unittest.TestCase):
 
 
 class TestSniffAndMonacoInit(unittest.TestCase):
-    def test_sniff_retries_getfile_on_abort(self):
+    def test_sniff_fetches_via_shared_helper(self):
         src = _read(FS_CORE)
         fn = _slice_between(src, "export async function sniffWorkspaceFile(", "export function isBinaryByExtension")
-        self.assertIn("e.name === 'AbortError' && attempt < 3", fn)
+        # Sniff fetches through getFileByPath (shared dedupe + AbortError
+        # retry owned by the helper), not its own getFile() retry loop.
+        self.assertIn("file = await getFileByPath(fp, { root });", fn)
+        self.assertNotIn("e.name === 'AbortError' && attempt < 3", fn)
         # rawRename must bump the per-file epoch for both paths.
         fn = _slice_between(src, "export async function rawRename(", "export async function writeAgentFileToDisk")
         self.assertIn("_bumpFileEpoch(oldPath)", fn)

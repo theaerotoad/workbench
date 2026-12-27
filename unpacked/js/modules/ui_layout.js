@@ -166,8 +166,7 @@ async function setWorkspaceImageAsBackground(filePath) {
 
         let fileBlob = null;
         if (window.rootHandle) {
-            const handle = await window.getHandleByPath(filePath);
-            if (handle) fileBlob = await handle.getFile();
+            try { fileBlob = await window.getFileByPath(filePath); } catch (e) {}
         }
         if (!fileBlob && window.registry?.files?.[filePath]) {
             const val = window.registry.files[filePath];
@@ -3119,8 +3118,7 @@ async function switchTab(tabId, opts = {}) {
 
         if (isImage && rootHandle) {
             try {
-                const handle = await getHandleByPath(tabId);
-                const file = await handle.getFile();
+                const file = await window.getFileByPath(tabId);
                 const url = URL.createObjectURL(file);
                 hideFileTypeSurface();
                 monacoContainer.style.display = 'none';

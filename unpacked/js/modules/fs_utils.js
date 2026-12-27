@@ -753,7 +753,7 @@ async function prescanGitignoreFiles(handle, path = "") {
         if (entry.kind === 'file') {
             if (entry.name === '.gitignore') {
                 try {
-                    const file = await entry.getFile();
+                    const file = await window.getFileByPath(fullPath, { handle: entry });
                     const text = await file.text();
                     registerGitignoreRules(fullPath, text);
                 } catch(e) {}

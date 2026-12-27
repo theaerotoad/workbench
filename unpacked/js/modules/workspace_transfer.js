@@ -216,7 +216,7 @@ async function collectDropped(dt) {
     // Modern FileSystemHandle walker.
     const walkHandle = async (h, prefix) => {
         if (h.kind === 'file') {
-            const f = await h.getFile();
+            const f = await window.getFileByPath(prefix + h.name, { handle: h, noJoin: true });
             out.push({ path: prefix + h.name, file: f });
         } else if (h.kind === 'directory') {
             out.push({ path: prefix + h.name, dir: true });

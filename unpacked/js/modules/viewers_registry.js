@@ -635,7 +635,7 @@ async function reconcileWorkspaceViewers(diskViewersDirHandle = null) {
                     discoveredFiles.push(name);
                     const fp = `${_viewersDir()}/${name}`;
                     try {
-                        const file = await handle.getFile();
+                        const file = await window.getFileByPath(fp, { handle });
                         const text = await file.text();
                         window.registry.files[fp] = text;
                         window.registry.meta[fp] = { kind: 'file', size: text.length, isBinary: false, handle };

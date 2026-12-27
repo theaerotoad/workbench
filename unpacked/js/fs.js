@@ -79,70 +79,63 @@ async function readFileContent(filepath, opts = {}) {
     }
 
     const p = (async () => {
-        // Retry on AbortError: native FSA aborts a getFile() when another
-        // caller hits the same handle concurrently (scan/prescan/sniff paths
-        // do not dedupe). Back off so a second abort does not land in the
-        // same window as the first.
+        // AbortError retry is owned by getFileByPath (3 attempts, 60/120/180ms
+        // backoff, handle re-resolved on each attempt), so this body runs once:
+        // nesting a second retry loop here would give up to 16 attempts.
         try {
-            for (let attempt = 0; ; attempt++) {
-                try {
-                    const handle = await getHandleByPath(filepath, false, root);
-                    if (!handle) {
-                        throw new Error(`File not found: ${filepath}`);
-                    }
-                    const file = await handle.getFile();
-                    let text;
-                    const sniffed = await readFileTextSniffed(file);
-                    if (sniffed.binary) {
-                        text = await file.text();   // unchanged legacy behaviour; callers check isBinary first
-                    } else {
-                        text = sniffed.text;
-                    }
-                    // Only cache on a successful read, and only if no write raced us:
-                    // a pre-write read resolving late must not overwrite fresher content.
-                    const epochNow = (typeof wsMutationEpoch !== 'undefined') ? wsMutationEpoch : 0;
-                    if (rootHandle === root && !fromDisk && epochNow === epochAtStart) {
-                        const meta = registry.meta[filepath];
-                        if (meta) {
-                            meta.isBinary = !!sniffed.binary;
-                            if (!sniffed.binary) {
-                                meta.encoding = sniffed.encoding;
-                            }
-                            meta.size = file.size;
-                            if (file.lastModified) {
-                                const fileMtimeSec = file.lastModified / 1000;
-                                // On WebDAV, keep high-res mtime from fetchFastTree when HTTP Last-Modified
-                                // matches the same second, preventing the next scan from evicting registry.files.
-                                if (!root.isWebDAV || meta.mtime === undefined || Math.abs(meta.mtime - fileMtimeSec) >= 1.5) {
-                                    meta.mtime = fileMtimeSec;
-                                }
-                                meta._syncedMtime = meta.mtime;
-                                meta._syncedSize = file.size;
-                            }
-                            if (window.sniffCache) {
-                                const metaSig = (typeof meta.size === 'number' && meta.mtime !== undefined)
-                                    ? `m:${meta.size}:${meta.mtime}`
-                                    : null;
-                                window.sniffCache.set(filepath, {
-                                    sig: `${file.size}:${file.lastModified}`,
-                                    metaSig,
-                                    binary: sniffed.binary,
-                                    encoding: sniffed.encoding
-                                });
-                            }
-                        }
-                        registry.files[filepath] = text;
-                    }
-                    return text;
-                } catch(e) {
-                    if (e && e.name === 'AbortError' && attempt < 3) {
-                        await new Promise((r) => setTimeout(r, 60 * (attempt + 1)));
-                        continue;
-                    }
-                    if (throwOnError) throw e;
-                    return "";
-                }
+            // Fetch the File through the shared helper so this read
+            // dedupes against sniffWorkspaceFile() and every other
+            // raw getFile() caller on the same path, instead of racing
+            // them on the handle. The _inFlightReads dedupe above still
+            // joins concurrent text reads; the helper throws
+            // "File not found" when resolution yields no handle.
+            const file = await getFileByPath(filepath, { root });
+            let text;
+            const sniffed = await readFileTextSniffed(file);
+            if (sniffed.binary) {
+                text = await file.text();   // unchanged legacy behaviour; callers check isBinary first
+            } else {
+                text = sniffed.text;
             }
+            // Only cache on a successful read, and only if no write raced us:
+            // a pre-write read resolving late must not overwrite fresher content.
+            const epochNow = (typeof wsMutationEpoch !== 'undefined') ? wsMutationEpoch : 0;
+            if (rootHandle === root && !fromDisk && epochNow === epochAtStart) {
+                const meta = registry.meta[filepath];
+                if (meta) {
+                    meta.isBinary = !!sniffed.binary;
+                    if (!sniffed.binary) {
+                        meta.encoding = sniffed.encoding;
+                    }
+                    meta.size = file.size;
+                    if (file.lastModified) {
+                        const fileMtimeSec = file.lastModified / 1000;
+                        // On WebDAV, keep high-res mtime from fetchFastTree when HTTP Last-Modified
+                        // matches the same second, preventing the next scan from evicting registry.files.
+                        if (!root.isWebDAV || meta.mtime === undefined || Math.abs(meta.mtime - fileMtimeSec) >= 1.5) {
+                            meta.mtime = fileMtimeSec;
+                        }
+                        meta._syncedMtime = meta.mtime;
+                        meta._syncedSize = file.size;
+                    }
+                    if (window.sniffCache) {
+                        const metaSig = (typeof meta.size === 'number' && meta.mtime !== undefined)
+                            ? `m:${meta.size}:${meta.mtime}`
+                            : null;
+                        window.sniffCache.set(filepath, {
+                            sig: `${file.size}:${file.lastModified}`,
+                            metaSig,
+                            binary: sniffed.binary,
+                            encoding: sniffed.encoding
+                        });
+                    }
+                }
+                registry.files[filepath] = text;
+            }
+            return text;
+        } catch(e) {
+            if (throwOnError) throw e;
+            return "";
         } finally {
             const cur = _inFlightReads.get(filepath);
             if (cur && (cur.p === p || cur.raw === p)) _inFlightReads.delete(filepath);

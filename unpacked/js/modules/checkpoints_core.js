@@ -283,9 +283,7 @@ function _bytesEqual(a, b) {
 async function _readDiskBytesForConflictCheck(fp) {
     if (window.rootHandle) {
         try {
-            const handle = registry.meta[fp]?.handle || await getHandleByPath(fp, false);
-            if (!handle || typeof handle.getFile !== 'function') return null;
-            const file = await handle.getFile();
+            const file = await getFileByPath(fp);
             return { bytes: new Uint8Array(await file.arrayBuffer()), size: file.size };
         } catch (_) {
             return null;
@@ -460,12 +458,9 @@ async function _syncSnapshotAfterRevert(revertedOps) {
             let mtime = meta?.mtime !== undefined ? meta.mtime : null;
             if (window.rootHandle && !window.rootHandle.isWebDAV) {
                 try {
-                    const h = meta?.handle || await getHandleByPath(fp, false);
-                    if (h && typeof h.getFile === 'function') {
-                        const f = await h.getFile();
-                        if (typeof f.size === 'number') { size = f.size; if (meta) meta.size = size; }
-                        if (f.lastModified) { mtime = f.lastModified / 1000; if (meta) meta.mtime = mtime; }
-                    }
+                    const f = await getFileByPath(fp);
+                    if (typeof f.size === 'number') { size = f.size; if (meta) meta.size = size; }
+                    if (f.lastModified) { mtime = f.lastModified / 1000; if (meta) meta.mtime = mtime; }
                 } catch (_) {}
             }
             const isBin = !!(op.isBinary || meta?.isBinary);

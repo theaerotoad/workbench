@@ -221,8 +221,7 @@
                 url = URL.createObjectURL(stored);
             } else {
                 // Flat-bundle global from fs_core.js (same as ui_layout/checkpoints).
-                const handle = await getHandleByPath(fp);
-                const file = await handle.getFile();
+                const file = await getFileByPath(fp);
                 vs.blob = file;
                 url = URL.createObjectURL(file);
             }

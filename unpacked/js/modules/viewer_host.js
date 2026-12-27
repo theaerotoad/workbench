@@ -867,9 +867,7 @@
             if (typeof stored === 'string') return new TextEncoder().encode(stored);
             throw new Error(`File not found: ${fp}`);
         }
-        const handle = await window.getHandleByPath(fp);
-        if (!handle) throw new Error(`File not found: ${fp}`);
-        const file = await handle.getFile();
+        const file = await window.getFileByPath(fp);
         if (file.size > MAX_BINARY_BYTES) throw new Error(`File exceeds ${MAX_BINARY_BYTES / (1024 * 1024)}MB limit.`);
         return new Uint8Array(await file.arrayBuffer());
     }

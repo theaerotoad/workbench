@@ -516,9 +516,9 @@ async function resolveRawFileSource(fp, password) {
             size: metaSize,
             ownedBytes: true,
             readBytes: async () => {
-                const handle = meta?.handle || await window.getHandleByPath(fp);
-                if (!handle || typeof handle.getFile !== 'function') throw new Error(`ERROR: ${fp} not found`);
-                const file = await handle.getFile();
+                let file;
+                try { file = await window.getFileByPath(fp); }
+                catch (_) { throw new Error(`ERROR: ${fp} not found`); }
                 if (file.size > MAX_PDF_BYTES) {
                     throw new Error(`ERROR: ${fp} exceeds the 64 MB PDF size limit (${Math.round(file.size / (1024 * 1024))} MB).`);
                 }
@@ -528,16 +528,9 @@ async function resolveRawFileSource(fp, password) {
     }
 
     // Local FS / VFS: handle.getFile() is local/cheap; check size + lastModified before reading bytes.
-    let handle = meta?.handle || null;
-    if (!handle) {
-        try { handle = await window.getHandleByPath(fp); } catch (_) { handle = null; }
-    }
-    if (!handle || typeof handle.getFile !== 'function') {
-        return { error: `ERROR: ${fp} not found` };
-    }
     let file;
     try {
-        file = await handle.getFile();
+        file = await window.getFileByPath(fp);
     } catch (_) {
         return { error: `ERROR: ${fp} not found` };
     }

@@ -247,7 +247,7 @@ async function fastTraverseDirectory(handle, path = "", targetMap) {
 
             if (entry.name === '.gitignore') {
                 try {
-                    const file = await entry.getFile();
+                    const file = await window.getFileByPath(fullPath, { handle: entry });
                     const text = await file.text();
                     registerGitignoreRules(fullPath, text);
                 } catch(e) {}
@@ -1303,9 +1303,7 @@ async function syncAgentFilesWithWorkspace() {
         const readDisk = async (path) => {
             if (registry.files[path] !== undefined) return registry.files[path];
             try {
-                const h = await getHandleByPath(path);
-                if (!h) return null;
-                const f = await h.getFile();
+                const f = await window.getFileByPath(path);
                 const text = await f.text();
                 registry.files[path] = text;
                 return text;
@@ -1363,7 +1361,7 @@ async function syncAgentFilesWithWorkspace() {
                 if (pDir) {
                     for await (const entry of pDir.values()) {
                         if (entry.kind === 'file' && entry.name.endsWith('.md')) {
-                            const text = await (await entry.getFile()).text();
+                            const text = await (await window.getFileByPath(`${PROMPTS_DIR}/${entry.name}`, { handle: entry })).text();
                             const body = stripPromptFileHeader(text);
                             const mode = entry.name.slice(0, -3);
                             if (body) {

@@ -351,15 +351,7 @@ async function takeWorkspaceSnapshot(opts = {}) {
             const batch = toStat.slice(i, i + SNAPSHOT_BATCH_SIZE);
             await Promise.all(batch.map(async ({ fp, meta, entry, hasInMemText }) => {
                 try {
-                    const handle = meta.handle || (typeof window.getHandleByPath === 'function'
-                        ? await window.getHandleByPath(fp, false, root)
-                        : null);
-                    if (!handle || typeof handle.getFile !== 'function') {
-                        entry.size = typeof meta.size === 'number' ? meta.size : null;
-                        entry.mtime = meta.mtime !== undefined ? meta.mtime : null;
-                        return;
-                    }
-                    const file = await handle.getFile();
+                    const file = await window.getFileByPath(fp, { root });
                     const size = typeof file.size === 'number' ? file.size : null;
                     const mtime = file.lastModified ? file.lastModified / 1000 : null;
                     entry.size = size;

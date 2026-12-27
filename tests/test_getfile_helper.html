@@ -1,0 +1,191 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>getFileByPath tests</title>
+<style>body{font:14px monospace;padding:20px} .pass{color:green}.fail{color:#b00020}</style>
+<div id="results"></div>
+<script type="module">
+const results = document.getElementById('results');
+let failures = 0;
+let _testChain = Promise.resolve();
+function test(name, fn) {
+    _testChain = _testChain.then(async () => {
+        try { await fn(); results.insertAdjacentHTML('beforeend', `<div class="pass">PASS ${name}</div>`); }
+        catch (error) { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">FAIL ${name}: ${error.message}</div>`); }
+    });
+}
+function assert(condition, message) { if (!condition) throw new Error(message || 'assertion failed'); }
+function equal(actual, expected, message) { assert(JSON.stringify(actual) === JSON.stringify(expected), `${message || 'not equal'}: ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`); }
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+import('../unpacked/js/fs_core.js').then(async (FS) => {
+
+// --- Epoch stub: same semantics as fs.js _fileEpoch/_bumpFileEpoch ---
+const _epochs = new Map();
+window._fileEpoch = (path) => _epochs.get(path) || 0;
+window._bumpFileEpoch = (path) => {
+    if (typeof path === 'string' && path) {
+        _epochs.set(path, ( _epochs.get(path) || 0) + 1);
+        for (const k of Array.from(_epochs.keys())) {
+            if (k.startsWith(path + '/')) _epochs.set(k, (_epochs.get(k) || 0) + 1);
+        }
+    }
+};
+
+// --- Fake handles: per-path behaviour, counted underlying getFile() calls ---
+const calls = new Map(); // path -> count
+const behaviours = new Map(); // path -> { aborts: n, error: name|null, delay: ms }
+function setBehaviour(path, b) { behaviours.set(path, { aborts: 0, error: null, delay: 0, ...b }); }
+function fakeFile(path) {
+    return new File([`content:${path}`], path.split('/').pop(), { type: 'text/plain' });
+}
+function makeFileHandle(path) {
+    return {
+        kind: 'file', name: path.split('/').pop(),
+        async getFile() {
+            calls.set(path, (calls.get(path) || 0) + 1);
+            const b = behaviours.get(path) || { aborts: 0, error: null, delay: 0 };
+            if (b.delay) await sleep(b.delay);
+            if (b.aborts > 0) { b.aborts--; throw new DOMException('The operation was aborted', 'AbortError'); }
+            if (b.error) throw new DOMException(b.error, b.error);
+            return fakeFile(path);
+        }
+    };
+}
+function makeRoot(files) {
+    const handles = new Map(files.map(p => [p, makeFileHandle(p)]));
+    const root = {
+        kind: 'directory',
+        async getDirectoryHandle(name, opts = {}) {
+            const dir = makeDirHandle(name);
+            if (!opts.create) return dir; // intermediate dirs always "exist" in the fake
+            return dir;
+        },
+        async getFileHandle(name, opts = {}) {
+            const h = handles.get(name) || Array.from(handles.values()).find(x => x.name === name);
+            if (!h) throw new DOMException('Not found', 'NotFoundError');
+            return h;
+        }
+    };
+    function makeDirHandle(name) {
+        return {
+            kind: 'directory', name,
+            async getDirectoryHandle(n2, opts = {}) { return makeDirHandle(n2); },
+            async getFileHandle(n2, opts = {}) {
+                const h = handles.get(`${name}/${n2}`) || Array.from(handles.values()).find(x => x.name === n2);
+                if (!h) throw new DOMException('Not found', 'NotFoundError');
+                return h;
+            }
+        };
+    }
+    root._handles = handles;
+    return root;
+}
+function reset(files) {
+    calls.clear(); behaviours.clear(); _epochs.clear();
+    window.rootHandle = makeRoot(files);
+}
+const gf = FS.getFileByPath;
+
+test('exports exist on both FS namespace and window', async () => {
+    assert(typeof gf === 'function', 'FS.getFileByPath missing');
+    assert(typeof window.getFileByPath === 'function', 'window.getFileByPath missing');
+    assert(window.getFileByPath === gf, 'window export differs from module export');
+});
+
+test('1. concurrent same-path callers share one underlying getFile()', async () => {
+    reset(['a.txt']); setBehaviour('a.txt', { delay: 30 });
+    const [f1, f2] = await Promise.all([gf('a.txt'), gf('a.txt')]);
+    equal(calls.get('a.txt'), 1, 'underlying calls');
+    assert(f1 instanceof File && f2 instanceof File, 'expected Files');
+});
+
+test('2. different paths do not join', async () => {
+    reset(['a.txt', 'b.txt']);
+    await Promise.all([gf('a.txt'), gf('b.txt')]);
+    equal(calls.get('a.txt'), 1); equal(calls.get('b.txt'), 1);
+});
+
+test('3. different roots do not join', async () => {
+    reset(['a.txt']);
+    const other = makeRoot(['a.txt']);
+    await Promise.all([gf('a.txt', { root: window.rootHandle }), gf('a.txt', { root: other })]);
+    equal(calls.get('a.txt'), 2, 'cross-root calls');
+});
+
+test('4. epoch bump prevents joining', async () => {
+    reset(['a.txt']); setBehaviour('a.txt', { delay: 30 });
+    const p1 = gf('a.txt');
+    await sleep(5); window._bumpFileEpoch('a.txt');
+    await Promise.all([p1, gf('a.txt')]);
+    equal(calls.get('a.txt'), 2, 'calls after epoch bump');
+});
+
+test('5. AbortError retried, then success (3 underlying calls)', async () => {
+    reset(['a.txt']); setBehaviour('a.txt', { aborts: 2 });
+    const f = await gf('a.txt');
+    assert(f instanceof File, 'expected File after retries');
+    equal(calls.get('a.txt'), 3, 'underlying calls');
+});
+
+test('6. AbortError 4x rejects after initial + 3 retries', async () => {
+    reset(['a.txt']); setBehaviour('a.txt', { aborts: 4 });
+    let err = null; try { await gf('a.txt'); } catch (e) { err = e; }
+    assert(err && err.name === 'AbortError', 'expected AbortError rejection');
+    equal(calls.get('a.txt'), 4, 'underlying calls');
+});
+
+test('7. NotFoundError propagates without retry', async () => {
+    reset(['missing.txt']); setBehaviour('missing.txt', { error: 'NotFoundError' });
+    let err = null; try { await gf('missing.txt'); } catch (e) { err = e; }
+    assert(err && err.name === 'NotFoundError', 'expected NotFoundError');
+    equal(calls.get('missing.txt'), 1, 'underlying calls');
+});
+
+test('8. resolved File is not cached: next call re-reads', async () => {
+    reset(['a.txt']);
+    await gf('a.txt'); await gf('a.txt');
+    equal(calls.get('a.txt'), 2, 'underlying calls');
+});
+
+test('9. noJoin: concurrent calls each issue their own getFile()', async () => {
+    reset(['a.txt']); setBehaviour('a.txt', { delay: 30 });
+    await Promise.all([gf('a.txt', { noJoin: true }), gf('a.txt', { noJoin: true })]);
+    equal(calls.get('a.txt'), 2, 'underlying calls');
+});
+
+test('10. opts.handle is used without getFileHandle resolution', async () => {
+    reset(['a.txt']);
+    const handle = makeFileHandle('a.txt');
+    const f = await gf('anything.txt', { handle });
+    assert(f instanceof File, 'expected File via opts.handle');
+    equal(calls.get('a.txt'), 1, 'underlying calls');
+});
+
+test('11. allowNullHandle resolves null instead of throwing', async () => {
+    reset([]);
+    const f = await gf('nope.txt', { allowNullHandle: true });
+    equal(f, null);
+});
+
+test('12. retry re-resolves handle: stale meta.handle aborted, fresh handle succeeds', async () => {
+    reset(['a.txt']);
+    // Simulate a stale meta.handle: abort once on the first handle, then
+    // serve from a fresh handle resolved via getHandleByPath.
+    const stale = {
+        kind: 'file', name: 'a.txt',
+        async getFile() { calls.set('a.txt', (calls.get('a.txt') || 0) + 1); throw new DOMException('The operation was aborted', 'AbortError'); }
+    };
+    window.registry.meta['a.txt'] = { kind: 'file', handle: stale };
+    const f = await gf('a.txt');
+    assert(f instanceof File, 'expected File via fresh handle');
+    equal(calls.get('a.txt'), 2, 'underlying calls (stale + fresh)');
+});
+
+await _testChain;
+results.insertAdjacentHTML('beforeend', `<h2 id="summary">${failures ? `${failures} failure(s)` : 'All tests passed'}</h2>`);
+window.testResults = { failures, done: true };
+}).catch(error => {
+    results.insertAdjacentHTML('beforeend', `<div class="fail">Harness error: ${error.message}</div>`);
+    window.testResults = { failures: 1, done: true };
+});
+</script>
