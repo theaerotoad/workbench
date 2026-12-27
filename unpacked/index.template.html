@@ -116,6 +116,30 @@
         </div>
     </div>
 
+    <div id="storage-status-popover-overlay" style="display:none;">
+        <div id="storage-status-popover" role="dialog" aria-label="Storage status">
+            <div class="popover-header">
+                <div class="popover-header-title">
+                    <span class="icon" style="font-size: 14px;">storage</span>
+                    <span>Storage</span>
+                </div>
+            </div>
+            <div id="storage-status-lines"></div>
+            <div id="storage-status-origin" class="storage-status-origin" style="display:none;"></div>
+            <div id="storage-status-scopes" style="display:none;"></div>
+            <div class="storage-status-actions">
+                <button type="button" id="btn-storage-refresh" class="storage-status-action-btn" title="Re-measure browser storage now">
+                    <span class="icon" style="font-size: 13px;">refresh</span>
+                    <span>Refresh</span>
+                </button>
+                <button type="button" id="btn-storage-clear" class="storage-status-action-btn" title="Clear browser storage data">
+                    <span class="icon" style="font-size: 13px;">delete_sweep</span>
+                    <span>Clear data…</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
     <div id="subagents-popover-overlay" style="display:none;">
         <div id="subagents-popover" role="dialog" aria-labelledby="subagents-popover-title" aria-modal="false">
             <div id="subagents-popover-header">
@@ -1086,6 +1110,14 @@
             </button>
         </div>
 
+        <div class="header-right">
+            <button id="btn-storage-status" class="storage-status-pill" type="button" title="Storage status" aria-expanded="false">
+                <span id="storage-status-dot" class="storage-status-dot storage-status-dot-ok" aria-hidden="true"></span>
+                <span id="storage-status-icon" class="icon" style="font-size: 14px;">storage</span>
+                <span id="storage-status-text" class="storage-status-text">—</span>
+            </button>
+        </div>
+
         <button id="btn-exit-workspace" style="display:none !important;" aria-hidden="true" tabindex="-1"></button>
     </header>
 
@@ -1816,6 +1848,7 @@
 <script type="module" src="./js/modules/skills_core.js"></script>
 <script type="module" src="./js/modules/skills_ui.js"></script>
 <script type="module" src="./js/modules/server_info.js"></script>
+<script type="module" src="./js/modules/storage_status.js"></script>
 <script type="module" src="./js/modules/landing_data.js"></script>
 <script type="module" src="./js/modules/landing_actions.js"></script>
 <script type="module" src="./js/modules/kb_docs.js"></script>

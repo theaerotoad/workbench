@@ -1,0 +1,167 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>storage_status tests</title>
+<style>body{font:14px monospace;padding:20px} .pass{color:green}.fail{color:#b00020}</style>
+<div id="results"></div>
+<script type="module">
+const results = document.getElementById('results');
+let failures = 0;
+let _testChain = Promise.resolve();
+function test(name, fn) {
+    _testChain = _testChain.then(async () => {
+        try { await fn(); results.insertAdjacentHTML('beforeend', `<div class="pass">PASS ${name}</div>`); }
+        catch (error) { failures++; results.insertAdjacentHTML('beforeend', `<div class="fail">FAIL ${name}: ${error.message}</div>`); }
+    });
+}
+function assert(condition, message) { if (!condition) throw new Error(message || 'assertion failed'); }
+function equal(actual, expected, message) { assert(JSON.stringify(actual) === JSON.stringify(expected), `${message || 'not equal'}: ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`); }
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+function makeFixture() {
+    document.body.innerHTML = `
+      <button id="btn-storage-status" class="storage-status-pill" aria-expanded="false">
+        <span id="storage-status-dot" class="storage-status-dot storage-status-dot-ok"></span>
+        <span id="storage-status-icon" class="icon">storage</span>
+        <span id="storage-status-text" class="storage-status-text">—</span>
+      </button>
+      <div id="storage-status-popover-overlay" style="display:none;">
+        <div id="storage-status-popover">
+          <div id="storage-status-lines"></div>
+          <div id="storage-status-origin"></div>
+          <div id="storage-status-scopes"></div>
+          <button id="btn-storage-refresh">Refresh</button>
+          <button id="btn-storage-clear">Clear data…</button>
+        </div>
+      </div>`;
+}
+
+let budgetCalls = [];
+let serverInfo = { static_mode: 'unpacked' };
+let hot = false;
+let clearCalled = 0;
+
+function budgetFor(ratio, extra = {}) {
+    return { total: Math.round(10485760 * ratio), ratio, lsQuota: 10485760, quota: 5 * 1024 * 1024 * 1024, usage: 2048 * 1024 * 1024, scopes: [], entries: [], at: Date.now(), ...extra };
+}
+function stubSignals({ budget = budgetFor(0.32), root = null, caps = { persistence: true }, info = serverInfo } = {}) {
+    budgetCalls = [];
+    window.runStorageBudget = async (opts) => { budgetCalls.push(opts || {}); return budget; };
+    window.getServerInfo = async () => info;
+    window.RemoteStore = { enabled: !!caps, caps };
+    window.rootHandle = root;
+    window.isStorageQuotaHot = () => hot;
+    window.WB_EVICT_USAGE_FRACTION = 0.75;
+    window.formatStorageBudget = (b) => `local storage ${Math.round(b.ratio * 100)}% full`;
+    window.openClearDataModal = () => { clearCalled++; };
+    delete window.remoteReady;
+}
+
+function dotClass() { return document.getElementById('storage-status-dot').className; }
+function pillText() { return document.getElementById('storage-status-text').textContent; }
+function pillIcon() { return document.getElementById('storage-status-icon').textContent; }
+function popoverVisible() { return document.getElementById('storage-status-popover-overlay').style.display === 'block'; }
+
+import('../unpacked/js/modules/storage_status.js').then(async (mod) => {
+    window.__storageStatusMod = mod;
+
+    test('computeStorageStatus: local ok persisted', async () => {
+        const s = window.computeStorageStatus({ rootHandle: { name: 'f' }, serverInfo: {}, caps: { persistence: true }, budget: budgetFor(0.1), isHot: false, threshold: 0.75 });
+        equal([s.backend, s.icon, s.server, s.persistence, s.pressure], ['local', 'folder', true, 'persisted', 'ok']);
+    });
+    test('computeStorageStatus: webdav warn, caps null is unknown', async () => {
+        const s = window.computeStorageStatus({ rootHandle: { isWebDAV: true }, serverInfo: null, caps: null, budget: budgetFor(0.8), isHot: false, threshold: 0.75 });
+        equal([s.backend, s.icon, s.server, s.persistence, s.pressure], ['webdav', 'dns', false, 'unknown', 'warn']);
+    });
+    test('computeStorageStatus: virtual, hot beats ratio', async () => {
+        const s = window.computeStorageStatus({ rootHandle: { isVirtual: true }, serverInfo: {}, caps: { persistence: false }, budget: budgetFor(0.1), isHot: true, threshold: 0.75 });
+        equal([s.backend, s.icon, s.persistence, s.pressure], ['virtual', 'cloud_queue', 'not-persisted', 'hot']);
+    });
+    test('computeStorageStatus: no workspace', async () => {
+        const s = window.computeStorageStatus({ rootHandle: null, serverInfo: null, caps: null, budget: null });
+        equal([s.backend, s.icon, s.server, s.persistence], ['none', 'storage', false, 'unknown']);
+        equal(window.storagePillText(s), '—');
+    });
+    test('pure line helpers', async () => {
+        equal(window.storageBackendLine('webdav', { displayName: 'Ion' }), 'Workspace: WebDAV (server) (Ion)');
+        equal(window.storageBackendLine('none', null), 'No workspace open');
+        equal(window.storageServerLine(null), 'Server: not detected (static build or unreachable)');
+        equal(window.storagePersistenceLine(null), 'Server persistence: checking…');
+        equal(window.storagePersistenceLine({ persistence: false }), 'Server persistence: off (browser only)');
+        equal(window.storageDotClass({ pressure: 'hot' }), 'storage-status-dot-hot');
+        equal(window.storageDotClass({ pressure: 'warn' }), 'storage-status-dot-warn');
+        equal(window.storageDotClass({ pressure: 'ok' }), 'storage-status-dot-ok');
+    });
+    test('refresh renders pill for local ok', async () => {
+        makeFixture(); hot = false; clearCalled = 0;
+        stubSignals({ budget: budgetFor(0.32) });
+        await window.refreshStorageStatus();
+        assert(dotClass().includes('storage-status-dot-ok'), dotClass());
+        equal(pillIcon(), 'folder');
+        assert(pillText().includes('32%'), pillText());
+    });
+    test('refresh renders hot dot and webdav icon', async () => {
+        makeFixture(); hot = true;
+        stubSignals({ budget: budgetFor(0.1), root: { isWebDAV: true } });
+        await window.refreshStorageStatus();
+        assert(dotClass().includes('storage-status-dot-hot'), dotClass());
+        equal(pillIcon(), 'dns');
+    });
+    test('toggle opens popover with server/persistence lines, Escape closes', async () => {
+        makeFixture(); hot = false;
+        stubSignals({ budget: budgetFor(0.32), root: { isVirtual: true }, caps: null });
+        await window.refreshStorageStatus();
+        window.toggleStorageStatusPopover();
+        assert(popoverVisible(), 'popover should open');
+        const lines = document.getElementById('storage-status-lines').textContent;
+        assert(lines.includes('Virtual (browser only)'), lines);
+        assert(lines.includes('connected (server.py)'), lines);
+        assert(lines.includes('checking…'), lines);
+        assert(document.getElementById('storage-status-origin').textContent.includes('IndexedDB included'), 'origin line');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        assert(!popoverVisible(), 'popover should close on Escape');
+    });
+    test('outside click closes popover', async () => {
+        makeFixture(); hot = false;
+        stubSignals();
+        await window.refreshStorageStatus();
+        window.toggleStorageStatusPopover();
+        assert(popoverVisible(), 'open');
+        document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        assert(!popoverVisible(), 'closed by outside click');
+    });
+    test('Refresh re-measures with force: true', async () => {
+        makeFixture(); hot = false;
+        stubSignals();
+        await window.refreshStorageStatus();
+        budgetCalls.length = 0;
+        window.toggleStorageStatusPopover();
+        document.getElementById('btn-storage-refresh').click();
+        await sleep(10);
+        assert(budgetCalls.some((c) => c.force === true), JSON.stringify(budgetCalls));
+    });
+    test('Clear data closes popover and calls openClearDataModal', async () => {
+        makeFixture(); hot = false; clearCalled = 0;
+        stubSignals();
+        await window.refreshStorageStatus();
+        window.toggleStorageStatusPopover();
+        document.getElementById('btn-storage-clear').click();
+        assert(!popoverVisible(), 'popover closed');
+        equal(clearCalled, 1);
+    });
+    test('refresh while popover open does not re-measure without force', async () => {
+        makeFixture(); hot = false;
+        stubSignals();
+        await window.refreshStorageStatus();
+        window.toggleStorageStatusPopover();
+        budgetCalls.length = 0;
+        await window.refreshStorageStatus();
+        equal(budgetCalls.length, 0);
+        await window.refreshStorageStatus({ force: true });
+        assert(budgetCalls.length >= 1, 'forced refresh measures');
+    });
+
+    _testChain.then(() => {
+        results.insertAdjacentHTML('beforeend', `<div class="${failures ? 'fail' : 'pass'}">${failures ? failures + ' FAILURE(S)' : 'ALL PASS'}</div>`);
+    });
+});
+</script>

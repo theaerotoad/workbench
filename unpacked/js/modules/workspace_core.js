@@ -1581,6 +1581,7 @@ window.syncWorkspace = syncWorkspace;
 function updateWorkspaceTitle() {
     const row = document.getElementById('ws-popover-row'), nm = document.getElementById('ws-popover-name'), ic = document.getElementById('ws-popover-icon');
     if (!row || !nm) return;
+    if (typeof window.refreshStorageStatus === 'function') window.refreshStorageStatus();
     const name = rootHandle ? (rootHandle.displayName || rootHandle.name) : '';
     const hasWs = !!(rootHandle && name);
     document.body.classList.toggle('has-workspace', hasWs);
