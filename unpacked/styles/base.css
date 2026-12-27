@@ -252,16 +252,20 @@ body {
     background: var(--bg-hover, #1f222d);
     color: var(--fg);
 }
-.storage-status-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    display: inline-block;
-    flex-shrink: 0;
+/* Pressure is carried by the icon + text color, not a separate dot.
+   Default (--dim) when idle; warn/hot tint both so the pill reads at a glance. */
+.storage-status-pill.storage-status-ok #storage-status-icon,
+.storage-status-pill.storage-status-ok .storage-status-text {
+    color: var(--dim);
 }
-.storage-status-dot-ok { background: var(--success); }
-.storage-status-dot-warn { background: var(--warning); }
-.storage-status-dot-hot { background: var(--danger); }
+.storage-status-pill.storage-status-warn #storage-status-icon,
+.storage-status-pill.storage-status-warn .storage-status-text {
+    color: var(--warning);
+}
+.storage-status-pill.storage-status-hot #storage-status-icon,
+.storage-status-pill.storage-status-hot .storage-status-text {
+    color: var(--danger);
+}
 .storage-status-text {
     font-size: 12px;
     font-weight: 500;

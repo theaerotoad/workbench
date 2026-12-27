@@ -1,14 +1,17 @@
 // storage_status.js - Discreet header pill showing storage nature + browser storage usage.
 //
-// One pill, two channels: the dot reflects localStorage pressure only (ok / warn /
-// hot, driven by the same WB_EVICT_USAGE_FRACTION threshold as eviction plus
-// isStorageQuotaHot()); the icon and popover convey the workspace backend and
-// server state. Server presence (getServerInfo) and server persistence
-// (RemoteStore.caps.persistence) are two different probes and are reported
-// separately -- caps === null means UNKNOWN (remoteInit has not resolved yet),
-// never "off". This module never writes to localStorage and never throws into
-// boot or header rendering: every external read is typeof-guarded and every
-// async gather is fail-soft, rendering a neutral "—" state instead.
+// The pill icon reports attachment: 'cloud' when a server.py is present
+// (getServerInfo), 'computer' when freestanding (static build / opened
+// locally). These read clearly apart at 14px, unlike dns/storage, which
+// both render as stacked horizontal bars. LocalStorage pressure (ok / warn / hot, driven by the same
+// WB_EVICT_USAGE_FRACTION threshold as eviction plus isStorageQuotaHot())
+// is shown as a color on the icon and the pill text, not as a separate
+// dot. The workspace backend (local / WebDAV / virtual) and server
+// persistence (RemoteStore.caps.persistence) are reported in the popover;
+// caps === null means UNKNOWN (remoteInit has not resolved yet), never
+// "off". This module never writes to localStorage and never throws into
+// boot or header rendering: every external read is typeof-guarded and
+// every async gather is fail-soft, rendering a neutral "—" state instead.
 
 const STORAGE_STATUS_POLL_MS = 30000;
 const STORAGE_STATUS_DEFAULT_THRESHOLD = 0.75;
@@ -28,7 +31,9 @@ function storageBackendOf(rootHandle) {
     return 'local';
 }
 
-const STORAGE_BACKEND_ICONS = { local: 'folder', webdav: 'dns', virtual: 'cloud_queue', none: 'storage' };
+function storageAttachmentIcon(server) {
+    return server ? 'cloud' : 'computer';
+}
 
 function storageBackendLine(backend, rootHandle) {
     const name = rootHandle && (rootHandle.displayName || rootHandle.name) ? ` (${rootHandle.displayName || rootHandle.name})` : '';
@@ -59,10 +64,11 @@ function computeStorageStatus(signals) {
     const backend = storageBackendOf(s.rootHandle);
     const threshold = (typeof s.threshold === 'number' && s.threshold > 0) ? s.threshold : STORAGE_STATUS_DEFAULT_THRESHOLD;
     const pressure = storagePressureOf(s.budget, !!s.isHot, threshold);
+    const server = !!s.serverInfo;
     return {
         backend,
-        icon: STORAGE_BACKEND_ICONS[backend] || 'storage',
-        server: !!s.serverInfo,
+        server,
+        icon: storageAttachmentIcon(server),
         persistence: !s.caps ? 'unknown' : (s.caps.persistence === true ? 'persisted' : 'not-persisted'),
         pressure,
         budget: s.budget || null
@@ -81,11 +87,11 @@ function storagePillText(state) {
     return `${fmtStorageBytes(b.total)} · ${Math.round((b.ratio || 0) * 100)}%`;
 }
 
-function storageDotClass(state) {
+function storagePressureClass(state) {
     const p = state && state.pressure;
-    if (p === 'hot') return 'storage-status-dot-hot';
-    if (p === 'warn') return 'storage-status-dot-warn';
-    return 'storage-status-dot-ok';
+    if (p === 'hot') return 'storage-status-hot';
+    if (p === 'warn') return 'storage-status-warn';
+    return 'storage-status-ok';
 }
 
 /* --- DOM rendering ------------------------------------------------------ */
@@ -93,7 +99,6 @@ function storageDotClass(state) {
 function _els() {
     return {
         pill: document.getElementById('btn-storage-status'),
-        dot: document.getElementById('storage-status-dot'),
         icon: document.getElementById('storage-status-icon'),
         text: document.getElementById('storage-status-text'),
         overlay: document.getElementById('storage-status-popover-overlay'),
@@ -167,17 +172,13 @@ function _renderPopover(els, state) {
 function _render(state) {
     const els = _els();
     if (!els.pill) return;
-    if (els.dot) {
-        els.dot.className = 'storage-status-dot ' + storageDotClass(state);
-    }
     if (els.icon) els.icon.textContent = state.icon;
     if (els.text) els.text.textContent = storagePillText(state);
-    if (els.pill) {
-        els.pill.classList.toggle('is-hot', state.pressure === 'hot');
-        els.pill.classList.toggle('is-warn', state.pressure === 'warn');
-        els.pill.title = `Storage: ${storageBackendLine(state.backend, window.rootHandle || null)} · ${storagePillText(state)}`;
-        els.pill.setAttribute('aria-expanded', _open ? 'true' : 'false');
-    }
+    els.pill.className = 'storage-status-pill ' + storagePressureClass(state);
+    els.pill.classList.toggle('is-hot', state.pressure === 'hot');
+    els.pill.classList.toggle('is-warn', state.pressure === 'warn');
+    els.pill.title = `Storage: ${storageBackendLine(state.backend, window.rootHandle || null)} · ${storagePillText(state)}`;
+    els.pill.setAttribute('aria-expanded', _open ? 'true' : 'false');
     if (_open) _renderPopover(els, state);
 }
 
@@ -301,7 +302,8 @@ window.toggleStorageStatusPopover = toggleStorageStatusPopover;
 window.hideStorageStatusPopover = hideStorageStatusPopover;
 window.computeStorageStatus = computeStorageStatus;
 window.storagePillText = storagePillText;
-window.storageDotClass = storageDotClass;
+window.storagePressureClass = storagePressureClass;
+window.storageAttachmentIcon = storageAttachmentIcon;
 window.storageBackendLine = storageBackendLine;
 window.storageServerLine = storageServerLine;
 window.storagePersistenceLine = storagePersistenceLine;

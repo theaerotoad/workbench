@@ -19,9 +19,8 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 function makeFixture() {
     document.body.innerHTML = `
-      <button id="btn-storage-status" class="storage-status-pill" aria-expanded="false">
-        <span id="storage-status-dot" class="storage-status-dot storage-status-dot-ok"></span>
-        <span id="storage-status-icon" class="icon">storage</span>
+      <button id="btn-storage-status" class="storage-status-pill storage-status-ok" aria-expanded="false">
+        <span id="storage-status-icon" class="icon">computer</span>
         <span id="storage-status-text" class="storage-status-text">—</span>
       </button>
       <div id="storage-status-popover-overlay" style="display:none;">
@@ -56,7 +55,7 @@ function stubSignals({ budget = budgetFor(0.32), root = null, caps = { persisten
     delete window.remoteReady;
 }
 
-function dotClass() { return document.getElementById('storage-status-dot').className; }
+function pillClass() { return document.getElementById('btn-storage-status').className; }
 function pillText() { return document.getElementById('storage-status-text').textContent; }
 function pillIcon() { return document.getElementById('storage-status-icon').textContent; }
 function popoverVisible() { return document.getElementById('storage-status-popover-overlay').style.display === 'block'; }
@@ -64,21 +63,21 @@ function popoverVisible() { return document.getElementById('storage-status-popov
 import('../unpacked/js/modules/storage_status.js').then(async (mod) => {
     window.__storageStatusMod = mod;
 
-    test('computeStorageStatus: local ok persisted', async () => {
+    test('computeStorageStatus: local ok persisted, icon is server attachment', async () => {
         const s = window.computeStorageStatus({ rootHandle: { name: 'f' }, serverInfo: {}, caps: { persistence: true }, budget: budgetFor(0.1), isHot: false, threshold: 0.75 });
-        equal([s.backend, s.icon, s.server, s.persistence, s.pressure], ['local', 'folder', true, 'persisted', 'ok']);
+        equal([s.backend, s.icon, s.server, s.persistence, s.pressure], ['local', 'cloud', true, 'persisted', 'ok']);
     });
-    test('computeStorageStatus: webdav warn, caps null is unknown', async () => {
+    test('computeStorageStatus: webdav warn, caps null is unknown, freestanding icon', async () => {
         const s = window.computeStorageStatus({ rootHandle: { isWebDAV: true }, serverInfo: null, caps: null, budget: budgetFor(0.8), isHot: false, threshold: 0.75 });
-        equal([s.backend, s.icon, s.server, s.persistence, s.pressure], ['webdav', 'dns', false, 'unknown', 'warn']);
+        equal([s.backend, s.icon, s.server, s.persistence, s.pressure], ['webdav', 'computer', false, 'unknown', 'warn']);
     });
     test('computeStorageStatus: virtual, hot beats ratio', async () => {
         const s = window.computeStorageStatus({ rootHandle: { isVirtual: true }, serverInfo: {}, caps: { persistence: false }, budget: budgetFor(0.1), isHot: true, threshold: 0.75 });
-        equal([s.backend, s.icon, s.persistence, s.pressure], ['virtual', 'cloud_queue', 'not-persisted', 'hot']);
+        equal([s.backend, s.icon, s.persistence, s.pressure], ['virtual', 'cloud', 'not-persisted', 'hot']);
     });
     test('computeStorageStatus: no workspace', async () => {
         const s = window.computeStorageStatus({ rootHandle: null, serverInfo: null, caps: null, budget: null });
-        equal([s.backend, s.icon, s.server, s.persistence], ['none', 'storage', false, 'unknown']);
+        equal([s.backend, s.icon, s.server, s.persistence], ['none', 'computer', false, 'unknown']);
         equal(window.storagePillText(s), '—');
     });
     test('pure line helpers', async () => {
@@ -87,24 +86,26 @@ import('../unpacked/js/modules/storage_status.js').then(async (mod) => {
         equal(window.storageServerLine(null), 'Server: not detected (static build or unreachable)');
         equal(window.storagePersistenceLine(null), 'Server persistence: checking…');
         equal(window.storagePersistenceLine({ persistence: false }), 'Server persistence: off (browser only)');
-        equal(window.storageDotClass({ pressure: 'hot' }), 'storage-status-dot-hot');
-        equal(window.storageDotClass({ pressure: 'warn' }), 'storage-status-dot-warn');
-        equal(window.storageDotClass({ pressure: 'ok' }), 'storage-status-dot-ok');
+        equal(window.storagePressureClass({ pressure: 'hot' }), 'storage-status-hot');
+        equal(window.storagePressureClass({ pressure: 'warn' }), 'storage-status-warn');
+        equal(window.storagePressureClass({ pressure: 'ok' }), 'storage-status-ok');
+        equal(window.storageAttachmentIcon(true), 'cloud');
+        equal(window.storageAttachmentIcon(false), 'computer');
     });
-    test('refresh renders pill for local ok', async () => {
+    test('refresh renders pill for local ok, cloud icon when server present', async () => {
         makeFixture(); hot = false; clearCalled = 0;
         stubSignals({ budget: budgetFor(0.32) });
         await window.refreshStorageStatus();
-        assert(dotClass().includes('storage-status-dot-ok'), dotClass());
-        equal(pillIcon(), 'folder');
+        assert(pillClass().includes('storage-status-ok'), pillClass());
+        equal(pillIcon(), 'cloud');
         assert(pillText().includes('32%'), pillText());
     });
-    test('refresh renders hot dot and webdav icon', async () => {
+    test('refresh renders hot pressure class and freestanding icon when no server', async () => {
         makeFixture(); hot = true;
-        stubSignals({ budget: budgetFor(0.1), root: { isWebDAV: true } });
+        stubSignals({ budget: budgetFor(0.1), root: { isWebDAV: true }, info: null });
         await window.refreshStorageStatus();
-        assert(dotClass().includes('storage-status-dot-hot'), dotClass());
-        equal(pillIcon(), 'dns');
+        assert(pillClass().includes('storage-status-hot'), pillClass());
+        equal(pillIcon(), 'computer');
     });
     test('toggle opens popover with server/persistence lines, Escape closes', async () => {
         makeFixture(); hot = false;

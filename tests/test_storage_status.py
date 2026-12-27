@@ -42,7 +42,6 @@ class TestStorageStatusTemplate(unittest.TestCase):
         src = _read(TEMPLATE)
         for element_id in [
             "btn-storage-status",
-            "storage-status-dot",
             "storage-status-icon",
             "storage-status-text",
             "storage-status-popover-overlay",
@@ -79,25 +78,27 @@ class TestStorageStatusCss(unittest.TestCase):
         for selector in [
             ".header-right",
             ".storage-status-pill",
-            ".storage-status-dot-ok",
-            ".storage-status-dot-warn",
-            ".storage-status-dot-hot",
+            ".storage-status-ok",
+            ".storage-status-warn",
+            ".storage-status-hot",
             "#storage-status-popover-overlay",
             "#storage-status-popover",
             ".storage-status-action-btn",
         ]:
             self.assertIn(selector, src, selector)
+        self.assertNotIn("storage-status-dot", src)
 
     def test_mobile_hides_text_span_only(self):
         src = _read(BASE_CSS)
         media = _slice_between(src, "@media (max-width: 600px)", "/* Status glow")
         self.assertIn(".storage-status-text { display: none; }", media)
 
-    def test_dot_colors_use_theme_tokens(self):
+    def test_pressure_colors_use_theme_tokens(self):
         src = _read(BASE_CSS)
-        self.assertRegex(src, r"\.storage-status-dot-ok\s*\{[^}]*var\(--success\)")
-        self.assertRegex(src, r"\.storage-status-dot-warn\s*\{[^}]*var\(--warning\)")
-        self.assertRegex(src, r"\.storage-status-dot-hot\s*\{[^}]*var\(--danger\)")
+        # Pressure tints icon + text via the pill-level class, not a dot.
+        self.assertRegex(src, r"\.storage-status-pill\.storage-status-warn[^}]*\{[^}]*var\(--warning\)")
+        self.assertRegex(src, r"\.storage-status-pill\.storage-status-hot[^}]*\{[^}]*var\(--danger\)")
+        self.assertRegex(src, r"\.storage-status-pill\.storage-status-ok[^}]*\{[^}]*var\(--dim\)")
 
 
 class TestStorageStatusModule(unittest.TestCase):
@@ -126,6 +127,11 @@ class TestStorageStatusModule(unittest.TestCase):
         self.assertIn("window.formatStorageBudget", self.src)
         self.assertIn("window.openClearDataModal", self.src)
         self.assertIn("window.rootHandle", self.src)
+        # Icon reports server attachment, not backend: cloud vs computer.
+        self.assertIn("storageAttachmentIcon", self.src)
+        self.assertIn("'cloud' : 'computer'", self.src)
+        self.assertNotIn("storage-status-dot", self.src)
+        self.assertNotIn("storageDotClass", self.src)
         # No hand-rolled localStorage enumeration.
         self.assertNotIn("localStorage.key(", self.src)
         self.assertNotIn("Object.keys(localStorage)", self.src)
