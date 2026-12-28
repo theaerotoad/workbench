@@ -825,9 +825,15 @@ function wireModelsDetailEvents() {
             const oldValue = field === 'name' ? (MODEL_PROVIDERS[pi].models[mi].name || '') : null;
 
             if (field === 'context_window') {
-                const n = parseInt(inp.value, 10);
                 if (inp.value.trim() === '') delete MODEL_PROVIDERS[pi].models[mi].context_window;
-                else MODEL_PROVIDERS[pi].models[mi].context_window = Number.isFinite(n) && n > 0 ? n : DEFAULT_CONTEXT_WINDOW;
+                else {
+                    const n = typeof parseContextWindowValue === 'function' ? parseContextWindowValue(inp.value) : 0;
+                    if (!n) {
+                        if (typeof window.showToast === 'function') window.showToast(`Invalid context window "${inp.value}" — enter a number, e.g. 512000 or 512k.`, 'error');
+                        return; // keep previous value; do not fall back to DEFAULT_CONTEXT_WINDOW
+                    }
+                    MODEL_PROVIDERS[pi].models[mi].context_window = n;
+                }
             } else {
                 MODEL_PROVIDERS[pi].models[mi][field] = inp.value;
             }

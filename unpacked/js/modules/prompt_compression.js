@@ -279,6 +279,10 @@ window.compressContext = compressContext;
 // --- AST_EXPORTS_END ---
 
 // --- estimateCurrentContextTokens.js ---
+// Current-request estimate, used by both the meter and maybeAutoCompress so
+// they can never disagree. The history estimate is the source of truth; the
+// last call's prompt_tokens (prompt only — NOT total, which includes the
+// completion and overstates the next request) acts as a floor.
 function estimateCurrentContextTokens(sessionId) {
     const sid = sessionId || state.activeSessionId;
     const s = state.sessions[sid];
@@ -287,11 +291,10 @@ function estimateCurrentContextTokens(sessionId) {
     if (gen.postCompressTokenOverride != null) {
         return gen.postCompressTokenOverride;
     }
-    if (s.lastTokenUsage && s.lastTokenUsage.total_tokens) {
-        return s.lastTokenUsage.total_tokens;
-    }
     const ctx = sessionCtx(sid);
-    return estimateMessagesTokens(ctx.messages);
+    const estimate = estimateMessagesTokens(ctx.messages);
+    const lastPrompt = s.lastTokenUsage?.prompt_tokens || s.lastTokenUsage?.prompt_n || 0;
+    return Math.max(estimate, lastPrompt);
 }
 
 // --- AST_EXPORTS_START ---
@@ -299,24 +302,68 @@ window.estimateCurrentContextTokens = estimateCurrentContextTokens;
 // --- AST_EXPORTS_END ---
 
 // --- estimateImagePartTokens.js ---
+// Decode pixel dimensions from a data URL's header for PNG, JPEG (SOF0/1/2)
+// and WebP (VP8/VP8L/VP8X), then apply the 85 + 170·tiles formula (long side
+// capped at 2048, short side at 768). Previously only PNG was parsed, so most
+// (JPEG) tool images flat-counted at 765 regardless of actual size, which
+// let image-heavy sessions under-report and skip auto-compression.
+function _imageDataUrlDims(url) {
+    const m = url.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]{8,})/i);
+    if (!m) return null;
+    let raw = '';
+    try { raw = atob(m[2].slice(0, m[2].length - (m[2].length % 4))); } catch (_) { return null; }
+    const b = i => raw.charCodeAt(i);
+    const u16 = (i, le) => le ? b(i) | (b(i + 1) << 8) : (b(i) << 8) | b(i + 1);
+    const u24 = i => b(i) | (b(i + 1) << 8) | (b(i + 2) << 16);
+    if (/^png$/i.test(m[1]) && raw.length >= 24) {
+        return { w: b(16) * 0x1000000 + b(17) * 0x10000 + b(18) * 0x100 + b(19), h: b(20) * 0x1000000 + b(21) * 0x10000 + b(22) * 0x100 + b(23) };
+    }
+    if (/^jpe?g$/i.test(m[1]) && raw.length > 4 && b(0) === 0xff && b(1) === 0xd8) {
+        let i = 2;
+        while (i + 9 < raw.length) {
+            if (b(i) !== 0xff) { i++; continue; }
+            const marker = b(i + 1);
+            // SOF0 (0xC0), SOF1 (0xC1), SOF2 (0xC2) carry height then width.
+            if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+                return { w: u16(i + 7, false), h: u16(i + 5, false) };
+            }
+            if (marker === 0xd9 || marker === 0xda) break; // EOI / SOS: no more SOF
+            const segLen = u16(i + 2, false);
+            if (segLen < 2) break;
+            i += 2 + segLen;
+        }
+        return null;
+    }
+    if (/^webp$/i.test(m[1]) && raw.length >= 30) {
+        const fourcc = raw.slice(12, 16);
+        if (fourcc === 'VP8X') return { w: u24(24) + 1, h: u24(27) + 1 };
+        if (fourcc === 'VP8 ') return { w: u16(26, true) & 0x3fff, h: u16(28, true) & 0x3fff };
+        if (fourcc === 'VP8L') {
+            // 14-bit little-endian packed width-1 / height-1 in bytes 21-24.
+            const v = (b(21) | (b(22) << 8) | (b(23) << 16) | (b(24) << 24)) >>> 0;
+            return { w: (v & 0x3fff) + 1, h: ((v >>> 14) & 0x3fff) + 1 };
+        }
+    }
+    return null;
+}
 function estimateImagePartTokens(part) {
     const url = part?.image_url?.url || '';
-    const m = url.match(/^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/]{1,65536})/);
-    if (!m) return 765;
-    let w = 0, h = 0;
-    try {
-        const raw = atob(m[2].slice(0, m[2].length - (m[2].length % 4)));
-        if (m[1] === 'png' && raw.length >= 24) {
-            const b = i => raw.charCodeAt(i);
-            w = b(16) * 0x1000000 + b(17) * 0x10000 + b(18) * 0x100 + b(19);
-            h = b(20) * 0x1000000 + b(21) * 0x10000 + b(22) * 0x100 + b(23);
-        }
-    } catch (_) { return 765; }
-    if (!w || !h) return 765;
+    const dims = _imageDataUrlDims(url);
+    if (!dims || !dims.w || !dims.h) {
+        // Conservative fallback, scaled by payload size so a huge unparseable
+        // image cannot read as cheap. Previously a flat 765 for everything.
+        return Math.min(4096, 765 + Math.floor(url.length / 16384) * 85);
+    }
+    let { w, h } = dims;
     const scale = Math.min(1, 2048 / Math.max(w, h), 768 / Math.min(w, h));
     w *= scale; h *= scale;
     return 85 + 170 * Math.ceil(w / 512) * Math.ceil(h / 512);
 }
+
+// --- AST_EXPORTS_START ---
+window.estimateImagePartTokens = estimateImagePartTokens;
+window._imageDataUrlDims = _imageDataUrlDims;
+// --- AST_EXPORTS_END ---
 
 // --- estimateMessagesTokens.js ---
 function estimateMessagesTokens(msgs) {
@@ -427,13 +474,24 @@ async function maybeAutoCompress(sessionId) {
 
     const used = estimateCurrentContextTokens(sid);
     const pct = windowSize > 0 ? (used / windowSize) * 100 : 0;
-    if (pct < thresholdPct) return;
+    // Char axis backstop: image base64 inflates request size far beyond the
+    // token estimate, so compress on either axis crossing the threshold.
+    const charLimit = typeof window.getRequestCharLimit === 'function'
+        ? window.getRequestCharLimit(getCurrentModelInfo().providerName, getCurrentModelInfo().model)
+        : (parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0);
+    const chars = window.estimateMessagesChars(ctx.messages);
+    const charPct = charLimit > 0 ? (chars / charLimit) * 100 : 0;
+    if (pct < thresholdPct && charPct < thresholdPct) return;
 
+    let res;
     try {
-        await compressContext(sid, { silent: false, manual: false });
+        res = await compressContext(sid, { silent: false, manual: false });
     } catch (e) {
         console.warn('Auto-compress failed:', e);
+        if (typeof window.showToast === 'function') window.showToast(`Auto-compress failed: ${e.message || e}`, 'error');
+        return { ok: false, error: e.message || String(e) };
     }
+    return res || { ok: true };
 }
 
 // --- AST_EXPORTS_START ---
@@ -542,6 +600,51 @@ window.startCompressionRunningTick = startCompressionRunningTick;
 // --- AST_EXPORTS_END ---
 
 // --- updateTokenStatus.js ---
+// Last computed meter data, shared by the tooltip and the click popover so
+// they can never disagree. Recomputed on every updateTokenStatus call.
+let _contextStatusData = null;
+function _buildContextStatusData(usage) {
+    const prompt = usage.prompt_tokens || usage.prompt_n || 0;
+    const gen = usage.completion_tokens || usage.predicted_n || 0;
+    // The badge/ring describe the CURRENT request, not the last call's
+    // prompt+completion total. estimateCurrentContextTokens is the history
+    // estimate floored by lastPrompt (see its definition); the char axis is
+    // tooltip-only now — it previously drove the ring via Math.max, so the
+    // ring went red on accumulated base64 while the badge read 76.4k.
+    const sid = state.activeSessionId;
+    const session = state.sessions[sid];
+    const ctx = sessionCtx(sid);
+    const historyEstimate = estimateMessagesTokens(ctx.messages);
+    const total = estimateCurrentContextTokens(sid) || (usage.total_tokens || (prompt + gen));
+    const { url: apiUrl, model, key: apiKey, contextWindow: cw, useProxy, providerName } = getCurrentModelInfo();
+    const contextWindow = cw || DEFAULT_CONTEXT_WINDOW;
+    const pct = contextWindow > 0 ? total / contextWindow : 0;
+    const chars = session?.lastRequestChars || window.estimateMessagesChars(ctx.messages);
+    const charLimit = typeof window.getRequestCharLimit === 'function'
+        ? window.getRequestCharLimit(session?.providerName, model)
+        : (parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0);
+    const messageCount = ctx.messages.length;
+    const imageCount = ctx.messages.reduce((n, m) =>
+        n + (Array.isArray(m?.content) ? m.content.filter(p => p?.type === 'image_url').length : 0), 0);
+    // Compression history: ctx.baseline.compressionHistory is the live
+    // source (appended by compressContext); fall back to the session mirror
+    // set at line ~256, which survives session switches.
+    const history = (ctx.baseline?.compressionHistory || session?._compressionHistory || []);
+    return { sid, apiUrl, key: apiKey, useProxy, model, providerName, contextWindow, pct, total, historyEstimate,
+        prompt, gen, chars, charLimit, messageCount, imageCount,
+        learnedCharLimit: typeof window.getLearnedRequestCharLimit === 'function'
+            ? window.getLearnedRequestCharLimit(session?.providerName, model) : 0,
+        retentionEnabled: AppConfig.get('image-retention-enabled', 'true') === 'true',
+        compressEnabled: AppConfig.get('compress-enabled', 'true') !== 'false',
+        compressThreshold: Math.max(10, Math.min(99, parseInt(AppConfig.get('compress-threshold', '75'), 10) || 75)),
+        compressPreserve: Math.max(1, parseInt(AppConfig.get('compress-preserve', '6'), 10) || 6),
+        compressions: history.length,
+        lastCompression: history.length ? history[history.length - 1] : null };
+}
+function _contextStatusTooltip(d) {
+    const requestText = d.charLimit > 0 ? ` | Request: ${formatCompactTokens(d.chars)} / ${formatCompactTokens(d.charLimit)} chars` : '';
+    return `Model: ${d.model || '?'} | Est. current context: ${d.total.toLocaleString()} / ${d.contextWindow.toLocaleString()} tokens (${Math.round(d.pct * 100)}% of context) | Last call: prompt ${d.prompt.toLocaleString()} + gen ${d.gen.toLocaleString()}${requestText}`;
+}
 function updateTokenStatus(usage) {
     const el = document.getElementById('status-tokens');
     const modelEl = document.getElementById('status-model');
@@ -550,37 +653,150 @@ function updateTokenStatus(usage) {
         modelEl.style.display = 'none';
         return;
     }
-    const prompt = usage.prompt_tokens || usage.prompt_n || 0;
-    const gen = usage.completion_tokens || usage.predicted_n || 0;
-    const total = usage.total_tokens || (prompt + gen);
-    const { url: apiUrl, model, key: apiKey, contextWindow: cw, useProxy } = getCurrentModelInfo();
-    const contextWindow = cw || DEFAULT_CONTEXT_WINDOW;
-    const pct = contextWindow > 0 ? total / contextWindow : 0;
-    const sid = state.activeSessionId;
-    const session = state.sessions[sid];
-    const chars = session?.lastRequestChars || window.estimateMessagesChars(sessionCtx(sid).messages);
-    const charLimit = parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0;
-    const charPct = charLimit > 0 ? chars / charLimit : 0;
-    const meterPct = Math.max(pct, charPct);
-
+    _contextStatusData = _buildContextStatusData(usage);
+    const d = _contextStatusData;
     el.style.display = 'inline-flex';
-    el.innerHTML = `${buildContextFillIcon(meterPct)}<span>${formatCompactTokens(total)}</span>`;
-    const requestText = charLimit > 0 ? ` | Request: ${formatCompactTokens(chars)} / ${formatCompactTokens(charLimit)} chars` : '';
-    el.title = `Model: ${model || '?'} | Prompt: ${prompt.toLocaleString()} | Gen: ${gen.toLocaleString()} | Total: ${total.toLocaleString()} / ${contextWindow.toLocaleString()} tokens (${Math.round(pct * 100)}% of context)${requestText}`;
-
+    el.innerHTML = `${buildContextFillIcon(d.pct)}<span>${formatCompactTokens(d.total)}</span>`;
+    el.title = _contextStatusTooltip(d);
     modelEl.style.display = 'inline-block';
-    modelEl.innerText = shortenModelName(model) || '?';
-    modelEl.title = model || '';
-
-        fetchActiveModelName(apiUrl, apiKey, model, useProxy).then(resolvedName => {
-            if (!resolvedName || resolvedName === model) return;
-            if (el.style.display !== 'inline-flex') return;
-            el.title = `Model: ${resolvedName} | Prompt: ${prompt.toLocaleString()} | Gen: ${gen.toLocaleString()} | Total: ${total.toLocaleString()} / ${contextWindow.toLocaleString()} tokens (${Math.round(pct * 100)}% of context)`;
-            modelEl.innerText = shortenModelName(resolvedName);
-            modelEl.title = resolvedName;
-        });
+    modelEl.innerText = shortenModelName(d.model) || '?';
+    modelEl.title = d.model || '';
+    fetchActiveModelName(d.apiUrl, d.key, d.model, d.useProxy).then(resolvedName => {
+        if (!resolvedName || resolvedName === d.model) return;
+        if (el.style.display !== 'inline-flex') return;
+        _contextStatusData = { ..._contextStatusData, model: resolvedName };
+        el.title = _contextStatusTooltip(_contextStatusData);
+        modelEl.innerText = shortenModelName(resolvedName);
+        modelEl.title = resolvedName;
+    });
 }
 
 // --- AST_EXPORTS_START ---
 window.updateTokenStatus = updateTokenStatus;
+// --- AST_EXPORTS_END ---
+
+// --- context-status popover ---
+// Clicking the ring badge opens a popover with the same numbers as the
+// tooltip, as readable rows plus a plain-text report that can be selected or
+// copied (e.g. to share a bug report). Data comes from the cached
+// _contextStatusData so the popover, tooltip and badge always agree.
+function _escHtml(v) {
+    return typeof window.escapeHTML === 'function' ? window.escapeHTML(String(v)) : String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function _contextStatusReportText(d) {
+    const lines = [
+        'Workbench context usage',
+        `Model: ${d.model || '?'} (${d.providerName || '?'})`,
+        `Session: ${d.sid || '?'}`,
+        `Estimated current context: ${d.total.toLocaleString()} / ${d.contextWindow.toLocaleString()} tokens (${Math.round(d.pct * 100)}% of context window)`,
+        `History estimate: ${d.historyEstimate.toLocaleString()} tokens`,
+        `Last call: prompt ${d.prompt.toLocaleString()} + generation ${d.gen.toLocaleString()} tokens`,
+        `Request chars: ${d.chars.toLocaleString()} / ${d.charLimit ? d.charLimit.toLocaleString() : 'unlimited'}${d.learnedCharLimit ? ` (learned cap ${d.learnedCharLimit.toLocaleString()}, from a previous overflow)` : ''}`,
+        `Messages: ${d.messageCount} | Image parts in history: ${d.imageCount}`,
+        `Image retention: ${d.retentionEnabled ? 'on' : 'off'} | Auto-compress threshold: ${d.compressThreshold}%`,
+        `Auto-compression: ${d.compressEnabled ? 'on' : 'off'} (keeps the last ${d.compressPreserve} messages)`,
+    ];
+    if (d.compressions) {
+        lines.push(`Compressed ${d.compressions} time${d.compressions === 1 ? '' : 's'} in this session`);
+        if (d.lastCompression) {
+            const lc = d.lastCompression;
+            lines.push(`Last compression: ${new Date(lc.ts).toLocaleString()} — ${lc.manual ? 'manual' : 'auto'}; ${lc.messagesCompressed} msgs compressed, ${lc.messagesKept} kept (~${lc.approxTokensBefore.toLocaleString()} → ~${lc.approxTokensAfter.toLocaleString()} tokens)`);
+        }
+    } else {
+        lines.push('Compressed: never in this session');
+    }
+    return lines.join('\n');
+}
+function renderContextStatusPopover() {
+    const pop = document.getElementById('context-status-popover');
+    if (!pop) return;
+    const d = _contextStatusData;
+    if (!d) { hideContextStatusPopover(); return; }
+    document.getElementById('context-status-ring').innerHTML = buildContextFillIcon(d.pct);
+    const rows = [
+        ['Estimated current context', `${d.total.toLocaleString()} / ${d.contextWindow.toLocaleString()} (${Math.round(d.pct * 100)}%)`],
+        ['History estimate', `${d.historyEstimate.toLocaleString()} tokens`],
+        ['Last call', `prompt ${d.prompt.toLocaleString()} + gen ${d.gen.toLocaleString()}`],
+        ['Request chars', `${d.chars.toLocaleString()} / ${d.charLimit ? d.charLimit.toLocaleString() : 'unlimited'}`],
+        ...(d.learnedCharLimit ? [['Learned char cap', d.learnedCharLimit.toLocaleString()]] : []),
+        ['Messages', String(d.messageCount)],
+        ['Image parts in history', String(d.imageCount)],
+        ['Image retention', d.retentionEnabled ? 'on' : 'off'],
+        ['Auto-compression', d.compressEnabled ? 'on' : 'off'],
+        ['Auto-compress threshold', `${d.compressThreshold}%`],
+        ['Messages kept on compress', String(d.compressPreserve)],
+        ['Compressions this session', d.compressions ? `${d.compressions} (${d.compressions === 1 ? '1 time' : d.compressions + ' times'})` : 'never'],
+        ...(d.lastCompression ? [['Last compression',
+            `${d.lastCompression.manual ? 'manual' : 'auto'} · ${d.lastCompression.messagesCompressed} compressed, ${d.lastCompression.messagesKept} kept · ~${d.lastCompression.approxTokensBefore.toLocaleString()} → ~${d.lastCompression.approxTokensAfter.toLocaleString()} tokens · ${new Date(d.lastCompression.ts).toLocaleString()}`]] : []),
+    ];
+    document.getElementById('context-status-rows').innerHTML = rows
+        .map(([label, value]) => `<div class="context-status-row"><span class="cs-label">${_escHtml(label)}</span><span class="cs-value">${_escHtml(value)}</span></div>`)
+        .join('');
+    const charPct = d.charLimit > 0 ? d.chars / d.charLimit : 0;
+    document.getElementById('context-status-note').textContent =
+        (charPct >= 0.9 && d.pct < 0.9
+            ? `Request chars are ${charPct >= 1 ? 'over' : 'near'} the ${d.charLimit.toLocaleString()} char limit while tokens are only ${Math.round(d.pct * 100)}% of the window — this is a payload-size limit (image base64), not the model window. Eliding older images will fix it; compression is not needed. `
+            : '') +
+        'Estimated from the current history (chars/4 for text; image headers for pixels). ' +
+        'The last-call figures are the provider\'s reported usage for the most recent request.';
+    document.getElementById('context-status-text').value = _contextStatusReportText(d);
+}
+function openContextStatusPopover() {
+    const pop = document.getElementById('context-status-popover');
+    const overlay = document.getElementById('context-status-overlay');
+    if (!pop || !overlay) return;
+    if (!_contextStatusData) { updateTokenStatus(state?.sessions?.[state?.activeSessionId]?.lastTokenUsage || null); }
+    if (!_contextStatusData) return;
+    renderContextStatusPopover();
+    pop.hidden = false;
+    overlay.classList.add('open');
+    document.getElementById('status-tokens')?.classList.add('open');
+    document.getElementById('status-tokens')?.setAttribute('aria-expanded', 'true');
+}
+function hideContextStatusPopover() {
+    const pop = document.getElementById('context-status-popover');
+    const overlay = document.getElementById('context-status-overlay');
+    if (pop) pop.hidden = true;
+    overlay?.classList.remove('open');
+    document.getElementById('status-tokens')?.classList.remove('open');
+    document.getElementById('status-tokens')?.setAttribute('aria-expanded', 'false');
+}
+function toggleContextStatusPopover() {
+    const pop = document.getElementById('context-status-popover');
+    if (pop && !pop.hidden) hideContextStatusPopover();
+    else openContextStatusPopover();
+}
+function initContextStatusPopover() {
+    const badge = document.getElementById('status-tokens');
+    if (!badge || badge.dataset.contextStatusInit === '1') return;
+    badge.dataset.contextStatusInit = '1';
+    badge.addEventListener('click', e => { e.stopPropagation(); toggleContextStatusPopover(); });
+    document.getElementById('context-status-overlay')?.addEventListener('click', hideContextStatusPopover);
+    document.getElementById('context-status-close')?.addEventListener('click', hideContextStatusPopover);
+    document.getElementById('context-status-copy')?.addEventListener('click', async () => {
+        const ta = document.getElementById('context-status-text');
+        const text = ta?.value || '';
+        try {
+            await navigator.clipboard.writeText(text);
+            if (typeof window.showToast === 'function') window.showToast('Context report copied', 'success');
+        } catch (_) {
+            ta?.select();
+            document.execCommand?.('copy');
+        }
+    });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hideContextStatusPopover(); });
+}
+// Wire once the DOM exists (module scripts run before DOMContentLoaded, so
+// defer when the badge is not there yet).
+if (document.getElementById('status-tokens')) initContextStatusPopover();
+else document.addEventListener('DOMContentLoaded', initContextStatusPopover, { once: true });
+
+// --- AST_EXPORTS_START ---
+window.renderContextStatusPopover = renderContextStatusPopover;
+window.openContextStatusPopover = openContextStatusPopover;
+window.hideContextStatusPopover = hideContextStatusPopover;
+window.toggleContextStatusPopover = toggleContextStatusPopover;
+window.initContextStatusPopover = initContextStatusPopover;
+window._contextStatusReportText = _contextStatusReportText;
+window._getContextStatusData = () => _contextStatusData;
 // --- AST_EXPORTS_END ---

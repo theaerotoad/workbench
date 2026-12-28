@@ -1,0 +1,164 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Context meter / image token estimation</title>
+<style>body{font:14px monospace;padding:20px}.pass{color:green}.fail{color:#b00020}</style></head>
+<body>
+<div id="status-tokens"></div><div id="status-model"></div>
+<div id="results"></div>
+<script type="module">
+const out = document.getElementById('results');
+let failures = 0;
+function test(name, fn) {
+    try { fn(); out.insertAdjacentHTML('beforeend', `<div class="pass">PASS ${name}</div>`); }
+    catch (e) { failures++; out.insertAdjacentHTML('beforeend', `<div class="fail">FAIL ${name}: ${e.message}</div>`); }
+}
+function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed'); }
+function equal(actual, expected, msg) { assert(actual === expected, `${msg || 'not equal'}: got ${JSON.stringify(actual)}, want ${JSON.stringify(expected)}`); }
+
+// --- Stub environment BEFORE importing the real module under test ---
+window.state = { activeSessionId: 's1', sessions: { s1: { lastTokenUsage: { prompt_tokens: 100, completion_tokens: 9999, total_tokens: 10099 }, providerName: 'Prov' } }, lastTokenUsage: null };
+window.AppConfig = { get: (k, d) => ({ 'compress-threshold': '75', 'compress-enabled': 'true', 'compress-preserve': '6', 'max-request-chars': '10000000' }[k] ?? d) };
+window.DEFAULT_CONTEXT_WINDOW = 32768;
+window.getGenState = () => ({});
+window.sessionCtx = () => ({ messages: window._testMessages || [], deleted: false, baseline: { compressionHistory: window._testCompressionHistory } });
+window.getCurrentModelInfo = () => ({ url: '', model: 'm', key: '', contextWindow: 512000, vision: true, useProxy: false, providerName: 'Prov' });
+window.fetchActiveModelName = async () => '';
+window.shortenModelName = n => n;
+window.showToast = () => {};
+window.getRequestCharLimit = () => 10000000;
+window.getLearnedRequestCharLimit = () => 0;
+window._testCompressionHistory = []; // mirrored into ctx.baseline below
+
+// Popover fixture elements (mirror index.template.html).
+document.body.insertAdjacentHTML('beforeend', `
+  <div id="context-status-overlay"></div>
+  <div id="context-status-popover" role="dialog" hidden>
+    <div class="popover-header"><span class="popover-header-title">Context usage</span>
+    <span id="context-status-ring"></span></div>
+    <div id="context-status-rows"></div>
+    <div id="context-status-note"></div>
+    <textarea id="context-status-text" readonly rows="8"></textarea>
+    <div class="context-status-actions">
+      <button type="button" id="context-status-copy">Copy report</button>
+      <button type="button" id="context-status-close">Close</button>
+    </div>
+  </div>`);
+
+await import('../unpacked/js/modules/prompt_compression.js');
+
+const estimateImagePartTokens = window.estimateImagePartTokens;
+const estimateCurrentContextTokens = window.estimateCurrentContextTokens;
+const updateTokenStatus = window.updateTokenStatus;
+assert(typeof estimateImagePartTokens === 'function', 'module did not export estimateImagePartTokens on window');
+assert(typeof window.openContextStatusPopover === 'function', 'module did not export openContextStatusPopover on window');
+
+// --- Image header parsing ---
+function jpegDataUrl(w, h) {
+  const bytes = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
+  for (let i = 0; i < 14; i++) bytes.push(0);
+  bytes.push(0xff, 0xc0, 0x00, 0x11, 0x08, (h >> 8) & 0xff, h & 0xff, (w >> 8) & 0xff, w & 0xff);
+  for (let i = 0; i < 10; i++) bytes.push(0);
+  bytes.push(0xff, 0xd9);
+  return 'data:image/jpeg;base64,' + btoa(String.fromCharCode(...bytes));
+}
+test('jpeg 1568x768 = 1445 (not flat 765)', () => equal(estimateImagePartTokens({ type: 'image_url', image_url: { url: jpegDataUrl(1568, 768) } }), 1445));
+
+function pngDataUrl(w, h) {
+  const bytes = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+    (w >>> 24) & 0xff, (w >>> 16) & 0xff, (w >>> 8) & 0xff, w & 0xff,
+    (h >>> 24) & 0xff, (h >>> 16) & 0xff, (h >>> 8) & 0xff, h & 0xff, 8, 2, 0, 0, 0];
+  return 'data:image/png;base64,' + btoa(String.fromCharCode(...bytes));
+}
+test('png 512x512 = 255', () => equal(estimateImagePartTokens({ type: 'image_url', image_url: { url: pngDataUrl(512, 512) } }), 255));
+
+function webpVp8xDataUrl(w, h) {
+  const bytes = [...Array(12).fill(0), ...'VP8X'.split('').map(c => c.charCodeAt(0)), 13, 0, 0, 0, 0, 0, 0, 0,
+    (w - 1) & 0xff, ((w - 1) >> 8) & 0xff, ((w - 1) >> 16) & 0xff,
+    (h - 1) & 0xff, ((h - 1) >> 8) & 0xff, ((h - 1) >> 16) & 0xff];
+  return 'data:image/webp;base64,' + btoa(String.fromCharCode(...bytes));
+}
+test('webp VP8X 1024x512 = 425', () => equal(estimateImagePartTokens({ type: 'image_url', image_url: { url: webpVp8xDataUrl(1024, 512) } }), 425));
+
+test('opaque fallback scales with payload (not flat 765)', () => {
+  assert(estimateImagePartTokens({ type: 'image_url', image_url: { url: 'data:image/webp;base64,' + 'A'.repeat(100000) } }) > 765);
+});
+
+// --- estimateCurrentContextTokens: prompt-only floor, not last-call total ---
+test('estimate floors on prompt_tokens (100), not total_tokens (10099)', () => {
+  window._testMessages = [{ role: 'user', content: 'hello' }];
+  equal(estimateCurrentContextTokens('s1'), 100);
+});
+
+// --- updateTokenStatus: ring is token-axis only; badge shows current estimate ---
+test('badge shows history estimate, not last-call total', () => {
+  window._testMessages = [{ role: 'user', content: 'x'.repeat(4000) }]; // 1,004 tokens
+  updateTokenStatus({ prompt_tokens: 100, completion_tokens: 9999, total_tokens: 10099 });
+  // textContent includes the ring SVG's whitespace; the label is the only non-empty text node.
+  equal(document.getElementById('status-tokens').textContent.replace(/\s+/g, ' ').trim(), '1k');
+});
+test('tooltip reports 512000 denominator', () => {
+  assert(document.getElementById('status-tokens').title.includes('/ 512,000'), document.getElementById('status-tokens').title);
+});
+test('tooltip keeps char axis separate', () => {
+  assert(document.getElementById('status-tokens').title.includes('Request:'), document.getElementById('status-tokens').title);
+});
+
+// --- Context-status popover ---
+test('popover opens and shows rows matching the badge data', () => {
+  window._testMessages = [{ role: 'user', content: 'x'.repeat(4000) }]; // 1,004 tokens
+  updateTokenStatus({ prompt_tokens: 100, completion_tokens: 9999, total_tokens: 10099 });
+  window.openContextStatusPopover();
+  assert(!document.getElementById('context-status-popover').hidden, 'popover did not open');
+  const rows = document.getElementById('context-status-rows').textContent;
+  // 4000 chars / 4 + 4 per-message overhead = 1,004 (matches the badge's estimate).
+  assert(rows.includes('1,004 / 512,000'), rows);
+  assert(rows.includes('prompt 100 + gen 9,999'), rows);
+  assert(rows.includes('Request chars'), rows);
+  assert(document.getElementById('context-status-ring').innerHTML.includes('<svg'), 'header ring missing');
+});
+test('popover report text is plain-text and copy-ready', () => {
+  const text = document.getElementById('context-status-text').value;
+  assert(text.includes('Workbench context usage'), text);
+  assert(text.includes('Estimated current context: 1,004 / 512,000 tokens (0% of context window)'), text);
+  assert(text.includes('Last call: prompt 100 + generation 9,999 tokens'), text);
+  assert(text.includes('Image retention: on'), text);
+  assert(!text.includes('<'), 'report must be plain text, not HTML');
+});
+test('popover shows auto-compression state and history (never compressed)', () => {
+  window._testCompressionHistory = [];
+  window._testMessages = [{ role: 'user', content: 'x'.repeat(4000) }];
+  updateTokenStatus({ prompt_tokens: 100, completion_tokens: 9999, total_tokens: 10099 });
+  window.openContextStatusPopover();
+  const rows = document.getElementById('context-status-rows').textContent;
+  assert(rows.includes('Auto-compression') && rows.includes('on'), rows);
+  assert(rows.includes('Messages kept on compress') && rows.includes('6'), rows);
+  assert(rows.includes('Compressions this session') && rows.includes('never'), rows);
+  const text = document.getElementById('context-status-text').value;
+  assert(text.includes('Auto-compression: on (keeps the last 6 messages)'), text);
+  assert(text.includes('Compressed: never in this session'), text);
+});
+test('popover reports a prior compression with counts and token swing', () => {
+  window._testCompressionHistory = [
+    { ts: 1700000000000, manual: false, messagesCompressed: 12, messagesKept: 6, approxTokensBefore: 90000, approxTokensAfter: 1200 },
+    { ts: 1700003600000, manual: true, messagesCompressed: 4, messagesKept: 6, approxTokensBefore: 5000, approxTokensAfter: 800 },
+  ];
+  updateTokenStatus({ prompt_tokens: 100, completion_tokens: 9999, total_tokens: 10099 });
+  window.openContextStatusPopover();
+  const rows = document.getElementById('context-status-rows').textContent;
+  assert(rows.includes('2 (2 times)'), rows);
+  assert(rows.includes('manual') && rows.includes('4 compressed, 6 kept'), rows);
+  assert(rows.includes('~5,000 → ~800 tokens'), rows);
+  const text = document.getElementById('context-status-text').value;
+  assert(text.includes('Compressed 2 times in this session'), text);
+  assert(text.includes('Last compression:') && text.includes('manual'), text);
+});
+test('popover toggles closed and hides', () => {
+  window.toggleContextStatusPopover();
+  assert(document.getElementById('context-status-popover').hidden, 'toggle did not close');
+  window.openContextStatusPopover();
+  window.hideContextStatusPopover();
+  assert(document.getElementById('context-status-popover').hidden, 'hide did not close');
+  assert(!document.getElementById('context-status-overlay').classList.contains('open'), 'overlay still open');
+});
+out.insertAdjacentHTML('beforeend', `<div class="${failures ? 'fail' : 'pass'}">${failures ? failures + ' FAILURE(S)' : 'ALL PASS'}</div>`);
+window.__contextMeterFailures = failures;
+</script></body></html>

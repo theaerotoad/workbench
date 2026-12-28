@@ -313,6 +313,13 @@
                                     <label class="s-field-label" for="settings-compress-preserve">Preserve last N messages</label>
                                     <input type="number" class="s-input" id="settings-compress-preserve" value="6" min="1" max="50">
                                 </div>
+                                <div class="s-field s-field--row">
+                                    <label class="s-field-label" for="settings-max-request-chars">Max request size (characters, 0 = unlimited)</label>
+                                    <input type="number" class="s-input" id="settings-max-request-chars" value="10000000" min="0" step="1000000">
+                                </div>
+                                <div class="s-field">
+                                    <span class="s-field-hint">Client-side payload guard on the raw request JSON (text + image base64). This is <em>not</em> the model window — a request can exceed it while using a small fraction of the context. Requests over it elide old images and retry. Default 10000000 (10M).</span>
+                                </div>
                             </div>
                         </div>
 
@@ -541,6 +548,17 @@
                                         <option value="off">Off (fail fast)</option>
                                     </select>
                                     <p class="s-field-hint">When a long exploration approaches the model's window, older tool results are replaced with short stubs (the newest six stay intact) instead of the run dying with <code>request too large</code>. The report then notes how many results were elided.</p>
+                                </div>
+                                <div class="s-field s-field--row">
+                                    <label class="s-field-label" for="settings-subagent-max-images-per-call">Images per subagent tool call (1-8)</label>
+                                    <input type="number" class="s-input" id="settings-subagent-max-images-per-call" value="4" min="1" max="8">
+                                </div>
+                                <div class="s-field s-field--row">
+                                    <label class="s-field-label" for="settings-subagent-max-images-in-context">Images kept in subagent context (1-128)</label>
+                                    <input type="number" class="s-input" id="settings-subagent-max-images-in-context" value="6" min="1" max="128">
+                                </div>
+                                <div class="s-field">
+                                    <p class="s-field-hint">How many pictures a subagent sees at once. Older images are replaced with a placeholder (the model can re-fetch one with <code>preview_image</code>), so raising this means more visual detail per request — and a bigger request payload, since each image is re-sent as base64 on every turn.</p>
                                 </div>
                                 <div class="s-field s-field--row">
                                     <span class="s-field-label">Save finished reports to <code>.agent/subagent/runs/</code>
@@ -1702,7 +1720,21 @@
                         </div>
                         <div id="model-group">
                             <span id="status-model" class="dim" style="display:none !important;" title=""></span>
-                            <span id="status-tokens" class="status-token-metric" style="display:none;" title="Context tokens usage"></span>
+                            <button type="button" id="status-tokens" class="status-token-metric" style="display:none;" title="Context tokens usage — click for details" aria-haspopup="dialog" aria-controls="context-status-popover" aria-expanded="false"></button>
+                            <div id="context-status-overlay"></div>
+                            <div id="context-status-popover" role="dialog" aria-label="Context usage details" hidden>
+                                <div class="popover-header">
+                                    <span class="popover-header-title"><span class="icon">data_usage</span>Context usage</span>
+                                    <span id="context-status-ring" class="context-status-ring"></span>
+                                </div>
+                                <div id="context-status-rows"></div>
+                                <div id="context-status-note" class="context-status-note"></div>
+                                <textarea id="context-status-text" readonly rows="8" aria-label="Context usage report (plain text)"></textarea>
+                                <div class="context-status-actions">
+                                    <button type="button" id="context-status-copy" class="context-status-btn">Copy report</button>
+                                    <button type="button" id="context-status-close" class="context-status-btn">Close</button>
+                                </div>
+                            </div>
                             <div id="effort-group">
                                 <button type="button" id="effort-select-btn" title="Thinking level (reasoning effort)">
                                     <span class="esb-name" id="esb-name">Default</span>

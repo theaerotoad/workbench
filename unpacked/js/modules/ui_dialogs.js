@@ -88,6 +88,18 @@ function applyConfigToUI() {
             });
         }
     }
+    const mrc = document.getElementById('settings-max-request-chars');
+    if (mrc) {
+        mrc.value = AppConfig.get('max-request-chars', '10000000');
+        if (!mrc._hasConfigListener) {
+            mrc._hasConfigListener = true;
+            mrc.addEventListener('change', () => {
+                const v = parseInt(mrc.value, 10);
+                // 0 = unlimited; negative / invalid restores the default.
+                AppConfig.set('max-request-chars', Number.isFinite(v) && v >= 0 ? String(v) : '10000000');
+            });
+        }
+    }
 
     const saModelBtn = document.getElementById('settings-subagent-model-btn');
     const saModelEmptyOpts = {
@@ -132,6 +144,8 @@ function applyConfigToUI() {
     const saBudgetNudgeEl = document.getElementById('settings-subagent-budget-nudge');
     const saContextGuardEl = document.getElementById('settings-subagent-context-guard');
     const saReportPreviewEl = document.getElementById('settings-subagent-report-preview-chars');
+    const saMaxImagesPerCallEl = document.getElementById('settings-subagent-max-images-per-call');
+    const saMaxImagesInContextEl = document.getElementById('settings-subagent-max-images-in-context');
     // 'ask' is the default (switch on); 'auto' turns subagent prompts off.
     setDuoSwitch(document.getElementById('settings-subagent-perm-mode'),
         AppConfig.get('subagent-perm-mode', 'ask') !== 'auto');
@@ -182,6 +196,30 @@ function applyConfigToUI() {
                 const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 60), 1800) : 600;
                 saTimeoutSecEl.value = String(clamped);
                 AppConfig.set('subagent-timeout-sec', String(clamped));
+            });
+        }
+    }
+    if (saMaxImagesPerCallEl) {
+        saMaxImagesPerCallEl.value = AppConfig.get('subagent-max-images-per-call', '4');
+        if (!saMaxImagesPerCallEl._hasConfigListener) {
+            saMaxImagesPerCallEl._hasConfigListener = true;
+            saMaxImagesPerCallEl.addEventListener('change', () => {
+                const parsed = parseInt(saMaxImagesPerCallEl.value, 10);
+                const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 8) : 4;
+                saMaxImagesPerCallEl.value = String(clamped);
+                AppConfig.set('subagent-max-images-per-call', String(clamped));
+            });
+        }
+    }
+    if (saMaxImagesInContextEl) {
+        saMaxImagesInContextEl.value = AppConfig.get('subagent-max-images-in-context', '6');
+        if (!saMaxImagesInContextEl._hasConfigListener) {
+            saMaxImagesInContextEl._hasConfigListener = true;
+            saMaxImagesInContextEl.addEventListener('change', () => {
+                const parsed = parseInt(saMaxImagesInContextEl.value, 10);
+                const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 128) : 6;
+                saMaxImagesInContextEl.value = String(clamped);
+                AppConfig.set('subagent-max-images-in-context', String(clamped));
             });
         }
     }

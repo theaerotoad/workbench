@@ -53,8 +53,8 @@ function _clipCapDesc(s) {
         : text;
 }
 
-const SUBAGENT_MAX_IMAGES_PER_CALL = 4;
-const SUBAGENT_MAX_IMAGES_IN_CONTEXT = 6;
+const SUBAGENT_MAX_IMAGES_PER_CALL_DEFAULT = 4;
+const SUBAGENT_MAX_IMAGES_IN_CONTEXT_DEFAULT = 6;
 const SUBAGENT_PERM_TIMEOUT_MS = 90000;
 
 // A 'length' finish is a cut-off sentence, not a report. Two continuations is enough for
@@ -182,6 +182,18 @@ function getConfiguredMaxTurns() {
     const raw = parseInt(window.AppConfig?.get('subagent-max-turns', '15') || '15', 10);
     if (!Number.isFinite(raw)) return 15;
     return Math.min(Math.max(raw, 3), 50);
+}
+
+// Image caps are settings-backed (Settings → Subagents), clamped the same
+// way as the other subagent numeric settings. Read per use so a settings
+// change applies to the next subagent without a reload.
+function getMaxImagesPerCall() {
+    const raw = parseInt(window.AppConfig?.get('subagent-max-images-per-call', '4') || '4', 10);
+    return Number.isFinite(raw) ? Math.min(Math.max(raw, 1), 8) : SUBAGENT_MAX_IMAGES_PER_CALL_DEFAULT;
+}
+function getMaxImagesInContext() {
+    const raw = parseInt(window.AppConfig?.get('subagent-max-images-in-context', '6') || '6', 10);
+    return Number.isFinite(raw) ? Math.min(Math.max(raw, 1), 128) : SUBAGENT_MAX_IMAGES_IN_CONTEXT_DEFAULT;
 }
 
 function getConfiguredTimeoutMs() {
@@ -1207,7 +1219,7 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
         if (images.length === 0 && typeof result.image === 'string' && result.image) {
             images.push({ url: result.image });
         }
-        const cappedImages = images.length ? images.slice(0, SUBAGENT_MAX_IMAGES_PER_CALL) : null;
+        const cappedImages = images.length ? images.slice(0, getMaxImagesPerCall()) : null;
 
         window.subagentsUI?.onSubagentToolDone?.(sa, turnGroupEl, runningBoxEl, {
             toolName,
@@ -1477,7 +1489,7 @@ async function _runSubagentTurn(sa, turn, ctx) {
 
     const projectOutgoing = () => {
         if (sa.modelEntry.hasVision && typeof window.limitImagesInMessages === 'function') {
-            return window.limitImagesInMessages(sa.messages, SUBAGENT_MAX_IMAGES_IN_CONTEXT, { exact: true });
+            return window.limitImagesInMessages(sa.messages, getMaxImagesInContext(), { exact: true });
         }
         if (!sa.modelEntry.hasVision && typeof window.stripImagesFromMessages === 'function') {
             return window.stripImagesFromMessages(sa.messages);
@@ -2317,6 +2329,8 @@ const subagentsCore = {
     getEffectiveConcurrency,
     getConfiguredMaxTurns,
     getConfiguredTimeoutMs,
+    getMaxImagesPerCall,
+    getMaxImagesInContext,
     resolveSubagentModel,
     getToolsForSubagent,
     getSubagentGrantableTools,

@@ -133,7 +133,7 @@ function getAllModelEntries() {
                 displayName: shortenModelName(rawName),
                 url: p.url || '',
                 key: p.key || '',
-                contextWindow: Number(m.context_window) > 0 ? Number(m.context_window) : DEFAULT_CONTEXT_WINDOW,
+                contextWindow: (() => { const cw = parseContextWindowValue(m.context_window); return cw >= 4096 ? cw : DEFAULT_CONTEXT_WINDOW; })(),
                 vision: normalizeVisionFlag(m.vision),
                 useProxy: !!p.useProxy
             });
@@ -343,6 +343,21 @@ function getEffortCaps() {
         return (obj && typeof obj === 'object') ? obj : {};
     } catch (e) { return {}; }
 }
+
+// Tolerant context_window parser: accepts "512000", "512,000", "512k"/"512K",
+// "1.5m"/"1.5M". Returns 0 for blank/invalid so callers can reject it instead
+// of silently substituting DEFAULT_CONTEXT_WINDOW (bare parseInt made "512k"
+// collapse to 512).
+function parseContextWindowValue(raw) {
+    if (typeof raw === 'number') return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+    if (typeof raw !== 'string') return 0;
+    const m = raw.trim().replace(/,/g, '').match(/^(\d+(?:\.\d+)?)\s*([kKmM])?$/);
+    if (!m) return 0;
+    const mult = m[2] ? (m[2].toLowerCase() === 'k' ? 1000 : 1000000) : 1;
+    const n = Math.floor(parseFloat(m[1]) * mult);
+    return n > 0 ? n : 0;
+}
+window.parseContextWindowValue = parseContextWindowValue;
 
 function getRequestCharCaps() {
     try { const raw = localStorage.getItem('request_char_limits'); const obj = raw ? JSON.parse(raw) : {}; return obj && typeof obj === 'object' ? obj : {}; } catch (_) { return {}; }

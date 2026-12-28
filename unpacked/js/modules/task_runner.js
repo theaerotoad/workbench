@@ -159,6 +159,8 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
         runModeSession.systemPromptMode = runMode;
     }
     runGen.retryAttempt = 0;
+    runGen.overflowRetries = 0;
+    runGen.overflowElideKeep = null;
     runGen.effortRetried = false;
     runGen.retryCancelled = false;
 
@@ -267,10 +269,15 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
             let renderPending = false;
 
             try {
-            const retentionOn = AppConfig.get('image-retention-enabled', 'false') === 'true';
-            const keepImages = Math.max(1, Math.min(64, parseInt(AppConfig.get('image-retention-keep', '8'), 10) || 8));
+            // Retention is on by default (constants.js): without it every
+            // preview_image data URL was re-sent on every request forever.
+            // After an overflow, overflowElideKeep tightens the keep count
+            // (see the outer-catch recovery below).
+            const retentionOn = AppConfig.get('image-retention-enabled', 'true') === 'true';
+            const configuredKeep = Math.max(1, Math.min(64, parseInt(AppConfig.get('image-retention-keep', '8'), 10) || 8));
+            const keepImages = runGen.overflowElideKeep != null ? runGen.overflowElideKeep : configuredKeep;
             const outgoingMessages = runModelVision && retentionOn
-                ? limitImagesInMessages(runCtx.messages, keepImages)
+                ? limitImagesInMessages(runCtx.messages, keepImages, { exact: runGen.overflowElideKeep != null })
                 : (runModelVision ? runCtx.messages : stripImagesFromMessages(runCtx.messages));
             // sanitizeMessages whitelists role/content/name/tool_call_id/tool_calls,
             // so UI-only fields (ts, _meta) are intentionally dropped here — never
@@ -289,30 +296,37 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
             if (!apiUrl) {
                 throw tagErr(new Error(`No endpoint URL configured for model "${model || 'unknown'}" (${providerName || 'unknown provider'}). Check Settings -> Models.`), false);
             }
+            // Build the body BEFORE the fetch-only try so the char guard is
+            // not misclassified as a connection error (it used to be caught
+            // by the fetch catch and retried as "server unreachable").
+            const targetUrl = `${apiUrl}/chat/completions`;
+            const reqUrl = useProxy ? '/proxy' : targetUrl;
+            if (useProxy) headers["x-proxy-target"] = targetUrl;
+            const requestBody = {
+                model: model,
+                messages: reqMessages,
+                tools: activeTools,
+                tool_choice: "auto",
+                stream: true,
+                stream_options: { include_usage: true }
+            };
+            // Thinking level: 'Default' (or empty) sends nothing; otherwise the lowercase value.
+            const wireEffort = typeof getReasoningEffortWireValue === 'function' ? getReasoningEffortWireValue() : '';
+            if (wireEffort) requestBody.reasoning_effort = wireEffort;
+            const bodyStr = JSON.stringify(requestBody);
+            const session = state.sessions[runSessionId];
+            if (session) session.lastRequestChars = bodyStr.length;
+            const charLimit = typeof getRequestCharLimit === 'function' ? getRequestCharLimit(providerName, model) : (parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0);
+            if (charLimit > 0 && bodyStr.length > charLimit) {
+                const err = tagErr(new Error(`Request too large: ${bodyStr.length.toLocaleString()} characters exceeds the ${charLimit.toLocaleString()} char limit for ${model} (a payload-size limit, not the model window). Options: enable Settings → Image Context → Only send the most recent images, run /compress, start a new session, or raise max-request-chars.`), false);
+                // 'chars', not a context overflow: base64 image payloads inflate
+                // request chars far beyond token usage. Recovery elides images
+                // first and must not compress when compress-enabled is off.
+                err.overflowish = 'chars';
+                err.bodyChars = bodyStr.length;
+                throw err;
+            }
             try {
-                const targetUrl = `${apiUrl}/chat/completions`;
-                const reqUrl = useProxy ? '/proxy' : targetUrl;
-                if (useProxy) headers["x-proxy-target"] = targetUrl;
-                
-                const requestBody = {
-                    model: model,
-                    messages: reqMessages,
-                    tools: activeTools,
-                    tool_choice: "auto",
-                    stream: true,
-                    stream_options: { include_usage: true }
-                };
-                // Thinking level: 'Default' (or empty) sends nothing; otherwise the lowercase value.
-                const wireEffort = typeof getReasoningEffortWireValue === 'function' ? getReasoningEffortWireValue() : '';
-                if (wireEffort) requestBody.reasoning_effort = wireEffort;
-                const bodyStr = JSON.stringify(requestBody);
-                const session = state.sessions[runSessionId];
-                if (session) session.lastRequestChars = bodyStr.length;
-                const charLimit = typeof getRequestCharLimit === 'function' ? getRequestCharLimit(providerName, model) : (parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0);
-                if (charLimit > 0 && bodyStr.length > charLimit) {
-                    throw tagErr(new Error(`Request too large: ${bodyStr.length.toLocaleString()} characters exceeds the ${charLimit.toLocaleString()} limit for ${model}. Options: run /compress, start a new session, lower preview_image size settings, or enable Settings → Image Context → Only send the most recent images.`), false);
-                }
-
                 resp = await fetch(reqUrl, {
                     method: "POST",
                     headers: headers,
@@ -343,7 +357,20 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                     try { fixed = !!handleReasoningEffortError(errMsg, providerName, model); } catch (_) {}
                     if (fixed && !runGen.effortRetried) { runGen.effortRetried = true; retryable = true; }
                 }
-                throw tagErr(new Error(errMsg), retryable, resp.status);
+                const httpErr = tagErr(new Error(errMsg), retryable, resp.status);
+                // Provider-side overflow (context-length / 413) is recoverable:
+                // the outer-catch handler compresses/elides and retries.
+                if (resp.status === 413 || /request too large|context[_ ]length|maximum context|too many tokens|prompt is too long|input length/i.test(detail)) {
+                    httpErr.overflowish = 'context';
+                    // Learned caps only from provider rejections — recording the
+                    // local char-guard trip would ratchet the limit down on
+                    // every retry. Record the last successful request size as
+                    // the cap the provider actually accepted.
+                    if (typeof setLearnedRequestCharLimit === 'function' && session?.lastRequestChars) {
+                        setLearnedRequestCharLimit(providerName, model, session.lastRequestChars);
+                    }
+                }
+                throw httpErr;
             }
 
             // Reconnected: strip the retry/reconnect message.
@@ -1059,6 +1086,41 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                 break;
             }
 
+            // Overflow recovery (mirrors subagents' _recoverContextOverflow),
+            // split by cause:
+            //  - 'chars' (local char cap): base64 images inflate request size
+            //    far beyond token usage. Elide older images first (keep 4, then
+            //    0); compress only as a last resort AND only when
+            //    compress-enabled is on. Never compress a char trip when the
+            //    user turned auto-compression off.
+            //  - 'context' (provider 413 / context-length): compress first,
+            //    then elide images progressively.
+            // Only after 2 failed recovery attempts does an overflow go fatal.
+            if (e && e.overflowish && assistantText === "" && !runGen.retryCancelled && (runGen.overflowRetries || 0) < 2) {
+                runGen.overflowRetries = (runGen.overflowRetries || 0) + 1;
+                const attempt = runGen.overflowRetries;
+                const compressAllowed = AppConfig.get('compress-enabled', 'true') !== 'false';
+                if (e.overflowish === 'chars') {
+                    if (attempt === 1) runGen.overflowElideKeep = 4;
+                    else {
+                        if (runModelVision) runGen.overflowElideKeep = 0;
+                        if (compressAllowed) {
+                            try { await compressContext(runSessionId, { silent: false, manual: false }); }
+                            catch (ce) { console.warn('Overflow recovery compression failed:', ce); }
+                        }
+                    }
+                    if (isRunLive()) print(`Request too large (chars) — eliding older images (attempt ${attempt} of 2) — retrying…`, '', runSessionId);
+                } else {
+                    try { await compressContext(runSessionId, { silent: false, manual: false }); }
+                    catch (ce) { console.warn('Overflow recovery compression failed:', ce); }
+                    if (attempt === 1) runGen.overflowElideKeep = 4;
+                    else if (runModelVision) runGen.overflowElideKeep = 0;
+                    if (isRunLive()) print(`Context was trimmed to fit the model window (attempt ${attempt} of 2) — retrying…`, '', runSessionId);
+                }
+                if (runGen.activeController === iterController) runGen.activeController = null;
+                continue;
+            }
+
             const isRetryable = !!(e && e.retryable === true);
             if (isRetryable && assistantText === "" && !runGen.retryCancelled && runGen.retryAttempt < MAX_NETWORK_RETRIES) {
                 runGen.retryAttempt++;
@@ -1096,6 +1158,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
         if (isSuperseded()) break;
         if (runGen.activeController === iterController) runGen.activeController = null;
         runGen.retryAttempt = 0;
+        runGen.overflowElideKeep = null;
     }
 
     // Superseded by a newer run on this session: leave shared state/UI to that run.

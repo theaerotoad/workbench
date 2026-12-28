@@ -158,10 +158,53 @@
        smaller and dimmer than the model name beside it. */
     border-radius: 6px; padding: 4px 8px; font-size: 11px;
     font-weight: 600; font-family: var(--font-ui);
-    color: var(--fg); cursor: default;
+    color: var(--fg); cursor: pointer;
     transition: background 0.15s, color 0.15s;
     flex-shrink: 0; user-select: none;
 }
+.status-token-metric.open { background: var(--bg-hover, #1f222d); }
+
+/* Context-usage details popover (opened by clicking the ring badge). */
+#context-status-overlay {
+    display: none; position: fixed; inset: 0; z-index: 1190;
+    background: transparent;
+}
+#context-status-overlay.open { display: block; }
+#context-status-popover {
+    position: fixed; right: 12px; bottom: 44px; z-index: 1191;
+    width: min(400px, calc(100vw - 24px));
+    background: var(--bg-panel, #1e1e1e);
+    border: 1px solid var(--border-highlight); border-radius: 8px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    padding: 10px; box-sizing: border-box;
+    font-family: var(--font-ui); font-size: 12px; color: var(--fg);
+    animation: popoverFadeIn 0.12s ease-out;
+}
+#context-status-popover[hidden] { display: none; }
+.context-status-ring { margin-left: auto; display: inline-flex; }
+.context-status-row {
+    display: flex; justify-content: space-between; gap: 12px;
+    padding: 4px 0; border-bottom: 1px solid var(--border);
+}
+.context-status-row:last-child { border-bottom: none; }
+.context-status-row .cs-label { color: var(--dim); }
+.context-status-row .cs-value { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.context-status-note { color: var(--dim); font-size: 11px; line-height: 1.4; padding: 6px 0 8px; }
+#context-status-text {
+    width: 100%; box-sizing: border-box; resize: vertical;
+    background: var(--bg, #181818); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 4px;
+    font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; line-height: 1.45;
+    padding: 6px; margin-bottom: 8px;
+}
+.context-status-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.context-status-btn {
+    background: var(--bg-hover, #1f222d); border: 1px solid var(--border);
+    color: var(--fg); border-radius: 4px; padding: 4px 12px;
+    font-family: var(--font-ui); font-size: 12px; cursor: pointer;
+}
+.context-status-btn:hover { border-color: var(--border-highlight); }
+.context-status-btn:active { transform: translateY(1px); }
 .status-token-metric:hover {
     background: var(--bg-hover, #1f222d);
     color: var(--fg);
