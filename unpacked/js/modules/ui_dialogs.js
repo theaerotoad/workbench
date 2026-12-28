@@ -301,16 +301,6 @@ function applyConfigToUI() {
         window.addEventListener('office-engine-status', () => renderOfficeSettingsStatus());
     }
 
-    const clearDataBtn = document.getElementById('btn-clear-data');
-    if (clearDataBtn && !clearDataBtn._hasConfigListener) {
-        clearDataBtn._hasConfigListener = true;
-        clearDataBtn.addEventListener('click', () => {
-            if (typeof window.openClearDataModal === 'function') {
-                window.openClearDataModal();
-            }
-        });
-    }
-
     if (AppConfig.get('show-code-preview', 'true') === 'false') {
         document.body.classList.add('hide-code-preview');
     } else {
@@ -433,15 +423,6 @@ async function clearSelectedData(opts) {
 
 // --- AST_EXPORTS_START ---
 window.clearSelectedData = clearSelectedData;
-// --- AST_EXPORTS_END ---
-
-// --- closeClearDataModal.js ---
-function closeClearDataModal() {
-    document.getElementById('cleardata-modal-overlay').style.display = 'none';
-}
-
-// --- AST_EXPORTS_START ---
-window.closeClearDataModal = closeClearDataModal;
 // --- AST_EXPORTS_END ---
 
 // --- configFileText.js ---
@@ -622,14 +603,9 @@ function formatDuration(ms) {
 window.formatDuration = formatDuration;
 // --- AST_EXPORTS_END ---
 
-// --- openClearDataModal.js ---
-function openClearDataModal() {
-    document.getElementById('cleardata-modal-overlay').style.display = 'flex';
-    _annotateWorkspaceCacheOption();
-}
-
 /* Fill in "Other workspaces' local caches" with how much they actually hold, so
-   the choice is informed rather than a guess. Best-effort and non-blocking. */
+   the choice is informed rather than a guess. Best-effort and non-blocking.
+   Exported so the Settings Data pane can refresh it on tab activation. */
 function _annotateWorkspaceCacheOption() {
     const desc = document.getElementById('cleardata-ws-caches-desc');
     const box = document.getElementById('cleardata-opt-ws-caches');
@@ -653,7 +629,7 @@ function _annotateWorkspaceCacheOption() {
     }).catch(() => { desc.textContent = fallback; });
 }
 // --- AST_EXPORTS_START ---
-window.openClearDataModal = openClearDataModal;
+window.annotateWorkspaceCacheOption = _annotateWorkspaceCacheOption;
 // --- AST_EXPORTS_END ---
 
 // --- promptDialog.js ---

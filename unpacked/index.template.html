@@ -189,80 +189,6 @@
         </div>
     </div>
 
-    <div id="cleardata-modal-overlay">
-        <div id="cleardata-modal">
-            <div id="cleardata-modal-header">
-                <div id="cleardata-modal-title">
-                    <span class="icon" style="font-size: 14px;">delete</span>
-                    <span>Clear Data</span>
-                </div>
-                <button id="cleardata-modal-close" class="icon-btn" title="Close">
-                    <span class="icon" style="font-size: 16px;">close</span>
-                </button>
-            </div>
-            <div id="cleardata-modal-body">
-                <div class="cleardata-intro">Choose what to clear. This cannot be undone.</div>
-
-                <label class="cleardata-option">
-                    <input type="checkbox" id="cleardata-opt-checkpoints" checked>
-                    <div class="cleardata-option-text">
-                        <span class="cleardata-option-title"><span class="icon">history</span>Checkpoints</span>
-                        <span class="cleardata-option-desc">File baselines and history used to diff and restore changes.</span>
-                    </div>
-                </label>
-
-                <label class="cleardata-option">
-                    <input type="checkbox" id="cleardata-opt-sessions" checked>
-                    <div class="cleardata-option-text">
-                        <span class="cleardata-option-title"><span class="icon">forum</span>Sessions</span>
-                        <span class="cleardata-option-desc">All saved conversation sessions and their history.</span>
-                    </div>
-                </label>
-
-                <label class="cleardata-option">
-                    <input type="checkbox" id="cleardata-opt-models">
-                    <div class="cleardata-option-text">
-                        <span class="cleardata-option-title"><span class="icon">tune</span>Model Settings</span>
-                        <span class="cleardata-option-desc">Configured providers, models, and the currently selected model.</span>
-                    </div>
-                </label>
-
-                <label class="cleardata-option">
-                    <input type="checkbox" id="cleardata-opt-custom-tools">
-                    <div class="cleardata-option-text">
-                        <span class="cleardata-option-title"><span class="icon">engineering</span>Custom Tools</span>
-                        <span class="cleardata-option-desc">Your custom tool definitions and their permissions/lock states.</span>
-                    </div>
-                </label>
-
-                <label class="cleardata-option">
-                    <input type="checkbox" id="cleardata-opt-settings" checked>
-                    <div class="cleardata-option-text">
-                        <span class="cleardata-option-title"><span class="icon">settings</span>Settings</span>
-                        <span class="cleardata-option-desc">General preferences, mode prompts, prompt history, caches, and recent folders.</span>
-                    </div>
-                </label>
-
-                <label class="cleardata-option">
-                    <input type="checkbox" id="cleardata-opt-ws-caches">
-                    <div class="cleardata-option-text">
-                        <span class="cleardata-option-title"><span class="icon">inventory_2</span>Other workspaces' local caches</span>
-                        <span class="cleardata-option-desc" id="cleardata-ws-caches-desc">Per-workspace copies of tool/viewer source and settings kept by other workspaces. Safe to clear — they reload from each workspace's .agent folder.</span>
-                    </div>
-                </label>
-            </div>
-            <div id="cleardata-modal-footer">
-                <div id="cleardata-select-links">
-                    <button type="button" id="cleardata-select-all">Select all</button>
-                    <button type="button" id="cleardata-select-none">Select none</button>
-                </div>
-                <div id="cleardata-modal-btns">
-                    <button id="cleardata-cancel" class="btn-confirm">Cancel</button>
-                    <button id="cleardata-confirm" class="btn-confirm primary">Clear Selected</button>
-                </div>
-            </div>
-        </div>
-    </div>
 
     <div id="settings-modal-overlay" style="display:none;">
         <div id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-heading">
@@ -972,11 +898,57 @@
                                 <span>Data Management</span>
                             </div>
                             <div class="s-section-body">
-                                <div class="s-field s-field--row">
-                                    <span class="s-field-label">Reset selective cached data, model configs, tool definitions, or sessions.</span>
-                                    <button type="button" id="btn-clear-data" class="s-button s-button--danger" title="Choose what stored data to clear">
+                                <p class="s-field-hint">Reset selective cached data, model configs, tool definitions, or sessions. Choose what to clear — this cannot be undone.</p>
+                                <label class="s-checklist-option">
+                                    <input type="checkbox" class="s-checkbox" id="cleardata-opt-checkpoints" checked>
+                                    <span class="s-checklist-option-text">
+                                        <span class="s-checklist-option-title"><span class="icon">history</span>Checkpoints</span>
+                                        <span class="s-field-hint">File baselines and history used to diff and restore changes.</span>
+                                    </span>
+                                </label>
+                                <label class="s-checklist-option">
+                                    <input type="checkbox" class="s-checkbox" id="cleardata-opt-sessions" checked>
+                                    <span class="s-checklist-option-text">
+                                        <span class="s-checklist-option-title"><span class="icon">forum</span>Sessions</span>
+                                        <span class="s-field-hint">All saved conversation sessions and their history.</span>
+                                    </span>
+                                </label>
+                                <label class="s-checklist-option">
+                                    <input type="checkbox" class="s-checkbox" id="cleardata-opt-models">
+                                    <span class="s-checklist-option-text">
+                                        <span class="s-checklist-option-title"><span class="icon">tune</span>Model Settings</span>
+                                        <span class="s-field-hint">Configured providers, models, and the currently selected model.</span>
+                                    </span>
+                                </label>
+                                <label class="s-checklist-option">
+                                    <input type="checkbox" class="s-checkbox" id="cleardata-opt-custom-tools">
+                                    <span class="s-checklist-option-text">
+                                        <span class="s-checklist-option-title"><span class="icon">engineering</span>Custom Tools</span>
+                                        <span class="s-field-hint">Your custom tool definitions and their permissions/lock states.</span>
+                                    </span>
+                                </label>
+                                <label class="s-checklist-option">
+                                    <input type="checkbox" class="s-checkbox" id="cleardata-opt-settings" checked>
+                                    <span class="s-checklist-option-text">
+                                        <span class="s-checklist-option-title"><span class="icon">settings</span>Settings</span>
+                                        <span class="s-field-hint">General preferences, mode prompts, prompt history, caches, and recent folders.</span>
+                                    </span>
+                                </label>
+                                <label class="s-checklist-option">
+                                    <input type="checkbox" class="s-checkbox" id="cleardata-opt-ws-caches">
+                                    <span class="s-checklist-option-text">
+                                        <span class="s-checklist-option-title"><span class="icon">inventory_2</span>Other workspaces' local caches</span>
+                                        <span class="s-field-hint" id="cleardata-ws-caches-desc">Per-workspace copies of tool/viewer source and settings kept by other workspaces. Safe to clear — they reload from each workspace's .agent folder.</span>
+                                    </span>
+                                </label>
+                                <div class="s-checklist-actions">
+                                    <span class="s-checklist-select-links">
+                                        <button type="button" class="s-button s-button--ghost" id="cleardata-select-all">Select all</button>
+                                        <button type="button" class="s-button s-button--ghost" id="cleardata-select-none">Select none</button>
+                                    </span>
+                                    <button type="button" id="cleardata-confirm" class="s-button s-button--danger" title="Clear the selected categories (asks for confirmation first)">
                                         <span class="icon">delete</span>
-                                        <span>Clear Data…</span>
+                                        <span>Clear Selected</span>
                                     </button>
                                 </div>
                             </div>

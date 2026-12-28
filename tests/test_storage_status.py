@@ -125,7 +125,8 @@ class TestStorageStatusModule(unittest.TestCase):
         self.assertIn("window.isStorageQuotaHot", self.src)
         self.assertIn("window.WB_EVICT_USAGE_FRACTION", self.src)
         self.assertIn("window.formatStorageBudget", self.src)
-        self.assertIn("window.openClearDataModal", self.src)
+        self.assertIn("window.openSettingsModal('data'", self.src)
+        self.assertNotIn("window.openClearDataModal", self.src)
         self.assertIn("window.rootHandle", self.src)
         # Icon reports server attachment, not backend: cloud vs computer.
         self.assertIn("storageAttachmentIcon", self.src)

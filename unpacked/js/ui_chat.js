@@ -754,46 +754,6 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
     if (_ctEl) _ctEl.addEventListener('input', e => AppConfig.set('compress-threshold', e.target.value));
     if (_cpEl) _cpEl.addEventListener('input', e => AppConfig.set('compress-preserve', e.target.value));
-    document.getElementById('btn-clear-data').addEventListener('click', () => {
-        openClearDataModal();
-    });
-    const cdOverlay = document.getElementById('cleardata-modal-overlay');
-    const cdCheckboxes = {
-        checkpoints: document.getElementById('cleardata-opt-checkpoints'),
-        sessions: document.getElementById('cleardata-opt-sessions'),
-        models: document.getElementById('cleardata-opt-models'),
-        customTools: document.getElementById('cleardata-opt-custom-tools'),
-        settings: document.getElementById('cleardata-opt-settings'),
-        wsCaches: document.getElementById('cleardata-opt-ws-caches')
-    };
-    document.getElementById('cleardata-modal-close').addEventListener('click', closeClearDataModal);
-    document.getElementById('cleardata-cancel').addEventListener('click', closeClearDataModal);
-    cdOverlay.addEventListener('click', (e) => {
-        if (e.target === cdOverlay) closeClearDataModal();
-    });
-    document.getElementById('cleardata-select-all').addEventListener('click', () => {
-        Object.values(cdCheckboxes).forEach(cb => { cb.checked = true; });
-    });
-    document.getElementById('cleardata-select-none').addEventListener('click', () => {
-        Object.values(cdCheckboxes).forEach(cb => { cb.checked = false; });
-    });
-    document.getElementById('cleardata-confirm').addEventListener('click', async () => {
-        const opts = {
-            checkpoints: cdCheckboxes.checkpoints.checked,
-            sessions: cdCheckboxes.sessions.checked,
-            models: cdCheckboxes.models.checked,
-            customTools: cdCheckboxes.customTools.checked,
-            settings: cdCheckboxes.settings.checked,
-            wsCaches: !!(cdCheckboxes.wsCaches && cdCheckboxes.wsCaches.checked)
-        };
-        if (!opts.checkpoints && !opts.sessions && !opts.models && !opts.customTools && !opts.settings && !opts.wsCaches) {
-            closeClearDataModal();
-            return;
-        }
-        closeClearDataModal();
-        await clearSelectedData(opts);
-        setTimeout(() => location.reload(), 900);
-    });
     renderRecentFoldersList();   // legacy hidden list, still feeds the workspace popover
     renderExplorerTree();
     await loadAllSessions();
@@ -1184,7 +1144,9 @@ if (btnSidebarSettings) {
         e.stopPropagation();
         hideSessionPopover();
         if (typeof hideWorkspacePopover === 'function') hideWorkspacePopover();
-        openSettingsModal('workspace');
+        // On the landing view only the Data tab is unlocked; switchSettingsTab
+        // coerces this to 'data' there, and opens Workspace in a workspace.
+        openSettingsModal(document.body.classList.contains('has-workspace') ? 'workspace' : 'data');
     });
 }
 
@@ -1338,7 +1300,6 @@ document.addEventListener('keydown', (e) => {
 
     const TRACKED_MODALS = [
         { id: 'settings-modal-overlay', isOpen: el => el.style.display === 'flex' },
-        { id: 'cleardata-modal-overlay', isOpen: el => el.style.display === 'flex' },
         { id: 'yesno-modal-overlay', isOpen: el => el.style.display === 'flex' },
         { id: 'msg-delete-modal-overlay', isOpen: el => el.classList.contains('visible') },
         { id: 'msg-edit-modal-overlay', isOpen: el => el.classList.contains('visible') },
@@ -1376,15 +1337,6 @@ document.addEventListener('keydown', (e) => {
             const cancelBtn = document.getElementById('yesno-modal-cancel');
             if (cancelBtn) cancelBtn.click();
             else yesNo.style.display = 'none';
-            return true;
-        }
-        // Priority 3: Clear data modal
-        const clearData = document.getElementById('cleardata-modal-overlay');
-        if (clearData && clearData.style.display === 'flex') {
-            const cancelBtn = document.getElementById('cleardata-cancel');
-            if (cancelBtn) cancelBtn.click();
-            else if (typeof closeClearDataModal === 'function') closeClearDataModal();
-            else clearData.style.display = 'none';
             return true;
         }
         // Priority 4: Message delete confirmation

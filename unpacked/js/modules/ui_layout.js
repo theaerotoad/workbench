@@ -3732,7 +3732,7 @@ window.handleGlobalShortcut = handleGlobalShortcut;
     }
 
     function blockingModalOpen() {
-        const flex = ['yesno-modal-overlay', 'settings-modal-overlay', 'cleardata-modal-overlay', 'webdav-modal-overlay'];
+        const flex = ['yesno-modal-overlay', 'settings-modal-overlay', 'webdav-modal-overlay'];
         const block = ['model-picker-overlay', 'model-select-overlay', 'explorer-context-menu'];
         const visible = ['msg-delete-modal-overlay', 'msg-edit-modal-overlay'];
         const byId = (id) => document.getElementById(id);

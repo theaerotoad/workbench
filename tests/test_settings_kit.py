@@ -225,20 +225,64 @@ class TestKitCss(unittest.TestCase):
         for cls in (".settings-panel-group", ".settings-panel-header", ".tri-switch", ".newtool-source-tab"):
             self.assertIn(cls, KIT_CSS, f"alias for {cls} must exist")
 
-    def test_danger_zone_lives_in_data_pane(self):
-        # The destructive clear-data button moved from Workspace to Data; its
-        # id must survive (two JS call sites bind it by id). The Workspace
-        # pane now carries its own, separate Danger Zone (bulk defaults
-        # reset, see TestBulkResetDefaults) — only clear-data stays Data-only.
+    def test_danger_zone_clear_checklist_lives_in_data_pane(self):
+        # The Clear Data checklist lives inline in the Data pane's Danger
+        # Zone (no standalone modal). The Workspace pane carries its own,
+        # separate Danger Zone (bulk defaults reset, see
+        # TestBulkResetDefaults) — only clear-data stays Data-only.
         data_start = TEMPLATE.index('id="settings-pane-data"')
         about_start = TEMPLATE.index('id="settings-pane-about"')
         data_block = TEMPLATE[data_start:about_start]
-        self.assertIn('id="btn-clear-data"', data_block)
         self.assertIn("Danger Zone", data_block)
+        for opt in ("checkpoints", "sessions", "models", "custom-tools", "settings", "ws-caches"):
+            self.assertIn(f'id="cleardata-opt-{opt}"', data_block)
+            self.assertEqual(TEMPLATE.count(f'id="cleardata-opt-{opt}"'), 1)
+        self.assertIn('id="cleardata-ws-caches-desc"', data_block)
+        self.assertIn('id="cleardata-confirm"', data_block)
+        self.assertIn('id="cleardata-select-all"', data_block)
+        self.assertIn('id="cleardata-select-none"', data_block)
+        self.assertNotIn('id="btn-clear-data"', TEMPLATE)
+        self.assertNotIn("cleardata-modal-overlay", TEMPLATE)
         workspace_start = TEMPLATE.index('id="settings-pane-workspace"')
         appearance_start = TEMPLATE.index('id="settings-pane-appearance"')
-        self.assertNotIn('id="btn-clear-data"', TEMPLATE[workspace_start:appearance_start])
-        self.assertEqual(TEMPLATE.count('id="btn-clear-data"'), 1)
+        self.assertNotIn("cleardata-opt-", TEMPLATE[workspace_start:appearance_start])
+        # Defaults preserved from the old modal: checkpoints, sessions,
+        # settings checked; the rest unchecked.
+        for opt in ("checkpoints", "sessions", "settings"):
+            self.assertRegex(data_block, rf'id="cleardata-opt-{opt}" checked')
+        for opt in ("models", "custom-tools", "ws-caches"):
+            self.assertNotRegex(data_block, rf'id="cleardata-opt-{opt}"[^>]*checked')
+
+    def test_clear_checklist_kit_styled_and_confirmed(self):
+        self.assertIn(".s-checklist-option", KIT_CSS)
+        self.assertIn(".s-checkbox", KIT_CSS)
+        self.assertIn(".s-checklist-actions", KIT_CSS)
+        # The confirm handler lives in settings_modal.js and must gate the
+        # destructive call behind confirmDialog naming the selection.
+        self.assertIn("id=\"cleardata-confirm\"", TEMPLATE)
+        self.assertIn("window.confirmDialog", SETTINGS_MODAL_JS)
+        self.assertIn("window.clearSelectedData(opts)", SETTINGS_MODAL_JS)
+        self.assertIn("annotateWorkspaceCacheOption", SETTINGS_MODAL_JS)
+        self.assertIn("window.annotateWorkspaceCacheOption", read(JS("modules/ui_dialogs.js")))
+        # Landing-page access: only workspace-free tabs ('data') stay enabled
+        # without a workspace (has-workspace body class, toggled by
+        # workspace_core.js); switchSettingsTab coerces other requests to 'data'.
+        self.assertIn("_WORKSPACE_FREE_TABS = ['data']", SETTINGS_MODAL_JS)
+        self.assertIn("has-workspace", SETTINGS_MODAL_JS)
+        self.assertIn("_syncNavAvailability", SETTINGS_MODAL_JS)
+        # Sidebar entry point: the gear stays visible on the landing view
+        # (sidebar.css must not hide #btn-sidebar-settings there) and opens
+        # the Data tab when no workspace is active.
+        self.assertIn('id="btn-sidebar-settings"', TEMPLATE)
+        self.assertNotIn("landingSettingsBtn", TEMPLATE)
+        sidebar_css = read(CSS("sidebar.css"))
+        self.assertNotIn("body.no-workspace #btn-sidebar-settings", sidebar_css)
+        self.assertNotIn("#no-folder-overlay:not(.hidden)) #btn-sidebar-settings", sidebar_css)
+        self.assertIn("has-workspace') ? 'workspace' : 'data'", UI_CHAT)
+        self.assertIn(".settings-nav-tab--locked", read(CSS("settings-modal.css")))
+        self.assertNotIn("openClearDataModal", SETTINGS_MODAL_JS)
+        self.assertNotIn("closeClearDataModal", UI_CHAT)
+        self.assertNotIn("cleardata-modal-overlay", UI_CHAT)
 
     def test_about_pane_has_build_stamp_placeholder(self):
         # The About pane shows git rev/date (filled by renderAboutBuildInfo);

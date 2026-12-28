@@ -41,21 +41,22 @@ body.resizing { cursor: col-resize !important; user-select: none; }
     padding: 6px 0; gap: 4px; width: 44px; flex-shrink: 0;
 }
 
-/* Hide workspace-specific navigation tabs when no workspace is loaded */
+/* Hide workspace-specific navigation tabs when no workspace is loaded.
+   #btn-sidebar-settings is intentionally NOT hidden here: on the landing
+   view it opens Settings on the Data tab (workspace-tied tabs stay locked
+   until a workspace is open — see settings_modal.js). */
 body.no-workspace #btn-sidebar-collapse,
 body.no-workspace #tab-nav-explorer,
 body.no-workspace #tab-nav-search,
 body.no-workspace #tab-nav-changes,
 body.no-workspace #btn-about-toggle,
 body.no-workspace #btn-settings-toggle,
-body.no-workspace #btn-sidebar-settings,
 body:has(#no-folder-overlay:not(.hidden)) #btn-sidebar-collapse,
 body:has(#no-folder-overlay:not(.hidden)) #tab-nav-explorer,
 body:has(#no-folder-overlay:not(.hidden)) #tab-nav-search,
 body:has(#no-folder-overlay:not(.hidden)) #tab-nav-changes,
 body:has(#no-folder-overlay:not(.hidden)) #btn-about-toggle,
-body:has(#no-folder-overlay:not(.hidden)) #btn-settings-toggle,
-body:has(#no-folder-overlay:not(.hidden)) #btn-sidebar-settings {
+body:has(#no-folder-overlay:not(.hidden)) #btn-settings-toggle {
     display: none !important;
 }
 .sidebar-nav-tab {

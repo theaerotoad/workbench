@@ -266,7 +266,13 @@ function _bind() {
     if (clearBtn) clearBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         hideStorageStatusPopover();
-        if (typeof window.openClearDataModal === 'function') window.openClearDataModal();
+        if (typeof window.openSettingsModal === 'function') {
+            window.openSettingsModal('data', { focusClearData: true });
+            const card = document.getElementById('danger-zone-footer');
+            if (card) card.scrollIntoView({ block: 'start' });
+            const first = document.getElementById('cleardata-opt-checkpoints');
+            if (first) first.focus();
+        }
     });
     document.addEventListener('click', _onDocumentClick);
     document.addEventListener('keydown', _onKeyDown);

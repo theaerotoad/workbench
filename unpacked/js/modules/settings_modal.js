@@ -5,6 +5,25 @@
 
 let _activeSettingsTab = 'workspace';
 let _isInitialized = false;
+
+// Tabs that do not depend on a specific workspace. Everything else is
+// disabled on the landing view (no `has-workspace` on body) so a user can
+// clean up global data from the landing page without opening a workspace.
+const _WORKSPACE_FREE_TABS = ['data'];
+
+function _inWorkspace() {
+    return !!(document.body && document.body.classList.contains('has-workspace'));
+}
+
+function _syncNavAvailability() {
+    document.querySelectorAll('.settings-nav-tab').forEach((btn) => {
+        const locked = !_inWorkspace() && !_WORKSPACE_FREE_TABS.includes(btn.dataset.tab);
+        btn.disabled = locked;
+        btn.classList.toggle('settings-nav-tab--locked', locked);
+        btn.setAttribute('aria-disabled', String(locked));
+        btn.title = locked ? 'Open a workspace to use these settings' : '';
+    });
+}
 let _settingsFocusRestoreEl = null;
 let _settingsTrapHandler = null;
 let _aboutBuildRendered = false;
@@ -101,7 +120,11 @@ export function switchSettingsTab(tabId, opts = {}) {
     ensureSettingsModalInit();
 
     const validTabs = ['workspace', 'appearance', 'models', 'subagents', 'mcp', 'viewers', 'skills', 'security', 'data', 'about'];
-    const targetTab = validTabs.includes(tabId) ? tabId : 'workspace';
+    let targetTab = validTabs.includes(tabId) ? tabId : 'workspace';
+    // On the landing view only workspace-free tabs exist; coerce any other
+    // request (e.g. a stale deep link) to 'data' rather than showing a pane
+    // that depends on a workspace that isn't open.
+    if (!_inWorkspace() && !_WORKSPACE_FREE_TABS.includes(targetTab)) targetTab = 'data';
     _activeSettingsTab = targetTab;
 
     const navTabs = document.querySelectorAll('.settings-nav-tab');
@@ -110,6 +133,8 @@ export function switchSettingsTab(tabId, opts = {}) {
     navTabs.forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.tab === targetTab);
     });
+
+    _syncNavAvailability();
 
     panes.forEach((pane) => {
         pane.classList.toggle('active', pane.dataset.pane === targetTab);
@@ -228,6 +253,12 @@ function notifyTabActivated(tabId, opts = {}) {
         if (typeof window.renderSubagentToolMatrix === 'function') {
             window.renderSubagentToolMatrix();
         }
+    } else if (tabId === 'data') {
+        // Refresh the "Other workspaces' local caches" annotation each visit,
+        // since other workspaces may have cached (or been evicted) since last time.
+        if (typeof window.annotateWorkspaceCacheOption === 'function') {
+            window.annotateWorkspaceCacheOption();
+        }
     } else if (tabId === 'about') {
         renderAboutBuildInfo();
     }
@@ -294,7 +325,7 @@ export function initSettingsModal() {
     if (navEl) {
         navEl.addEventListener('click', (e) => {
             const tabBtn = e.target.closest('.settings-nav-tab');
-            if (tabBtn && tabBtn.dataset.tab) {
+            if (tabBtn && tabBtn.dataset.tab && !tabBtn.disabled) {
                 switchSettingsTab(tabBtn.dataset.tab);
             }
         });
@@ -625,6 +656,67 @@ export function initSettingsModal() {
             includeSecretsCb.classList.toggle('s-switch--on', isOn);
         });
     }
+
+    // Data tab: Danger Zone — inline Clear Data checklist (replaces the old modal).
+    const cdCheckboxes = {
+        checkpoints: document.getElementById('cleardata-opt-checkpoints'),
+        sessions: document.getElementById('cleardata-opt-sessions'),
+        models: document.getElementById('cleardata-opt-models'),
+        customTools: document.getElementById('cleardata-opt-custom-tools'),
+        settings: document.getElementById('cleardata-opt-settings'),
+        wsCaches: document.getElementById('cleardata-opt-ws-caches')
+    };
+    const cdLabels = {
+        checkpoints: 'Checkpoints',
+        sessions: 'Sessions',
+        models: 'Model Settings',
+        customTools: 'Custom Tools',
+        settings: 'Settings',
+        wsCaches: "Other workspaces' local caches"
+    };
+    const cdSelectAll = document.getElementById('cleardata-select-all');
+    if (cdSelectAll) cdSelectAll.addEventListener('click', () => {
+        Object.values(cdCheckboxes).forEach(cb => { if (cb && !cb.disabled) cb.checked = true; });
+    });
+    const cdSelectNone = document.getElementById('cleardata-select-none');
+    if (cdSelectNone) cdSelectNone.addEventListener('click', () => {
+        Object.values(cdCheckboxes).forEach(cb => { if (cb) cb.checked = false; });
+    });
+    const cdConfirm = document.getElementById('cleardata-confirm');
+    if (cdConfirm) cdConfirm.addEventListener('click', async () => {
+        const opts = {
+            checkpoints: !!(cdCheckboxes.checkpoints && cdCheckboxes.checkpoints.checked),
+            sessions: !!(cdCheckboxes.sessions && cdCheckboxes.sessions.checked),
+            models: !!(cdCheckboxes.models && cdCheckboxes.models.checked),
+            customTools: !!(cdCheckboxes.customTools && cdCheckboxes.customTools.checked),
+            settings: !!(cdCheckboxes.settings && cdCheckboxes.settings.checked),
+            wsCaches: !!(cdCheckboxes.wsCaches && cdCheckboxes.wsCaches.checked)
+        };
+        const selected = Object.keys(opts).filter(k => opts[k]);
+        if (!selected.length) return;
+        // Gate deletion behind a confirmation naming exactly what will be cleared.
+        const message = `Clear ${selected.length === 1 ? 'the following' : 'these'}?\n\n`
+            + selected.map(k => `• ${cdLabels[k]}`).join('\n')
+            + '\n\nThis cannot be undone. The page will reload afterwards.';
+        const ok = typeof window.confirmDialog === 'function'
+            ? await window.confirmDialog(message, { confirmLabel: 'Clear Selected', danger: true })
+            : window.confirm(`Clear ${selected.map(k => cdLabels[k]).join(', ')}? This cannot be undone.`);
+        if (!ok) return;
+        cdConfirm.disabled = true;
+        try {
+            await window.clearSelectedData(opts);
+            if (typeof window.showToast === 'function') {
+                window.showToast('Selected data cleared. Reloading…', 'success');
+            }
+            setTimeout(() => location.reload(), 900);
+        } catch (err) {
+            console.error('[clear-data] failed:', err);
+            if (typeof window.showToast === 'function') {
+                window.showToast('Clearing data failed: ' + (err.message || err), 'error');
+            }
+            cdConfirm.disabled = false;
+        }
+    });
 
     // Shield agent switch inside Security tab (kit .s-segmented)
     const agentSwitch = document.getElementById('shield-agent-switch');

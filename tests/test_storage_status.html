@@ -51,7 +51,7 @@ function stubSignals({ budget = budgetFor(0.32), root = null, caps = { persisten
     window.isStorageQuotaHot = () => hot;
     window.WB_EVICT_USAGE_FRACTION = 0.75;
     window.formatStorageBudget = (b) => `local storage ${Math.round(b.ratio * 100)}% full`;
-    window.openClearDataModal = () => { clearCalled++; };
+    window.openSettingsModal = (tab, opts) => { clearCalled++; window.__settingsModalArgs = [tab, opts]; };
     delete window.remoteReady;
 }
 
@@ -140,7 +140,7 @@ import('../unpacked/js/modules/storage_status.js').then(async (mod) => {
         await sleep(10);
         assert(budgetCalls.some((c) => c.force === true), JSON.stringify(budgetCalls));
     });
-    test('Clear data closes popover and calls openClearDataModal', async () => {
+    test('Clear data closes popover and opens Settings on the Data tab', async () => {
         makeFixture(); hot = false; clearCalled = 0;
         stubSignals();
         await window.refreshStorageStatus();
@@ -148,6 +148,7 @@ import('../unpacked/js/modules/storage_status.js').then(async (mod) => {
         document.getElementById('btn-storage-clear').click();
         assert(!popoverVisible(), 'popover closed');
         equal(clearCalled, 1);
+        equal(window.__settingsModalArgs[0], 'data');
     });
     test('refresh while popover open does not re-measure without force', async () => {
         makeFixture(); hot = false;

@@ -142,6 +142,17 @@
     color: var(--fg);
 }
 
+.settings-nav-tab:disabled,
+.settings-nav-tab--locked {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+.settings-nav-tab:disabled:hover,
+.settings-nav-tab--locked:hover {
+    background: transparent;
+    color: var(--dim);
+}
+
 .settings-nav-tab.active {
     background: rgba(var(--primary-rgb), 0.12);
     color: var(--primary);

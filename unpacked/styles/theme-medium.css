@@ -199,7 +199,7 @@ html.theme-medium #session-switcher-search{background:var(--bg-input)}          
 html.theme-medium #sidebar{background:var(--bg-sidebar)}                          /* :418 (mobile) — also wins here */
 html.theme-medium #workspaces-popover,html.theme-medium #sessions-popover,
 html.theme-medium #settings-popover .settings-panel,html.theme-medium #yesno-modal,
-html.theme-medium #cleardata-modal,html.theme-medium #about-modal,
+html.theme-medium html.theme-medium #about-modal,
 html.theme-medium #newtool-modal,html.theme-medium #models-modal,
 html.theme-medium #msg-delete-modal,html.theme-medium #msg-edit-modal,
 html.theme-medium #model-select-dropdown,html.theme-medium #effort-select-dropdown,
@@ -336,7 +336,7 @@ html.theme-medium body.has-custom-bg #workspaces-popover,
 html.theme-medium body.has-custom-bg #sessions-popover,
 html.theme-medium body.has-custom-bg #settings-popover .settings-panel,
 html.theme-medium body.has-custom-bg #yesno-modal,
-html.theme-medium body.has-custom-bg #cleardata-modal,
+html.theme-medium body.has-custom-bg 
 html.theme-medium body.has-custom-bg #about-modal,
 html.theme-medium body.has-custom-bg #newtool-modal,
 html.theme-medium body.has-custom-bg #models-modal,

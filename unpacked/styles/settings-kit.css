@@ -364,6 +364,49 @@
 }
 .s-list-row:last-child { border-bottom: none; }
 
+/* ---- Checklist (destructive selections, e.g. Data Management clear list) ---- */
+
+.s-checklist-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: var(--s-pad);
+    border: var(--s-border);
+    border-radius: var(--s-radius);
+    background: var(--s-surface-soft);
+    cursor: pointer;
+    transition: border-color 0.12s ease, background 0.12s ease;
+}
+.s-checklist-option:hover { border-color: var(--s-muted); }
+.s-checklist-option:has(input:disabled) { cursor: not-allowed; opacity: 0.55; }
+.s-checkbox {
+    margin-top: 2px;
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    accent-color: var(--s-danger);
+    cursor: pointer;
+}
+.s-checkbox:disabled { cursor: not-allowed; }
+.s-checklist-option-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.s-checklist-option-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--s-text);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.s-checklist-option-title .icon { font-size: 14px; color: var(--s-muted); }
+.s-checklist-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s-gap);
+}
+.s-checklist-select-links { display: flex; gap: 6px; }
+
 .s-subtabs {
     display: inline-flex;
     flex-wrap: wrap;
