@@ -491,7 +491,9 @@ modelSelectConfigBtn.addEventListener('click', (e) => {
 mmAddProviderBtn.addEventListener('click', () => {
     MODEL_PROVIDERS.push(mmNewProvider());
     _mmSelectedIdx = MODEL_PROVIDERS.length - 1;
-    modelsModalEl.classList.add('mm-detail-open');
+    _mmUiState.editingProvider = true;
+    _mmUiState.editingPi = _mmSelectedIdx;
+    _mmUiState.editingMi = -1;
     commitModelsChange();
     renderModelsModal('.mm-detail-title-input');
 });

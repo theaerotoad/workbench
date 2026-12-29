@@ -148,6 +148,49 @@ class TestUI(unittest.TestCase):
     def test_mm_new_provider_v2(self):
         self.assertIn("id: newModelUuid()", CHAT_MODELS_JS)
 
+    def test_topbar_layout_and_back_navigation(self):
+        template = read(os.path.join(_ROOT, "unpacked", "index.template.html"))
+        self.assertIn('<div id="mm-topbar">', template)
+        self.assertNotIn('<div id="mm-sidebar">', template)
+        self.assertIn("function _mmGoBackToList()", CHAT_MODELS_JS)
+        # Back buttons are wired to the shared back helper, not dead-end classes.
+        self.assertIn("back.addEventListener('click', _mmGoBackToList)", CHAT_MODELS_JS)
+        # Chips filter the list; the gear button opens the provider editor.
+        self.assertIn("mm-provider-edit-btn", CHAT_MODELS_JS)
+        css = read(os.path.join(_ROOT, "unpacked", "styles", "tool-models-modal.css"))
+        self.assertIn("#mm-topbar", css)
+        self.assertNotIn("#models-modal:not(.mm-detail-open) #mm-detail { display: none; }", css)
+        self.assertNotIn(".mm-back-btn { display: none; }", css)
+        # Default Roles are foldable (collapsed by default) and the model list is a grid.
+        self.assertIn("mm-roles-toggle", CHAT_MODELS_JS)
+        self.assertIn("rolesOpen: false", CHAT_MODELS_JS)
+        self.assertIn(".mm-roles-grid", css)
+        self.assertIn("grid-template-columns: 64px minmax(0, 1fr) auto 16px", css)
+
+    def test_make_default_subtle_ui(self):
+        # Per-model default assignment: chips with x + one "Make Default..." menu,
+        # not a repeated dropdown per role.
+        self.assertIn("_mmMakeDefaultHtml", CHAT_MODELS_JS)
+        self.assertIn("mm-make-default-select", CHAT_MODELS_JS)
+        self.assertIn("Make Default…", CHAT_MODELS_JS)
+        self.assertIn("mm-default-chip-x", CHAT_MODELS_JS)
+        self.assertNotIn("${_mmRoleOptionsHtml(m.uuid)}", CHAT_MODELS_JS)
+        css = read(os.path.join(_ROOT, "unpacked", "styles", "tool-models-modal.css"))
+        self.assertIn(".mm-default-chip", css)
+
+    def test_medium_theme_active_chip_legible(self):
+        medium = read(os.path.join(_ROOT, "unpacked", "styles", "theme-medium.css"))
+        self.assertIn("html.theme-medium .mm-provider-item.active .mm-provider-item-name", medium)
+        self.assertIn("html.theme-medium .mm-provider-item.active{color:var(--fg)}", medium)
+
+    def test_provider_chip_button_reset_and_compact_defaults(self):
+        # The "All" chip is a <button>: UA chrome must be reset or it paints dark navy.
+        css = read(os.path.join(_ROOT, "unpacked", "styles", "tool-models-modal.css"))
+        self.assertIn("appearance: none; -webkit-appearance: none;", css)
+        self.assertIn(".mm-pdefaults", css)
+        self.assertIn("mm-pdefaults", CHAT_MODELS_JS)
+        self.assertIn("data-pdefault=\"temperature\"", CHAT_MODELS_JS)
+
 
 if __name__ == "__main__":
     unittest.main()

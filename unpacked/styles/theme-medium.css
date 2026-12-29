@@ -258,6 +258,12 @@ html.theme-medium #prompt-symbol:not(.running) .stop-rect{background:var(--on-ac
 html.theme-medium .sidebar-nav-tab.active{color:var(--fg)}
 html.theme-medium .tree-node.selected{color:var(--fg)}
 html.theme-medium .ac-item.selected .ac-item-title{color:var(--fg)}
+html.theme-medium .mm-provider-item.active{color:var(--fg)}
+html.theme-medium .mm-provider-item.active .mm-provider-item-name,
+html.theme-medium .mm-provider-item.active .mm-provider-item-count,
+html.theme-medium .mm-provider-item.active .mm-provider-edit-btn{color:var(--fg)}
+html.theme-medium .mm-provider-item.active .mm-provider-edit-btn:hover{color:var(--primary-text)}
+html.theme-medium .mm-provider-item.active .mm-provider-item-count{background:rgba(244,239,234,.14)}
 
 /* ---------------------------------------------------------------------------
    5. Toasts. base.css:363-381 puts #1a1b2e ink on a near-white fill and #fff

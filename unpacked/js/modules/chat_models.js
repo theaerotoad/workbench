@@ -255,13 +255,23 @@ function mmNewProvider() {
 }
 
 // --- Model registry UI state (D1) ---
-let _mmUiState = { filterType: 'all', filterProvider: 'all', search: '', editingPi: -1, editingMi: -1, editingProvider: false };
+let _mmUiState = { filterType: 'all', filterProvider: 'all', search: '', editingPi: -1, editingMi: -1, editingProvider: false, rolesOpen: false };
 function _mmRoleOptionsHtml(selectedUuid) {
     const entries = getAllModelEntries();
     return MODEL_ROLES.map(r => {
         const opts = entries.filter(e => r.allowedTypes.includes(e.type)).map(e => `<option value="${escapeHTML(e.uuid)}"${e.uuid === selectedUuid ? ' selected' : ''}>${escapeHTML(e.displayName || e.name)} (${escapeHTML(e.providerName)})</option>`).join('');
         return `<div class="mm-role-row"><label class="s-field-label">${escapeHTML(r.label)}</label><select class="s-input mm-role-select" data-role="${r.key}"><option value="">— Unassigned —</option>${opts}</select></div>`;
     }).join('');
+}
+
+// Subtle per-model default assignment: assigned roles as removable chips, plus
+// one "Make Default…" menu listing only roles this model type is eligible for.
+function _mmMakeDefaultHtml(m) {
+    const assigned = MODEL_ROLES.filter(r => MODEL_DEFAULTS[r.key] && String(MODEL_DEFAULTS[r.key]).toLowerCase() === String(m.uuid || '').toLowerCase());
+    const eligible = MODEL_ROLES.filter(r => r.allowedTypes.includes(m.type || 'llm') && !assigned.some(a => a.key === r.key));
+    const chips = assigned.map(r => `<span class="mm-default-chip">${escapeHTML(r.label)}<button type="button" class="mm-default-chip-x" data-unassign="${r.key}" title="Unset ${escapeHTML(r.label)}"><span class="icon">close</span></button></span>`).join('');
+    const menu = eligible.length ? `<select class="s-input mm-make-default-select"><option value="">Make Default…</option>${eligible.map(r => `<option value="${r.key}">${escapeHTML(r.label)}</option>`).join('')}</select>` : '';
+    return `<div class="mm-defaults-line">${chips}${menu || '<span class="mm-defaults-none">No default roles for this type</span>'}</div>`;
 }
 function _mmRekeySelection(oldProvider, oldName, newProvider, newName) {
     const oldKey = `${oldProvider}::${oldName}`, newKey = `${newProvider}::${newName}`;
@@ -508,6 +518,12 @@ window.renderModelSelectList = renderModelSelectList;
 
 // --- renderModelsModal.js ---
 // Renders both panes; focusField optionally names an input to focus afterward.
+function _mmGoBackToList() {
+    _mmUiState.editingProvider = false;
+    _mmUiState.editingPi = -1;
+    _mmUiState.editingMi = -1;
+    renderModelsModal();
+}
 function renderModelsModal(focusField) {
     const hasProviders = Array.isArray(MODEL_PROVIDERS) && MODEL_PROVIDERS.length > 0;
     if (hasProviders) {
@@ -531,22 +547,28 @@ function renderModelsModal(focusField) {
         });
     }
     mmProviderListEl.innerHTML = !hasProviders
-        ? `<div class="mm-empty" style="padding:18px 8px;">No providers yet</div>`
-        : `<div class="mm-provider-item${_mmUiState.filterProvider === 'all' ? ' active' : ''}" data-filter="all"><span class="mm-provider-item-name">All</span><span class="mm-provider-item-count">${MODEL_PROVIDERS.reduce((n, p) => n + (p.models || []).length, 0)}</span></div>`
+        ? `<span class="mm-empty">No providers yet</span>`
+        : `<button type="button" class="mm-provider-item${_mmUiState.filterProvider === 'all' ? ' active' : ''}" data-filter="all"><span class="mm-provider-item-name">All</span><span class="mm-provider-item-count">${MODEL_PROVIDERS.reduce((n, p) => n + (p.models || []).length, 0)}</span></button>`
         + MODEL_PROVIDERS.map((p, pi) => {
             const modelCount = (p.models || []).length;
             return `
-            <div class="mm-provider-item${_mmUiState.filterProvider === String(pi) ? ' active' : ''}" data-filter="${pi}">
+            <span class="mm-provider-item${_mmUiState.filterProvider === String(pi) ? ' active' : ''}" data-filter="${pi}" role="button" tabindex="0">
                 <span class="mm-provider-item-name">${escapeHTML(p.provider || 'Unnamed provider')}</span>
                 <span class="mm-provider-item-count">${modelCount}</span>
                 <button type="button" class="mm-provider-edit-btn" data-edit-pi="${pi}" title="Edit provider"><span class="icon">settings</span></button>
-            </div>`;
+            </span>`;
         }).join('');
     mmProviderListEl.querySelectorAll('.mm-provider-item').forEach(item => {
+        const openFilter = () => {
+            _mmUiState.filterProvider = item.getAttribute('data-filter');
+            _mmGoBackToList();
+        };
         item.addEventListener('click', (e) => {
             if (e.target.closest('.mm-provider-edit-btn')) return;
-            _mmUiState.filterProvider = item.getAttribute('data-filter');
-            renderModelsModal();
+            openFilter();
+        });
+        item.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openFilter(); }
         });
     });
     mmProviderListEl.querySelectorAll('.mm-provider-edit-btn').forEach(btn => {
@@ -554,7 +576,6 @@ function renderModelsModal(focusField) {
             _mmUiState.editingPi = Number(btn.getAttribute('data-edit-pi'));
             _mmUiState.editingProvider = true;
             _mmUiState.editingMi = -1;
-            modelsModalEl.classList.add('mm-detail-open');
             renderModelsModal();
         });
     });
@@ -586,11 +607,13 @@ function renderModelsModal(focusField) {
             <label class="s-field-label" id="mm-proxy-label" title="Route API requests through the local Python server to bypass CORS">Use Local Proxy</label>
             <button type="button" class="s-switch${p.useProxy ? ' s-switch--on' : ''}" id="mm-proxy-chk" role="switch" aria-checked="${!!p.useProxy}" aria-labelledby="mm-proxy-label"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
         </div>
-        <div class="mm-models-label">Provider defaults (inherit when a model does not set a value)</div>
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Default temperature</label><input type="text" class="s-input" data-pdefault="temperature" placeholder="inherit" value="${pd.temperature != null ? escapeHTML(String(pd.temperature)) : ''}" /></div>
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Default timeout (ms)</label><input type="text" class="s-input" data-pdefault="timeoutMs" placeholder="inherit" value="${pd.timeoutMs != null ? escapeHTML(String(pd.timeoutMs)) : ''}" /></div>
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Default max retries</label><input type="text" class="s-input" data-pdefault="maxRetries" placeholder="inherit" value="${pd.maxRetries != null ? escapeHTML(String(pd.maxRetries)) : ''}" /></div>
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Default max request chars</label><input type="text" class="s-input" data-pdefault="maxRequestChars" placeholder="inherit" value="${pd.maxRequestChars != null ? escapeHTML(String(pd.maxRequestChars)) : ''}" /></div>`;
+        <div class="mm-models-label">Inherit when a model does not set a value</div>
+        <div class="mm-pdefaults">
+            <div class="mm-pdefault"><label class="s-field-label">Temperature</label><input type="text" class="s-input" data-pdefault="temperature" placeholder="inherit" value="${pd.temperature != null ? escapeHTML(String(pd.temperature)) : ''}" /></div>
+            <div class="mm-pdefault"><label class="s-field-label">Timeout (ms)</label><input type="text" class="s-input" data-pdefault="timeoutMs" placeholder="inherit" value="${pd.timeoutMs != null ? escapeHTML(String(pd.timeoutMs)) : ''}" /></div>
+            <div class="mm-pdefault"><label class="s-field-label">Max retries</label><input type="text" class="s-input" data-pdefault="maxRetries" placeholder="inherit" value="${pd.maxRetries != null ? escapeHTML(String(pd.maxRetries)) : ''}" /></div>
+            <div class="mm-pdefault"><label class="s-field-label">Max request chars</label><input type="text" class="s-input" data-pdefault="maxRequestChars" placeholder="inherit" value="${pd.maxRequestChars != null ? escapeHTML(String(pd.maxRequestChars)) : ''}" /></div>
+        </div>`;
         _wireProviderEditor();
         return;
     }
@@ -626,8 +649,8 @@ function renderModelsModal(focusField) {
             <label class="s-field-label">Vision</label>
             <button type="button" class="s-switch${normalizeVisionFlag(mp.vision !== undefined ? mp.vision : m.vision) ? ' s-switch--on' : ''}" id="mm-vision-chk" role="switch" aria-checked="${normalizeVisionFlag(mp.vision !== undefined ? mp.vision : m.vision)}"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
         </div>
-        <div class="mm-models-label">Assign as default for</div>
-        ${_mmRoleOptionsHtml(m.uuid)}`;
+        <div class="mm-models-label">Default assignments</div>
+        ${_mmMakeDefaultHtml(m)}`;
         _wireModelInspector();
         return;
     }
@@ -642,22 +665,35 @@ function renderModelsModal(focusField) {
             if (_mmUiState.filterType !== 'all' && _mmUiState.filterType !== type) return;
             if (q && !`${m.name || ''} ${m.displayName || ''}`.toLowerCase().includes(q)) return;
             const role = getModelRole(m.uuid);
-            rows.push(`<div class="mm-model-row mm-list-row" data-pi="${pi}" data-mi="${mi}">
+            const cw = (m.params && m.params.context_window) || m.context_window || '';
+            const temp = m.params && m.params.temperature != null ? ` · t=${m.params.temperature}` : '';
+            const vis = normalizeVisionFlag((m.params && m.params.vision !== undefined ? m.params.vision : m.vision)) ? ' · Vision' : '';
+            rows.push(`<div class="mm-list-row" data-pi="${pi}" data-mi="${mi}">
                 <span class="mm-type-badge">${type}</span>
-                <span class="mm-model-name-wrap">${escapeHTML(m.displayName || m.name || '(unnamed)')}</span>
-                <span class="mm-model-sub">${escapeHTML(m.name || '')} · ${escapeHTML(p.provider || '')}</span>
-                ${role ? `<span class="mm-role-badge">${role}</span>` : ''}
-                <span class="mm-model-ctx">${escapeHTML(String((m.params && m.params.context_window) || m.context_window || ''))}</span>
+                <span class="mm-list-main">
+                    <span class="mm-list-title">${escapeHTML(m.displayName || m.name || '(unnamed)')}${role ? ` <span class="mm-role-badge">${escapeHTML(role)}</span>` : ''}</span>
+                    <span class="mm-list-sub">${escapeHTML(m.name || '')} · ${escapeHTML(p.provider || '')}</span>
+                </span>
+                <span class="mm-model-ctx">${escapeHTML(String(cw))}${escapeHTML(temp)}${vis}</span>
+                <span class="mm-list-chevron"><span class="icon">chevron_right</span></span>
             </div>`);
         });
     });
     mmDetailEl.innerHTML = `
-        <div class="mm-models-label">Default Roles (${assigned}/${MODEL_ROLES.length} assigned)</div>
-        ${_mmRoleOptionsHtml(null)}
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Search models</label><input type="text" class="s-input mm-search-input" placeholder="Filter by name…" value="${escapeHTML(_mmUiState.search)}" /></div>
-        <div class="mm-filter-row">${typePills}</div>
-        <div class="mm-models-cols"><span class="c-name">Model</span><span class="c-ctx">Context</span><span class="c-rm"></span></div>
-        ${rows.join('') || '<div class="mm-empty" style="padding:8px 0;">No models match the current filters</div>'}
+        <div class="mm-roles-fold">
+            <button type="button" class="mm-roles-toggle" aria-expanded="${_mmUiState.rolesOpen}" aria-controls="mm-roles-body">
+                <span class="icon mm-roles-chevron">${_mmUiState.rolesOpen ? 'expand_more' : 'chevron_right'}</span>
+                <span class="mm-models-label">Default Roles</span>
+                <span class="mm-roles-count">${assigned}/${MODEL_ROLES.length} assigned</span>
+            </button>
+            ${_mmUiState.rolesOpen ? `<div id="mm-roles-body" class="mm-roles-grid">${_mmRoleOptionsHtml(null)}</div>` : ''}
+        </div>
+        <div class="mm-list-toolbar">
+            <input type="text" class="s-input mm-search-input" placeholder="Filter models…" value="${escapeHTML(_mmUiState.search)}" />
+            <div class="mm-filter-row">${typePills}</div>
+        </div>
+        <div class="mm-list-head"><span>Model</span><span class="mm-model-ctx">Context</span><span></span></div>
+        <div class="mm-list">${rows.join('') || '<div class="mm-empty" style="padding:8px 0;">No models match the current filters</div>'}</div>
         <button type="button" class="mm-add-model-btn"><span class="icon">add</span><span>Add Model</span></button>`;
     _wireModelList();
     if (focusField) {
@@ -867,7 +903,7 @@ function _wireProviderEditor() {
     const pi = _mmUiState.editingPi;
     const p = MODEL_PROVIDERS[pi];
     const back = mmDetailEl.querySelector('.mm-back-btn');
-    if (back) back.addEventListener('click', () => { _mmUiState.editingProvider = false; modelsModalEl.classList.remove('mm-detail-open'); renderModelsModal(); });
+    if (back) back.addEventListener('click', _mmGoBackToList);
     mmDetailEl.querySelectorAll('input[data-field]').forEach(inp => {
         inp.addEventListener('change', () => {
             const field = inp.getAttribute('data-field');
@@ -911,7 +947,7 @@ function _wireProviderEditor() {
         (removed[0].models || []).forEach(m => _mmClearSelectionFor(removed[0].provider, m.name));
         Object.keys(MODEL_DEFAULTS).forEach(k => { if (!(removed[0].models || []).some(m => m.uuid === MODEL_DEFAULTS[k])) return; delete MODEL_DEFAULTS[k]; });
         _mmUiState.editingProvider = false;
-        modelsModalEl.classList.remove('mm-detail-open');
+        _mmUiState.editingPi = -1;
         commitModelsChange();
         renderModelsModal();
     });
@@ -920,7 +956,7 @@ function _wireModelInspector() {
     const pi = _mmUiState.editingPi, mi = _mmUiState.editingMi;
     const p = MODEL_PROVIDERS[pi], m = p.models[mi];
     const back = mmDetailEl.querySelector('.mm-back-btn');
-    if (back) back.addEventListener('click', () => { _mmUiState.editingMi = -1; modelsModalEl.classList.remove('mm-detail-open'); renderModelsModal(); });
+    if (back) back.addEventListener('click', _mmGoBackToList);
     const titleInput = mmDetailEl.querySelector('.mm-detail-title-input');
     if (titleInput) titleInput.addEventListener('change', () => { m.displayName = titleInput.value.trim() || undefined; commitModelsChange(); renderModelsModal(); });
     mmDetailEl.querySelectorAll('input[data-field], select[data-field]').forEach(inp => {
@@ -974,12 +1010,12 @@ function _wireModelInspector() {
         m.params = m.params || {}; m.params.vision = isOn; m.vision = isOn;
         commitModelsChange();
     });
-    mmDetailEl.querySelectorAll('.mm-role-select').forEach(sel => {
-        sel.addEventListener('change', () => {
-            if (sel.value === m.uuid) setDefaultModel(sel.getAttribute('data-role'), sel.value);
-            else if (!sel.value) setDefaultModel(sel.getAttribute('data-role'), null);
-            else renderModelsModal();
-        });
+    const makeDefaultSel = mmDetailEl.querySelector('.mm-make-default-select');
+    if (makeDefaultSel) makeDefaultSel.addEventListener('change', () => {
+        if (makeDefaultSel.value) { setDefaultModel(makeDefaultSel.value, m.uuid); renderModelsModal(); }
+    });
+    mmDetailEl.querySelectorAll('.mm-default-chip-x').forEach(btn => {
+        btn.addEventListener('click', () => { setDefaultModel(btn.getAttribute('data-unassign'), null); renderModelsModal(); });
     });
     const searchBtn = mmDetailEl.querySelector('.mm-model-search-btn');
     if (searchBtn) searchBtn.addEventListener('click', (e) => {
@@ -998,16 +1034,25 @@ function _wireModelInspector() {
         _mmClearSelectionFor(p.provider, removedName);
         Object.keys(MODEL_DEFAULTS).forEach(k => { if (MODEL_DEFAULTS[k] === m.uuid) delete MODEL_DEFAULTS[k]; });
         _mmUiState.editingMi = -1;
-        modelsModalEl.classList.remove('mm-detail-open');
         commitModelsChange(); renderModelsModal();
     });
 }
 function _wireModelList() {
+    const rolesToggle = mmDetailEl.querySelector('.mm-roles-toggle');
+    if (rolesToggle) rolesToggle.addEventListener('click', () => { _mmUiState.rolesOpen = !_mmUiState.rolesOpen; renderModelsModal(); });
     mmDetailEl.querySelectorAll('.mm-role-select').forEach(sel => {
         sel.addEventListener('change', () => setDefaultModel(sel.getAttribute('data-role'), sel.value || null));
     });
     const searchInput = mmDetailEl.querySelector('.mm-search-input');
-    if (searchInput) searchInput.addEventListener('input', () => { _mmUiState.search = searchInput.value; renderModelsModal(); });
+    if (searchInput) searchInput.addEventListener('input', () => {
+        // Update state and re-render rows only; never replace the input itself,
+        // so typing does not lose focus or caret position.
+        _mmUiState.search = searchInput.value;
+        const rowsEl = mmDetailEl.querySelector('.mm-filter-row');
+        if (rowsEl) renderModelsModal();
+        const next = mmDetailEl.querySelector('.mm-search-input');
+        if (next && document.activeElement !== next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
+    });
     mmDetailEl.querySelectorAll('.mm-filter-pill').forEach(pill => {
         pill.addEventListener('click', () => { _mmUiState.filterType = pill.getAttribute('data-type'); renderModelsModal(); });
     });
@@ -1016,7 +1061,6 @@ function _wireModelList() {
             _mmUiState.editingPi = Number(row.getAttribute('data-pi'));
             _mmUiState.editingMi = Number(row.getAttribute('data-mi'));
             _mmUiState.editingProvider = false;
-            modelsModalEl.classList.add('mm-detail-open');
             renderModelsModal();
         });
     });
