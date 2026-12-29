@@ -186,14 +186,20 @@ function getConfiguredMaxTurns() {
 
 // Image caps are settings-backed (Settings → Subagents), clamped the same
 // way as the other subagent numeric settings. Read per use so a settings
-// change applies to the next subagent without a reload.
+// change applies to the next subagent without a reload. 0 means unlimited:
+// the getters return Infinity, which slice(0, Infinity) and
+// limitImagesInMessages both treat as "keep everything".
 function getMaxImagesPerCall() {
     const raw = parseInt(window.AppConfig?.get('subagent-max-images-per-call', '4') || '4', 10);
-    return Number.isFinite(raw) ? Math.min(Math.max(raw, 1), 8) : SUBAGENT_MAX_IMAGES_PER_CALL_DEFAULT;
+    if (!Number.isFinite(raw) || raw < 0) return SUBAGENT_MAX_IMAGES_PER_CALL_DEFAULT;
+    if (raw === 0) return Infinity;
+    return Math.min(Math.max(raw, 1), 8);
 }
 function getMaxImagesInContext() {
     const raw = parseInt(window.AppConfig?.get('subagent-max-images-in-context', '6') || '6', 10);
-    return Number.isFinite(raw) ? Math.min(Math.max(raw, 1), 128) : SUBAGENT_MAX_IMAGES_IN_CONTEXT_DEFAULT;
+    if (!Number.isFinite(raw) || raw < 0) return SUBAGENT_MAX_IMAGES_IN_CONTEXT_DEFAULT;
+    if (raw === 0) return Infinity;
+    return Math.min(Math.max(raw, 1), 128);
 }
 
 function getConfiguredTimeoutMs() {
@@ -1219,19 +1225,30 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
         if (images.length === 0 && typeof result.image === 'string' && result.image) {
             images.push({ url: result.image });
         }
-        const cappedImages = images.length ? images.slice(0, getMaxImagesPerCall()) : null;
+        const cap = getMaxImagesPerCall();
+        const cappedImages = images.length ? images.slice(0, cap) : null;
+        // Surface a per-call cap drop in the model-readable output: previously
+        // this was silent, so the subagent saw "Full image … shown below" for
+        // the first N and had no indication the rest were dropped by the cap.
+        let modelOutput = output;
+        if (cappedImages && images.length > cappedImages.length) {
+            const dropped = images.slice(cappedImages.length);
+            const names = dropped.slice(0, 8).map(it => it.label || '(unnamed image)').join(', ');
+            const more = dropped.length > 8 ? ` (+${dropped.length - 8} more)` : '';
+            modelOutput += `\n[note: subagent per-call image cap of ${cap} reached; only the first ${cappedImages.length} of ${images.length} image(s) were sent. Not shown: ${names}${more}. Re-run the tool with fewer images to see the rest.]`;
+        }
 
         window.subagentsUI?.onSubagentToolDone?.(sa, turnGroupEl, runningBoxEl, {
             toolName,
             args,
-            output,
+            output: modelOutput,
             displayHtml: result.displayHtml || null,
             summary: result.summary || (isError ? window.summarizeToolError?.(output) : null),
             isError,
             images: cappedImages
         });
 
-        return { call, output, images: cappedImages };
+        return { call, output: modelOutput, images: cappedImages };
     } catch (err) {
         const errMsg = `ERROR: Tool "${toolName}" failed: ${err?.message || String(err)}`;
         sa.toolCallCount++;

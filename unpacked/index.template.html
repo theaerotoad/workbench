@@ -550,12 +550,12 @@
                                     <p class="s-field-hint">When a long exploration approaches the model's window, older tool results are replaced with short stubs (the newest six stay intact) instead of the run dying with <code>request too large</code>. The report then notes how many results were elided.</p>
                                 </div>
                                 <div class="s-field s-field--row">
-                                    <label class="s-field-label" for="settings-subagent-max-images-per-call">Images per subagent tool call (1-8)</label>
-                                    <input type="number" class="s-input" id="settings-subagent-max-images-per-call" value="4" min="1" max="8">
+                                    <label class="s-field-label" for="settings-subagent-max-images-per-call">Images per subagent tool call (0 = unlimited, 1-8)</label>
+                                    <input type="number" class="s-input" id="settings-subagent-max-images-per-call" value="4" min="0" max="8">
                                 </div>
                                 <div class="s-field s-field--row">
-                                    <label class="s-field-label" for="settings-subagent-max-images-in-context">Images kept in subagent context (1-128)</label>
-                                    <input type="number" class="s-input" id="settings-subagent-max-images-in-context" value="6" min="1" max="128">
+                                    <label class="s-field-label" for="settings-subagent-max-images-in-context">Images kept in subagent context (0 = unlimited, 1-128)</label>
+                                    <input type="number" class="s-input" id="settings-subagent-max-images-in-context" value="6" min="0" max="128">
                                 </div>
                                 <div class="s-field">
                                     <p class="s-field-hint">How many pictures a subagent sees at once. Older images are replaced with a placeholder (the model can re-fetch one with <code>preview_image</code>), so raising this means more visual detail per request — and a bigger request payload, since each image is re-sent as base64 on every turn.</p>

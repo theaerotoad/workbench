@@ -274,7 +274,9 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
             // After an overflow, overflowElideKeep tightens the keep count
             // (see the outer-catch recovery below).
             const retentionOn = AppConfig.get('image-retention-enabled', 'true') === 'true';
-            const configuredKeep = Math.max(1, Math.min(64, parseInt(AppConfig.get('image-retention-keep', '8'), 10) || 8));
+            // 0 = unlimited (no retention trimming); negative/invalid -> 8.
+            const _keepRaw = parseInt(AppConfig.get('image-retention-keep', '8'), 10);
+            const configuredKeep = !Number.isFinite(_keepRaw) || _keepRaw < 0 ? 8 : _keepRaw === 0 ? Infinity : Math.min(Math.max(_keepRaw, 1), 64);
             const keepImages = runGen.overflowElideKeep != null ? runGen.overflowElideKeep : configuredKeep;
             const outgoingMessages = runModelVision && retentionOn
                 ? limitImagesInMessages(runCtx.messages, keepImages, { exact: runGen.overflowElideKeep != null })

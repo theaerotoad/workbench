@@ -205,7 +205,8 @@ function applyConfigToUI() {
             saMaxImagesPerCallEl._hasConfigListener = true;
             saMaxImagesPerCallEl.addEventListener('change', () => {
                 const parsed = parseInt(saMaxImagesPerCallEl.value, 10);
-                const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 8) : 4;
+                // 0 = unlimited; negative / invalid restores the default.
+                const clamped = !Number.isFinite(parsed) || parsed < 0 ? 4 : parsed === 0 ? 0 : Math.min(Math.max(parsed, 1), 8);
                 saMaxImagesPerCallEl.value = String(clamped);
                 AppConfig.set('subagent-max-images-per-call', String(clamped));
             });
@@ -217,7 +218,8 @@ function applyConfigToUI() {
             saMaxImagesInContextEl._hasConfigListener = true;
             saMaxImagesInContextEl.addEventListener('change', () => {
                 const parsed = parseInt(saMaxImagesInContextEl.value, 10);
-                const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 128) : 6;
+                // 0 = unlimited; negative / invalid restores the default.
+                const clamped = !Number.isFinite(parsed) || parsed < 0 ? 6 : parsed === 0 ? 0 : Math.min(Math.max(parsed, 1), 128);
                 saMaxImagesInContextEl.value = String(clamped);
                 AppConfig.set('subagent-max-images-in-context', String(clamped));
             });
