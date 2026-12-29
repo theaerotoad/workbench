@@ -493,7 +493,6 @@ function renderModelDropdown() {
 
     if (typeof _modelSelectState !== 'undefined' && _modelSelectState.visible) renderModelSelectList();
     applyVisionCapabilityToUI();
-    renderEffortDropdown();
 }
 
 // --- Reasoning effort (thinking level) ---
@@ -534,7 +533,6 @@ function setReasoningEffort(value) {
         const wsKey = wsStorageName(rootHandle);
         if (wsKey) window.lsSafeSet(`reasoning_effort_${wsKey}`, value);
     }
-    renderEffortDropdown();
 }
 
 // Wire value for the request body: 'Default' sends nothing, otherwise the lowercase value ('' also means omit).
@@ -618,6 +616,60 @@ function clearRejectedParams(providerName, modelName) { const all = getRejectedP
 
 // Merge resolved model params into a chat request body. Allow-listed wire keys only;
 // stream/stream_options/model/messages/tools/tool_choice are reserved and never set here.
+// Wire value for a thinking level: 'Default'/blank -> '', otherwise lowercase.
+function _effortWireFromValue(v) {
+    if (typeof v !== 'string') return '';
+    const norm = v.trim().toLowerCase();
+    return norm && norm !== 'default' ? norm : '';
+}
+// Display value ('Default' or e.g. 'High'/'Xhigh') for a thinking level.
+function _effortDisplayFromValue(v) {
+    if (typeof v !== 'string' || !v.trim() || v.trim().toLowerCase() === 'default') return 'Default';
+    const norm = v.trim().toLowerCase();
+    return norm.charAt(0).toUpperCase() + norm.slice(1);
+}
+function _clampEffortWire(wire, providerName, modelName) {
+    if (!wire || typeof getSupportedEfforts !== 'function') return wire;
+    const supported = getSupportedEfforts(providerName, modelName);
+    if (Array.isArray(supported) && supported.length) {
+        if (supported.includes(wire)) return wire;
+        return (typeof closestSupportedEffort === 'function' ? closestSupportedEffort(wire, supported) : null) || '';
+    }
+    return wire;
+}
+// Single source of truth for the thinking level sent on the wire.
+// Precedence: explicit per-call override -> per-model resolved
+// params.reasoningEffort (model, then provider defaults) -> legacy
+// localStorage reasoning_effort (transition fallback, only when a
+// provider/model is known) -> omit. Result is clamped by learned caps.
+function resolveReasoningEffortForEntry(entry, explicitEffort) {
+    const providerName = entry ? (entry.providerName || entry.provider || '') : '';
+    const modelName = entry ? (entry.name || entry.model || '') : '';
+    if (typeof explicitEffort === 'string') {
+        const wire = _effortWireFromValue(explicitEffort);
+        if (wire) return _clampEffortWire(wire, providerName, modelName);
+        if (explicitEffort.trim() && explicitEffort.trim().toLowerCase() === 'default') return '';
+    }
+    let resolvedVal = null;
+    if (entry && entry.resolvedParams && entry.resolvedParams.reasoningEffort !== undefined) resolvedVal = entry.resolvedParams.reasoningEffort;
+    else if (entry && typeof resolveModelParams === 'function') { try { resolvedVal = resolveModelParams(entry).reasoningEffort; } catch (_) {} }
+    let wire = _effortWireFromValue(resolvedVal);
+    if (wire) return _clampEffortWire(wire, providerName, modelName);
+    if (resolvedVal !== undefined && resolvedVal !== null && String(resolvedVal).trim() !== '') return '';
+    if ((providerName || modelName) && typeof getReasoningEffort === 'function') {
+        wire = _effortWireFromValue(getReasoningEffort());
+        if (wire) return _clampEffortWire(wire, providerName, modelName);
+    }
+    return '';
+}
+// Display value for getCurrentModelInfo: per-model resolved level, else legacy fallback.
+function _resolveReasoningEffortDisplay(entry) {
+    let v = entry && entry.resolvedParams ? entry.resolvedParams.reasoningEffort : undefined;
+    if (v === undefined && entry && typeof resolveModelParams === 'function') { try { v = resolveModelParams(entry).reasoningEffort; } catch (_) {} }
+    if (typeof v === 'string' && v.trim()) return _effortDisplayFromValue(v);
+    return (typeof getReasoningEffort === 'function') ? getReasoningEffort() : 'Default';
+}
+
 function applyResolvedParamsToBody(body, resolved, opts) {
     opts = opts || {};
     const out = { ...body };
@@ -630,6 +682,16 @@ function applyResolvedParamsToBody(body, resolved, opts) {
     if (resolved.presencePenalty !== undefined && !rejected.has('presence_penalty')) out.presence_penalty = resolved.presencePenalty;
     if (resolved.seed !== undefined && !rejected.has('seed')) out.seed = resolved.seed;
     if (resolved.stopSequences !== undefined && !rejected.has('stop')) out.stop = resolved.stopSequences;
+    // Thinking level: explicit override (opts.explicitEffort) wins, else the
+    // resolved per-model value; legacy global only when provider/model known.
+    if (!rejected.has('reasoning_effort')) {
+        const wire = resolveReasoningEffortForEntry(opts.entry || null, opts.explicitEffort !== undefined ? opts.explicitEffort : undefined);
+        if (wire) out.reasoning_effort = wire;
+        else if (resolved && typeof resolved.reasoningEffort === 'string' && resolved.reasoningEffort.trim() && resolved.reasoningEffort.trim().toLowerCase() !== 'default') {
+            const w2 = _clampEffortWire(_effortWireFromValue(resolved.reasoningEffort), opts.providerName, opts.modelName);
+            if (w2) out.reasoning_effort = w2;
+        }
+    }
     // One max-token key only: explicit maxCompletionTokens wins, else max_tokens.
     if (resolved.maxCompletionTokens !== undefined && !rejected.has('max_completion_tokens')) out.max_completion_tokens = resolved.maxCompletionTokens;
     else if (resolved.maxOutputTokens !== undefined && !rejected.has('max_tokens')) out.max_tokens = resolved.maxOutputTokens;
@@ -640,8 +702,10 @@ function applyResolvedParamsToBody(body, resolved, opts) {
     return out;
 }
 
-function getEffortOptions() {
-    const info = (typeof getCurrentModelInfo === 'function') ? getCurrentModelInfo() : {};
+function getEffortOptions(providerName, modelName) {
+    const info = (providerName !== undefined || modelName !== undefined)
+        ? { providerName: providerName || '', model: modelName || '' }
+        : ((typeof getCurrentModelInfo === 'function') ? getCurrentModelInfo() : {});
     const supported = getSupportedEfforts(info.providerName, info.model);
     const options = REASONING_EFFORTS.map(v => ({
         value: v,
@@ -682,45 +746,23 @@ function handleReasoningEffortError(message, providerName, modelName) {
     const supported = [...new Set(m[1].split(',').map(s => s.trim().toLowerCase()).filter(Boolean))];
     if (!supported.length) return false;
     setSupportedEfforts(providerName, modelName, supported);
-    const current = getReasoningEffort();
-    if (current !== 'Default' && !supported.includes(current.toLowerCase())) {
-        const fallback = closestSupportedEffort(current, supported) || 'Default';
-        setReasoningEffort(fallback);
+    // Retarget: clamp the *stored per-model* level, not a global. Only write
+    // when the model itself has an explicit (unsupported) value; inherited
+    // and legacy-global levels are clamped at send time instead.
+    let fixed = false;
+    const entry = (typeof findModelEntry === 'function') ? findModelEntry(providerName, modelName) : null;
+    if (entry && entry._model && entry._model.params && typeof entry._model.params.reasoningEffort === 'string'
+        && entry._model.params.reasoningEffort.trim() && entry._model.params.reasoningEffort.trim().toLowerCase() !== 'default'
+        && !supported.includes(entry._model.params.reasoningEffort.trim().toLowerCase())) {
+        const fallback = closestSupportedEffort(entry._model.params.reasoningEffort, supported);
+        if (fallback) { entry._model.params.reasoningEffort = _effortDisplayFromValue(fallback); fixed = true; }
+        else delete entry._model.params.reasoningEffort;
+        if (typeof saveModels === 'function') saveModels();
         if (typeof showToast === 'function') {
-            showToast(`Model ${shortenModelName(modelName) || modelName} supports: ${supported.join(', ')} — thinking level set to ${fallback}`, 'info');
+            showToast(`Model ${shortenModelName(modelName) || modelName} supports: ${supported.join(', ')} — thinking level ${fallback ? 'set to ' + _effortDisplayFromValue(fallback) : 'cleared'}`, 'info');
         }
     }
-    renderEffortDropdown();
     return true;
-}
-
-function renderEffortDropdown() {
-    const nameEl = document.getElementById('esb-name');
-    const iconEl = document.getElementById('esb-icon');
-    const btn = document.getElementById('effort-select-btn');
-    if (!nameEl) return;
-    let value = getReasoningEffort();
-    // If the active model is known not to support the current level, revert to the
-    // closest supported one (or Default) so the button always reflects what will be sent.
-    const info = (typeof getCurrentModelInfo === 'function') ? getCurrentModelInfo() : {};
-    const supported = getSupportedEfforts(info.providerName, info.model);
-    if (supported && value !== 'Default' && !supported.includes(value.toLowerCase())) {
-        const fallback = closestSupportedEffort(value, supported) || 'Default';
-        setReasoningEffort(fallback);
-        return; // setReasoningEffort re-renders with the now-valid value
-    }
-    nameEl.textContent = value;
-    // Wide screen: "Default" shows as text, other levels show the lightbulb icon
-    // only. When the pane is compact (mobile-overrides.css / .prompt-narrow) the
-    // CSS forces the icon with !important, overriding the inline display below.
-    if (iconEl) iconEl.style.display = value === 'Default' ? 'none' : '';
-    if (nameEl) nameEl.style.display = value === 'Default' ? '' : 'none';
-    if (btn) {
-        btn.title = value === 'Default'
-            ? 'Thinking level: model default'
-            : `Thinking level: ${value} (sent as reasoning_effort: ${value.toLowerCase()})`;
-    }
-    if (typeof _effortSelectState !== 'undefined' && _effortSelectState.visible) renderEffortSelectList();
 }
 
 function getCurrentModelInfo(sessionId) {
@@ -775,7 +817,7 @@ function getCurrentModelInfo(sessionId) {
             providerName: entry.providerName,
             displayName: entry.displayName || shortenModelName(entry.name),
             resolvedParams: entry.resolvedParams || resolveModelParams(entry),
-            reasoningEffort: getReasoningEffort()
+            reasoningEffort: _resolveReasoningEffortDisplay(entry)
         }
         : {
             url: '',
@@ -786,7 +828,7 @@ function getCurrentModelInfo(sessionId) {
             useProxy: false,
             providerName: '',
             displayName: 'No model',
-            reasoningEffort: getReasoningEffort()
+            reasoningEffort: (typeof getReasoningEffort === 'function') ? getReasoningEffort() : 'Default'
         };
 }
 
@@ -969,7 +1011,6 @@ window.clearSupportedEfforts = clearSupportedEfforts;
 window.getEffortOptions = getEffortOptions;
 window.closestSupportedEffort = closestSupportedEffort;
 window.handleReasoningEffortError = handleReasoningEffortError;
-window.renderEffortDropdown = renderEffortDropdown;
 window.normalizeOrMigrateModelsData = normalizeOrMigrateModelsData;
 window.applyModelRegistry = applyModelRegistry;
 window.adoptModelsFromText = adoptModelsFromText;
@@ -981,6 +1022,8 @@ window.setDefaultModel = setDefaultModel;
 window.getModelRole = getModelRole;
 window.getChatModelEntries = getChatModelEntries;
 window.applyResolvedParamsToBody = applyResolvedParamsToBody;
+window.resolveReasoningEffortForEntry = resolveReasoningEffortForEntry;
+window._effortDisplayFromValue = _effortDisplayFromValue;
 window.getRejectedParams = getRejectedParams;
 window.markParamsRejected = markParamsRejected;
 window.clearRejectedParams = clearRejectedParams;

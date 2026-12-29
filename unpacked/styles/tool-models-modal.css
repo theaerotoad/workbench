@@ -766,3 +766,5 @@ html.theme-light .mm-empty {
     .mm-model-remove-btn .icon { font-size: 20px; }
     .mm-add-model-btn { width: 100%; justify-content: center; padding: 13px; font-size: 13px; min-height: 48px; }
 }
+.mm-effort-supports{font-size:11px;color:var(--dim);padding-top:4px}
+.mm-effort-clear{appearance:none;border:none;background:none;color:var(--primary);cursor:pointer;padding:0;font:inherit}

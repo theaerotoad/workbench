@@ -43,28 +43,6 @@ function _normalizeModelEntry(entry) {
     return { url, model, key, providerName, displayName, useProxy, hasVision, uuid: String(entry.uuid || ''), type: String(entry.type || 'llm'), contextWindow: Number(entry.contextWindow) || 0, params: (entry.params && typeof entry.params === 'object') ? entry.params : {}, resolvedParams: entry.resolvedParams || null, _provider: entry._provider || null, _model: entry._model || null };
 }
 
-function _resolveEffortForModel(requestedEffort, providerName, model) {
-    let wire = '';
-    if (typeof requestedEffort === 'string') {
-        const norm = requestedEffort.trim().toLowerCase();
-        if (norm && norm !== 'default') wire = norm;
-    } else if (typeof window.getReasoningEffortWireValue === 'function') {
-        wire = window.getReasoningEffortWireValue() || '';
-    }
-    if (!wire) return '';
-    if (typeof window.getSupportedEfforts === 'function') {
-        const supported = window.getSupportedEfforts(providerName, model);
-        if (Array.isArray(supported) && supported.length) {
-            if (supported.includes(wire)) return wire;
-            if (typeof window.closestSupportedEffort === 'function') {
-                return window.closestSupportedEffort(wire, supported) || '';
-            }
-            return '';
-        }
-    }
-    return wire;
-}
-
 function _parseSupportedEffortsFromError(message) {
     const m = /supported levels:\s*([a-zA-Z][a-zA-Z]*(?:\s*,\s*[a-zA-Z][a-zA-Z]*)*)/.exec(String(message || ''));
     if (!m) return null;
@@ -103,8 +81,8 @@ async function streamChatCompletion(opts = {}) {
         ? window.sanitizeMessages(messages)
         : messages.slice();
 
-    let wireEffort = _resolveEffortForModel(effort, entry.providerName, entry.model);
     let effortRetried = false;
+    let wireEffort = '';
     let attempt = 0;
 
     while (true) {
@@ -127,13 +105,13 @@ async function streamChatCompletion(opts = {}) {
             requestBody.tools = tools;
             requestBody.tool_choice = 'auto';
         }
-        if (wireEffort) {
-            requestBody.reasoning_effort = wireEffort;
-        }
         if (typeof window.applyResolvedParamsToBody === 'function') {
             const resolved = entry.resolvedParams || (typeof window.resolveModelParams === 'function' ? window.resolveModelParams(entry) : null);
             const rejected = (typeof window.getRejectedParams === 'function') ? (window.getRejectedParams()[`${entry.providerName || ''}::${entry.model || ''}`] || []) : [];
-            if (resolved) Object.assign(requestBody, window.applyResolvedParamsToBody({}, resolved, { rejected }));
+            if (resolved) {
+                Object.assign(requestBody, window.applyResolvedParamsToBody({}, resolved, { rejected, entry, providerName: entry.providerName, modelName: entry.model, explicitEffort: effort }));
+                wireEffort = requestBody.reasoning_effort || '';
+            }
         }
 
         const bodyStr = JSON.stringify(requestBody);
@@ -216,9 +194,8 @@ async function streamChatCompletion(opts = {}) {
                     if (supported && typeof window.setSupportedEfforts === 'function') {
                         try { window.setSupportedEfforts(entry.providerName, entry.model, supported); } catch (_) {}
                     }
-                    wireEffort = (supported && typeof window.closestSupportedEffort === 'function')
-                        ? (window.closestSupportedEffort(wireEffort, supported) || '')
-                        : '';
+                    // Next loop iteration recomputes via applyResolvedParamsToBody,
+                    // which now clamps against the just-learned caps.
                     effortRetried = true;
                     retryable = true;
                 }

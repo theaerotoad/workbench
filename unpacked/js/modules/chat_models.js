@@ -343,89 +343,6 @@ function openModelSelect() {
 window.openModelSelect = openModelSelect;
 // --- AST_EXPORTS_END ---
 
-// --- openEffortSelect.js ---
-function openEffortSelect() {
-    _effortSelectState.visible = true;
-    const { options } = getEffortOptions();
-    const current = (typeof getReasoningEffort === 'function') ? getReasoningEffort() : 'Default';
-    const currentIdx = options.findIndex(o => o.value === current);
-    _effortSelectState.selectedIdx = currentIdx >= 0 ? currentIdx : 0;
-    effortSelectBtn.classList.add('open');
-    effortSelectDropdown.style.display = 'flex';
-    effortSelectOverlay.style.display = 'block';
-    renderEffortSelectList();
-}
-
-// --- AST_EXPORTS_START ---
-window.openEffortSelect = openEffortSelect;
-// --- AST_EXPORTS_END ---
-
-// --- closeEffortSelect.js ---
-function closeEffortSelect() {
-    _effortSelectState.visible = false;
-    effortSelectBtn.classList.remove('open');
-    effortSelectDropdown.style.display = 'none';
-    effortSelectOverlay.style.display = 'none';
-}
-
-// --- AST_EXPORTS_START ---
-window.closeEffortSelect = closeEffortSelect;
-// --- AST_EXPORTS_END ---
-
-// --- renderEffortSelectList.js ---
-function renderEffortSelectList() {
-    const { options, supported } = getEffortOptions();
-    const current = (typeof getReasoningEffort === 'function') ? getReasoningEffort() : 'Default';
-    _effortSelectState.selectedIdx = Math.min(_effortSelectState.selectedIdx, options.length - 1);
-    const rows = options.map((o, i) => {
-        const isCurrent = o.value === current;
-        const isHighlighted = i === _effortSelectState.selectedIdx;
-        const classes = ['esb-item'];
-        if (isHighlighted) classes.push('highlighted');
-        if (isCurrent) classes.push('current');
-        if (!o.available) classes.push('disabled');
-        let title = o.value === 'Default' ? 'Model default — no reasoning_effort sent' : `Sent as reasoning_effort: ${o.value.toLowerCase()}`;
-        if (!o.available) title = `${title} — not supported by this model`;
-        return `<div class="${classes.join(' ')}" data-value="${escapeHTML(o.value)}" data-available="${o.available}" title="${escapeHTML(title)}">
-            <span class="esb-item-name">${escapeHTML(o.value)}</span>
-            <span class="esb-item-check">${isCurrent ? '✓' : ''}</span>
-        </div>`;
-    }).join('');
-    const footer = supported
-        ? `<div class="esb-footer" title="Learned from the model's 'supported levels' error — click to clear">Supports: ${escapeHTML(supported.join(', '))} · clear</div>`
-        : '';
-    effortSelectList.innerHTML = rows + footer;
-    effortSelectList.querySelectorAll('.esb-item').forEach(el => {
-        el.addEventListener('click', () => {
-            if (el.getAttribute('data-available') !== 'true') return;
-            const value = el.getAttribute('data-value');
-            selectEffort(value);
-        });
-    });
-    const footerEl = effortSelectList.querySelector('.esb-footer');
-    if (footerEl) {
-        footerEl.addEventListener('click', () => {
-            const info = getCurrentModelInfo();
-            clearSupportedEfforts(info.providerName, info.model);
-            renderEffortDropdown();
-        });
-    }
-}
-
-// --- AST_EXPORTS_START ---
-window.renderEffortSelectList = renderEffortSelectList;
-// --- AST_EXPORTS_END ---
-
-// --- selectEffort.js ---
-function selectEffort(value) {
-    if (typeof setReasoningEffort === 'function') setReasoningEffort(value);
-    closeEffortSelect();
-}
-
-// --- AST_EXPORTS_START ---
-window.selectEffort = selectEffort;
-// --- AST_EXPORTS_END ---
-
 // --- openModelsModal.js ---
 function openModelsModal(opts = {}) {
     _mmSelectedIdx = 0;
@@ -631,6 +548,7 @@ function renderModelsModal(focusField) {
             <div class="mm-pdefault"><label class="s-field-label">Timeout (ms)</label><input type="text" class="s-input" data-pdefault="timeoutMs" placeholder="inherit" value="${pd.timeoutMs != null ? escapeHTML(String(pd.timeoutMs)) : ''}" /></div>
             <div class="mm-pdefault"><label class="s-field-label">Max retries</label><input type="text" class="s-input" data-pdefault="maxRetries" placeholder="inherit" value="${pd.maxRetries != null ? escapeHTML(String(pd.maxRetries)) : ''}" /></div>
             <div class="mm-pdefault"><label class="s-field-label">Max request chars</label><input type="text" class="s-input" data-pdefault="maxRequestChars" placeholder="inherit" value="${pd.maxRequestChars != null ? escapeHTML(String(pd.maxRequestChars)) : ''}" /></div>
+            <div class="mm-pdefault"><label class="s-field-label">Thinking level</label><select class="s-input" data-pdefault="reasoningEffort">${_mmEffortOptionsHtml(pd.reasoningEffort)}</select></div>
         </div>`;
         _wireProviderEditor();
         return;
@@ -650,7 +568,8 @@ function renderModelsModal(focusField) {
         <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Context window</label><input type="text" class="s-input" data-mparam="context_window" placeholder="inherit" value="${mp.context_window != null ? escapeHTML(String(mp.context_window)) : (m.context_window != null ? escapeHTML(String(m.context_window)) : '')}" /></div>
         <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Temperature</label><input type="text" class="s-input" data-mparam="temperature" placeholder="inherit" value="${mp.temperature != null ? escapeHTML(String(mp.temperature)) : ''}" /></div>
         <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Max output tokens</label><input type="text" class="s-input" data-mparam="maxOutputTokens" placeholder="inherit" value="${mp.maxOutputTokens != null ? escapeHTML(String(mp.maxOutputTokens)) : ''}" /></div>
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Top P</label><input type="text" class="s-input" data-mparam="topP" placeholder="inherit" value="${mp.topP != null ? escapeHTML(String(mp.topP)) : ''}" /></div>` : '';
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Top P</label><input type="text" class="s-input" data-mparam="topP" placeholder="inherit" value="${mp.topP != null ? escapeHTML(String(mp.topP)) : ''}" /></div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Thinking level</label><select class="s-input" data-mparam="reasoningEffort">${_mmEffortOptionsHtml(mp.reasoningEffort, p.provider, m.name)}</select>${_mmEffortSupportsHtml(p.provider, m.name)}</div>` : '';
         const visionRow = showVision ? `
         <div class="mm-row s-field s-field--row">
             <label class="s-field-label">Vision</label>
@@ -926,6 +845,22 @@ function _mmParseNum(v) {
     const n = Number(v);
     return Number.isFinite(n) ? n : undefined;
 }
+function _mmEffortOptionsHtml(current, providerName, modelName) {
+    const { options } = (typeof getEffortOptions === 'function') ? getEffortOptions(providerName, modelName) : { options: (typeof REASONING_EFFORTS !== 'undefined' ? REASONING_EFFORTS.map(v => ({ value: v, available: true })) : [{ value: 'Default', available: true }]) };
+    const cur = typeof current === 'string' && current.trim() ? current.trim() : '';
+    const rows = [`<option value=""${!cur ? ' selected' : ''}>inherit</option>`];
+    options.forEach(o => {
+        rows.push(`<option value="${escapeHTML(o.value)}"${o.value === cur ? ' selected' : ''}${!o.available ? ' disabled' : ''}>${escapeHTML(o.value)}${!o.available ? ' (unsupported)' : ''}</option>`);
+    });
+    if (cur && !options.some(o => o.value === cur)) rows.push(`<option value="${escapeHTML(cur)}" selected>${escapeHTML(cur)}</option>`);
+    return rows.join('');
+}
+function _mmEffortSupportsHtml(providerName, modelName) {
+    const supported = (typeof getSupportedEfforts === 'function') ? getSupportedEfforts(providerName, modelName) : null;
+    if (!supported) return '';
+    return `<div class="mm-effort-supports" title="Learned from the model's 'supported levels' error — click to clear">Supports: ${escapeHTML(supported.join(', '))} · <button type="button" class="mm-effort-clear" data-provider="${escapeHTML(providerName || '')}" data-model="${escapeHTML(modelName || '')}">clear</button></div>`;
+}
+
 function _wireProviderEditor() {
     const pi = _mmUiState.editingPi;
     const p = MODEL_PROVIDERS[pi];
@@ -943,10 +878,15 @@ function _wireProviderEditor() {
             if (field === 'provider') renderModelsModal();
         });
     });
-    mmDetailEl.querySelectorAll('input[data-pdefault]').forEach(inp => {
+    mmDetailEl.querySelectorAll('input[data-pdefault], select[data-pdefault]').forEach(inp => {
         inp.addEventListener('change', () => {
             p.defaults = p.defaults || {};
             const key = inp.getAttribute('data-pdefault');
+            if (key === 'reasoningEffort') {
+                const v = inp.value.trim();
+                if (!v) delete p.defaults[key]; else p.defaults[key] = v;
+                commitModelsChange(); return;
+            }
             const n = _mmParseNum(inp.value.trim());
             if (n === undefined) delete p.defaults[key]; else p.defaults[key] = n;
             commitModelsChange();
@@ -999,7 +939,10 @@ function _wireModelInspector() {
             }
         });
     });
-    mmDetailEl.querySelectorAll('input[data-mparam]').forEach(inp => {
+    mmDetailEl.querySelectorAll('.mm-effort-clear').forEach(btn => {
+        btn.addEventListener('click', () => { clearSupportedEfforts(btn.getAttribute('data-provider'), btn.getAttribute('data-model')); renderModelsModal(); });
+    });
+    mmDetailEl.querySelectorAll('input[data-mparam], select[data-mparam]').forEach(inp => {
         inp.addEventListener('change', () => {
             m.params = m.params || {};
             const key = inp.getAttribute('data-mparam');
@@ -1011,6 +954,8 @@ function _wireModelInspector() {
                     if (!n) { window.showToast?.(`Invalid context window "${raw}" — enter a number, e.g. 512000 or 512k.`, 'error'); return; }
                     m.params.context_window = n; m.context_window = n;
                 }
+            } else if (key === 'reasoningEffort') {
+                if (raw === '') delete m.params[key]; else m.params[key] = raw;
             } else {
                 const n = _mmParseNum(raw);
                 if (n === undefined) delete m.params[key]; else m.params[key] = n;

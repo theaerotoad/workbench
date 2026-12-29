@@ -34,7 +34,7 @@ fetch('../unpacked/js/models.js')
   .then(r => r.text())
   .then(src => {
     const stripped = src.replace(/^import .*$/gm, '').replace(/^export .*$/gm, '');
-    new Function('window', 'localStorage', 'crypto', stripped + '\n;window.__test = { normalizeOrMigrateModelsData, resolveModelParams, applyResolvedParamsToBody, getAllModelEntries, getDefaultModel, setDefaultModel, getModelRole, getChatModelEntries, parseContextWindowValue, normalizeVisionFlag, shortenModelName };')(window, localStorage, crypto);
+    new Function('window', 'localStorage', 'crypto', stripped + '\n;window.__test = { normalizeOrMigrateModelsData, resolveModelParams, applyResolvedParamsToBody, resolveReasoningEffortForEntry, getEffortOptions, setSupportedEfforts, getAllModelEntries, getDefaultModel, setDefaultModel, getModelRole, getChatModelEntries, parseContextWindowValue, normalizeVisionFlag, shortenModelName };')(window, localStorage, crypto);
     const T = window.__test;
     const results = [];
     const check = (name, cond) => results.push((cond ? 'PASS ' : 'FAIL ') + name);
@@ -54,6 +54,27 @@ fetch('../unpacked/js/models.js')
     check('inheritance: explicit false overrides provider true', r.vision === false);
     const body = T.applyResolvedParamsToBody({ model: 'm', messages: [], stream: true }, { temperature: 0.5, maxOutputTokens: 10, extraBody: { stream: false, model: 'evil', extra: 1 } });
     check('applyResolvedParams: stream/model reserved', body.stream === true && body.model === 'm' && body.extra === 1 && body.max_tokens === 10);
+    // Thinking level precedence: explicit > model params > provider defaults > legacy global.
+    localStorage.setItem('reasoning_effort', 'Low');
+    const eModel = { providerName: 'P', name: 'm1', _provider: { defaults: { reasoningEffort: 'High' } }, _model: { params: { reasoningEffort: 'Medium' } } };
+    check('effort: model params win', T.resolveReasoningEffortForEntry(eModel) === 'medium');
+    check('effort: explicit wins', T.resolveReasoningEffortForEntry(eModel, 'Off') === 'off');
+    check('effort: explicit Default omits', T.resolveReasoningEffortForEntry(eModel, 'Default') === '');
+    const eProv = { providerName: 'P', name: 'm2', _provider: { defaults: { reasoningEffort: 'High' } }, _model: { params: {} } };
+    check('effort: provider default inherited', T.resolveReasoningEffortForEntry(eProv) === 'high');
+    const eBlank = { providerName: 'P', name: 'm3', _provider: { defaults: {} }, _model: { params: {} } };
+    check('effort: legacy global fallback', T.resolveReasoningEffortForEntry(eBlank) === 'low');
+    localStorage.removeItem('reasoning_effort');
+    check('effort: omit when unset', T.resolveReasoningEffortForEntry(eBlank) === '');
+    T.setSupportedEfforts('P', 'm1', ['low', 'medium']);
+    check('effort: clamped by learned caps', T.resolveReasoningEffortForEntry(eModel, 'Max') === 'medium');
+    check('effort: getEffortOptions parameterized disables unsupported', T.getEffortOptions('P', 'm1').options.find(o => o.value === 'High').available === false);
+    const eBody = T.applyResolvedParamsToBody({}, { reasoningEffort: 'High' }, { providerName: 'P', modelName: 'm1' });
+    check('effort: applyResolvedParamsToBody emits clamped reasoning_effort', eBody.reasoning_effort === 'medium');
+    const eBodyDef = T.applyResolvedParamsToBody({}, { reasoningEffort: 'Default' });
+    check('effort: Default emits nothing', !('reasoning_effort' in eBodyDef));
+    const eBodyRej = T.applyResolvedParamsToBody({}, { reasoningEffort: 'High' }, { rejected: ['reasoning_effort'] });
+    check('effort: rejected key emits nothing', !('reasoning_effort' in eBodyRej));
     document.getElementById('out').textContent = results.join('\n') + '\n' + results.filter(x => x.startsWith('FAIL')).length + ' failures';
   })
   .catch(e => { document.getElementById('out').textContent = 'HARNESS ERROR: ' + e.message; });

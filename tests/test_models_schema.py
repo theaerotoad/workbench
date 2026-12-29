@@ -106,6 +106,52 @@ class TestParamResolution(unittest.TestCase):
         self.assertIn("applyResolvedParamsToBody({}, runResolvedParams", TASK_RUNNER_JS)
 
 
+class TestThinkingLevelPerModel(unittest.TestCase):
+    def test_resolve_reasoning_effort_for_entry(self):
+        self.assertIn("function resolveReasoningEffortForEntry(entry, explicitEffort)", MODELS_JS)
+        self.assertIn("window.resolveReasoningEffortForEntry", MODELS_JS)
+        self.assertIn("reasoningEffort: _pickParam(mp, pd, 'reasoningEffort')", MODELS_JS)
+
+    def test_apply_resolved_params_emits_reasoning_effort(self):
+        start = MODELS_JS.index("function applyResolvedParamsToBody")
+        body = MODELS_JS[start:MODELS_JS.index("function getEffortOptions", start)]
+        self.assertIn("resolveReasoningEffortForEntry", body)
+        self.assertIn("out.reasoning_effort", body)
+        self.assertIn("rejected.has('reasoning_effort')", body)
+
+    def test_get_effort_options_parameterized(self):
+        self.assertIn("function getEffortOptions(providerName, modelName)", MODELS_JS)
+
+    def test_error_self_heal_retargets_per_model(self):
+        start = MODELS_JS.index("function handleReasoningEffortError")
+        body = MODELS_JS[start:MODELS_JS.index("function getCurrentModelInfo", start)]
+        self.assertIn("entry._model.params.reasoningEffort", body)
+        self.assertNotIn("renderEffortDropdown", body)
+        self.assertNotIn("setReasoningEffort(", body)
+
+    def test_prompt_bar_control_removed(self):
+        template = read(os.path.join(_ROOT, "unpacked", "index.template.html"))
+        self.assertNotIn('id="effort-group"', template)
+        self.assertNotIn("renderEffortDropdown", MODELS_JS)
+        self.assertNotIn("openEffortSelect", CHAT_MODELS_JS)
+        self.assertNotIn("effortSelectBtn", read(JS("dom.js")))
+        self.assertNotIn("_effortSelectState", read(JS("state_manager.js")))
+        self.assertNotIn("effort-select", read(os.path.join(_ROOT, "unpacked", "styles", "prompt.css")))
+
+    def test_inspector_and_provider_thinking_selects(self):
+        self.assertIn('data-mparam="reasoningEffort"', CHAT_MODELS_JS)
+        self.assertIn('data-pdefault="reasoningEffort"', CHAT_MODELS_JS)
+        self.assertIn("_mmEffortOptionsHtml", CHAT_MODELS_JS)
+        self.assertIn("mm-effort-clear", CHAT_MODELS_JS)
+
+    def test_request_paths_use_shared_resolution(self):
+        self.assertNotIn("getReasoningEffortWireValue()", TASK_RUNNER_JS)
+        self.assertIn("applyResolvedParamsToBody({}, runResolvedParams", TASK_RUNNER_JS)
+        llm = read(JS("modules", "llm_client.js"))
+        self.assertNotIn("_resolveEffortForModel", llm)
+        self.assertIn("explicitEffort: effort", llm)
+
+
 class TestGatewayAndSecrets(unittest.TestCase):
     def test_fs_core_accepts_v2_and_unique_uuids(self):
         self.assertIn("window.normalizeOrMigrateModelsData", FS_CORE_JS)

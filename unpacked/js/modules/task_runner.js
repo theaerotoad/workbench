@@ -312,12 +312,9 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                 stream: true,
                 stream_options: { include_usage: true }
             };
-            // Thinking level: 'Default' (or empty) sends nothing; otherwise the lowercase value.
-            const wireEffort = typeof getReasoningEffortWireValue === 'function' ? getReasoningEffortWireValue() : '';
-            if (wireEffort) requestBody.reasoning_effort = wireEffort;
             if (typeof applyResolvedParamsToBody === 'function' && runResolvedParams) {
                 const rejected = (typeof getRejectedParams === 'function') ? (getRejectedParams()[`${providerName || ''}::${model || ''}`] || []) : [];
-                Object.assign(requestBody, applyResolvedParamsToBody({}, runResolvedParams, { rejected }));
+                Object.assign(requestBody, applyResolvedParamsToBody({}, runResolvedParams, { rejected, providerName, modelName: model, entry: { providerName, name: model, resolvedParams: runResolvedParams } }));
             }
             const bodyStr = JSON.stringify(requestBody);
             const session = state.sessions[runSessionId];
