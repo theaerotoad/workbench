@@ -332,6 +332,8 @@ class TestToolApiWrapper(unittest.TestCase):
             "listModels", "callModel", "httpPost", "officeStatus", "listFiles",
             "getSetting", "getToolSetting", "validateDisplayHtml", "showUI",
             "setHeaderMsg", "gitStore",
+            # Role name / model UUID, not workspace paths.
+            "getDefaultModel", "getModelParams",
         }
         slots_src = slice_between(CONSTANTS, "const TOOL_PATH_ARG_SLOTS = {", "};", "slots", include_end=True)
         listed = set(re.findall(r"([A-Za-z_$][A-Za-z0-9_$]*):\s*\[", slots_src))

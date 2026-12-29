@@ -16,7 +16,7 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
     }
     const runSessionId = sessionId || state.activeSessionId;
     if (typeof ensureModelAndUISynced === 'function') ensureModelAndUISynced(runSessionId);
-    let { url: apiUrl, model, key: apiKey, vision: runModelVision, useProxy, providerName } = getCurrentModelInfo(runSessionId);
+    let { url: apiUrl, model, key: apiKey, vision: runModelVision, useProxy, providerName, resolvedParams: runResolvedParams } = getCurrentModelInfo(runSessionId);
     const runCtx = sessionCtx(runSessionId);
     const runGen = getGenState(runSessionId);
     const isRunLive = () => runSessionId === state.activeSessionId;
@@ -315,6 +315,10 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
             // Thinking level: 'Default' (or empty) sends nothing; otherwise the lowercase value.
             const wireEffort = typeof getReasoningEffortWireValue === 'function' ? getReasoningEffortWireValue() : '';
             if (wireEffort) requestBody.reasoning_effort = wireEffort;
+            if (typeof applyResolvedParamsToBody === 'function' && runResolvedParams) {
+                const rejected = (typeof getRejectedParams === 'function') ? (getRejectedParams()[`${providerName || ''}::${model || ''}`] || []) : [];
+                Object.assign(requestBody, applyResolvedParamsToBody({}, runResolvedParams, { rejected }));
+            }
             const bodyStr = JSON.stringify(requestBody);
             const session = state.sessions[runSessionId];
             if (session) session.lastRequestChars = bodyStr.length;
@@ -358,6 +362,12 @@ async function runTask(task, msgId, imageUrls, sessionId, opts = {}) {
                     let fixed = false;
                     try { fixed = !!handleReasoningEffortError(errMsg, providerName, model); } catch (_) {}
                     if (fixed && !runGen.effortRetried) { runGen.effortRetried = true; retryable = true; }
+                }
+                if (resp.status === 400 && !runGen.paramRetried && /temperature|top_p|frequency_penalty|presence_penalty|max_tokens|max_completion_tokens|stop|seed/i.test(detail || '')) {
+                    try {
+                        const keys = ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty', 'stop', 'seed', 'max_tokens', 'max_completion_tokens'].filter(k => k in requestBody);
+                        if (keys.length) { markParamsRejected(providerName, model, keys); runGen.paramRetried = true; retryable = true; }
+                    } catch (_) {}
                 }
                 const httpErr = tagErr(new Error(errMsg), retryable, resp.status);
                 // Provider-side overflow (context-length / 413) is recoverable:

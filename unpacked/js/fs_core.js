@@ -392,6 +392,28 @@ export async function writeAgentFileToDisk(filePath, content) {
  }
 }
 
+// Awaited, reporting variant for migration writes: returns true only on a real disk write.
+export async function writeAgentFileToDiskAsync(filePath, content) {
+ if (window.isWorkspaceReadOnly?.()) return false;
+ if (!window.rootHandle) return false;
+ if (window.rootHandle.isWebDAV && window.AppConfig.get('webdav-sync-agent') !== 'true') return false;
+ try {
+  await fs.ensureParentDirs(filePath, { track: false });
+  await window.rawWrite(filePath, content);
+  if (window.registry) {
+   window.registry.files[filePath] = content;
+   if (!window.registry.meta[filePath]) {
+    window.registry.meta[filePath] = { kind: 'file', size: content.length, isBinary: false, virtual: true };
+   }
+  }
+  return true;
+ } catch(e) {
+  console.warn('Failed to sync agent file to disk:', filePath, e);
+  return false;
+ }
+}
+window.writeAgentFileToDiskAsync = writeAgentFileToDiskAsync;
+
 export async function writeDisk(filePath, content, opts) {
     const isFromLLMTool = !!(opts && opts.fromLLMTool);
     const sessionId = (opts && opts.sessionId) || state.activeSessionId;
@@ -459,42 +481,33 @@ export async function writeDisk(filePath, content, opts) {
         let parsed;
         try {
             parsed = JSON.parse(content);
-            if (!Array.isArray(parsed)) {
-                throw new Error('must be a JSON array of providers');
-            }
+            const norm = window.normalizeOrMigrateModelsData ? window.normalizeOrMigrateModelsData(parsed, 'write') : null;
+            if (!norm) throw new Error('must be a v1 array or v2 envelope {version, providers, defaults}');
             const requiredProviderFields = ['provider', 'url', 'models'];
             const requiredModelFields = ['name'];
             const providerIds = new Set();
-            parsed.forEach((p, pi) => {
+            const modelUuids = new Set();
+            norm.providers.forEach((p, pi) => {
                 const missing = requiredProviderFields.filter(f => !p[f]);
-                if (missing.length > 0) {
-                    throw new Error(`Provider at index ${pi} is missing required field(s): ${missing.join(', ')}`);
-                }
-                if (!Array.isArray(p.models) || p.models.length === 0) {
-                    throw new Error(`Provider "${p.provider}" must have a non-empty "models" array`);
-                }
+                if (missing.length > 0) throw new Error(`Provider at index ${pi} is missing required field(s): ${missing.join(', ')}`);
+                if (!Array.isArray(p.models) || p.models.length === 0) throw new Error(`Provider "${p.provider}" must have a non-empty "models" array`);
                 const pid = p.id || p.provider;
-                if (providerIds.has(pid)) {
-                    throw new Error(`Duplicate provider id/name: ${pid}`);
-                }
+                if (providerIds.has(pid)) throw new Error(`Duplicate provider id/name: ${pid}`);
                 providerIds.add(pid);
                 const modelIds = new Set();
                 p.models.forEach((m, mi) => {
                     const missingM = requiredModelFields.filter(f => !m[f]);
-                    if (missingM.length > 0) {
-                        throw new Error(`Model at index ${mi} in provider "${p.provider}" is missing required field(s): ${missingM.join(', ')}`);
-                    }
+                    if (missingM.length > 0) throw new Error(`Model at index ${mi} in provider "${p.provider}" is missing required field(s): ${missingM.join(', ')}`);
                     const mid = m.id || m.name;
-                    if (modelIds.has(mid)) {
-                        throw new Error(`Duplicate model "${mid}" within provider "${p.provider}"`);
-                    }
+                    if (modelIds.has(mid)) throw new Error(`Duplicate model "${mid}" within provider "${p.provider}"`);
                     modelIds.add(mid);
+                    if (m.uuid) { if (modelUuids.has(m.uuid.toLowerCase())) throw new Error(`Duplicate model uuid: ${m.uuid}`); modelUuids.add(m.uuid.toLowerCase()); }
                 });
             });
-            window.MODEL_PROVIDERS = parsed;
+            window.applyModelRegistry(norm.providers, norm.defaults);
         } catch(e) {
             window.print(`<span class="red">[models] Invalid JSON, not saved: ${window.escapeHTML(e.message)}</span>`);
-            return { output: `ERROR: ${window.MODELS_FILE} must be an array of providers, each with {provider, url, models: [{name, context_window, vision}]}. ${e.message}` };
+            return { output: `ERROR: ${window.MODELS_FILE} must be a v2 envelope {version: 2, providers: [{id, provider, url, models: [{name, uuid, type, params}]}], defaults}, or a legacy v1 array. ${e.message}` };
         }
         window.saveModels();
         window.registerModelsVirtualFile();

@@ -51,6 +51,7 @@ const TOOL_META = {
             "key": "decisionModel",
             "label": "Decision Model",
             "type": "model",
+            "defaultRole": "type1",
             "default": "",
             "description": "Pick a decision model from your models.json providers (it must be a decision model such as Kev-4B, Julia-1, Laya, lev or OpenJev). Ion connects to it for this tool; the tool never sees its URL or API key."
         },
@@ -158,7 +159,10 @@ async function handler(args, api) {
     };
 
     // The setting holds an opaque model UUID. Ion does the connecting; no URL or key is visible here.
-    const modelId = String(await getSetting('decisionModel', '')).trim();
+    let modelId = String(await getSetting('decisionModel', '')).trim();
+    if (!modelId && typeof api?.getDefaultModel === 'function') {
+        try { const d = await api.getDefaultModel('type1'); if (d && (d.id || d.uuid)) modelId = d.id || d.uuid; } catch (_) {}
+    }
     if (!modelId) {
         return 'ERROR: no decision model selected. Pick one in the tool settings (Settings > Tools > auto_option > Decision Model), or ask the user with show_options instead.';
     }
@@ -168,7 +172,9 @@ async function handler(args, api) {
 
     const timeoutNum = Number(await getSetting('timeoutMs', 15000));
     const TIMEOUT_MS = Number.isFinite(timeoutNum) && timeoutNum > 0 ? timeoutNum : 15000;
-    const cutoffSetting = Number(await getSetting('minConfidence', 0));
+    let decisionParams = {};
+    if (typeof api?.getModelParams === 'function') { try { const mp = await api.getModelParams(modelId); if (mp && mp.params) decisionParams = mp.params; } catch (_) {} }
+    const cutoffSetting = Number(await getSetting('minConfidence', (typeof decisionParams.minConfidence === 'number' ? decisionParams.minConfidence : 0)));
     let cutoff = Number.isFinite(cutoffSetting) ? cutoffSetting : 0;
     if (typeof args.minConfidence === 'number' && Number.isFinite(args.minConfidence)) cutoff = args.minConfidence;
     cutoff = Math.max(0, Math.min(1, cutoff));

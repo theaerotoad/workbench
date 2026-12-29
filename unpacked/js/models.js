@@ -1,41 +1,131 @@
 function seedDefaultModels() {
-    // Flat array of providers (url/key + models). A model's `name` is its API id; `vision: true` enables image input and vision-only tools.
+    // Returns v2 providers (array). A model's `name` is its API id; `vision: true` enables image input and vision-only tools.
+    // Runtime MODEL_PROVIDERS stays an array; the v2 envelope ({version, providers, defaults})
+    // is only the persisted form (see modelsFileContent / normalizeOrMigrateModelsData).
     return [
         {
+            id: newModelUuid(),
             provider: "Llama.cpp (local:8888)",
             url: "http://127.0.0.1:8888/v1",
             key: "",
+            useProxy: false,
+            defaults: {},
             models: [
-                { name: "llama", context_window: DEFAULT_CONTEXT_WINDOW }
+                { name: "llama", uuid: newModelUuid(), type: 'llm', context_window: DEFAULT_CONTEXT_WINDOW, vision: false, params: { context_window: DEFAULT_CONTEXT_WINDOW, vision: false } }
             ]
         },
         {
+            id: newModelUuid(),
             provider: "LM Studio (local:1234)",
             url: "http://127.0.0.1:1234/v1",
             key: "",
+            useProxy: false,
+            defaults: {},
             models: [
-                { name: "local-model", context_window: DEFAULT_CONTEXT_WINDOW }
+                { name: "local-model", uuid: newModelUuid(), type: 'llm', context_window: DEFAULT_CONTEXT_WINDOW, vision: false, params: { context_window: DEFAULT_CONTEXT_WINDOW, vision: false } }
             ]
         },
     ];
 }
 
-// Pretty-prints providers with one compact line per model.
-function modelsFileContent() {
+function _modelsEnvelope(providers, defaults) {
+    return { version: MODELS_SCHEMA_VERSION, providers: Array.isArray(providers) ? providers : [], defaults: (defaults && typeof defaults === 'object' && !Array.isArray(defaults)) ? defaults : {} };
+}
+
+function _modelsLsKeyForSource(source) {
+    if (typeof source === 'string' && source.startsWith('workspace-ls:')) return `models_${source.slice('workspace-ls:'.length)}`;
+    return 'models_json';
+}
+
+// Raw (pre-fallback) stored selection key for a source; never uses the entries[0] fallback.
+function _rawStoredSelectionKey(source) {
+    try {
+        if (typeof source === 'string' && source.startsWith('workspace-ls:')) {
+            const v = localStorage.getItem(`selected_model_${source.slice('workspace-ls:'.length)}`);
+            if (v) return v;
+        }
+        return localStorage.getItem('selected_model');
+    } catch (_) { return null; }
+}
+
+// Pure normalizer: v1 bare array -> v2 providers/defaults; v2 -> normalized.
+// Returns {providers, defaults, changed, fromVersion} or null when unrecognizable.
+// Never mutates its input. `source` is only used to infer defaults.primary from the raw stored selection.
+function normalizeOrMigrateModelsData(raw, source) {
+    const isV2 = raw && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray(raw.providers);
+    if (isV2 && raw.version !== MODELS_SCHEMA_VERSION && raw.version !== undefined) return null;
+    const fromVersion = Array.isArray(raw) ? 1 : (isV2 ? 2 : null);
+    if (!fromVersion) return null;
+    const rawProviders = Array.isArray(raw) ? raw : raw.providers;
+    const rawDefaults = (isV2 && raw.defaults && typeof raw.defaults === 'object' && !Array.isArray(raw.defaults)) ? raw.defaults : {};
+    // Structural validation (mirrors isValidProvidersShape, plus url for v1 parity with fs_core).
+    if (!rawProviders.every(p => p && typeof p === 'object' && typeof p.provider === 'string' && Array.isArray(p.models) && p.models.every(m => m && typeof m === 'object' && typeof m.name === 'string'))) return null;
+    let changed = fromVersion === 1;
+    const seenUuids = new Set();
+    const providers = rawProviders.map(p => {
+        const np = { ...p };
+        if (typeof np.id !== 'string' || !MODEL_UUID_RE.test(np.id)) { np.id = newModelUuid(); changed = true; }
+        if (!np.defaults || typeof np.defaults !== 'object' || Array.isArray(np.defaults)) { np.defaults = {}; changed = true; }
+        else np.defaults = { ...np.defaults };
+        np.models = (p.models || []).map(m => {
+            const nm = { ...m };
+            if (typeof nm.uuid !== 'string' || !MODEL_UUID_RE.test(nm.uuid) || seenUuids.has(nm.uuid.toLowerCase())) {
+                nm.uuid = newModelUuid(); changed = true;
+            }
+            seenUuids.add(nm.uuid.toLowerCase());
+            if (!MODEL_TYPES.includes(nm.type)) { nm.type = 'llm'; changed = true; }
+            if (!nm.params || typeof nm.params !== 'object' || Array.isArray(nm.params)) { nm.params = {}; changed = true; }
+            else nm.params = { ...nm.params };
+            if (nm.params.context_window === undefined && nm.context_window !== undefined) { nm.params.context_window = nm.context_window; changed = true; }
+            if (nm.params.vision === undefined && nm.vision !== undefined) { nm.params.vision = nm.vision; changed = true; }
+            return nm;
+        });
+        return np;
+    });
+    const defaults = { ...rawDefaults };
+    const validUuids = new Set();
+    providers.forEach(p => (p.models || []).forEach(m => validUuids.add(m.uuid.toLowerCase())));
+    Object.keys(defaults).forEach(k => {
+        if (typeof defaults[k] !== 'string' || !validUuids.has(defaults[k].toLowerCase())) { delete defaults[k]; changed = true; }
+    });
+    if (fromVersion === 1 && !defaults.primary) {
+        const stored = _rawStoredSelectionKey(source);
+        if (stored && stored.includes('::')) {
+            const [pn, mn] = [stored.slice(0, stored.indexOf('::')), stored.slice(stored.indexOf('::') + 2)];
+            const found = providers.some(p => p.provider === pn && (p.models || []).some(m => m.name === mn && m.type === 'llm'));
+            if (found) {
+                const hit = providers.find(p => p.provider === pn).models.find(m => m.name === mn);
+                defaults.primary = hit.uuid;
+            }
+        }
+    }
+    return { providers, defaults, changed, fromVersion };
+}
+
+// Awaited one-time v1 backup into localStorage (never synced, never overwritten).
+// Returns true on success or when a backup already exists; false when it could not be written.
+async function stashModelsV1Backup(rawText) {
+    try {
+        if (localStorage.getItem('models_json_v1_backup')) return true;
+        window.lsSafeSet('models_json_v1_backup', String(rawText));
+        return !!localStorage.getItem('models_json_v1_backup');
+    } catch (_) { return false; }
+}
+
+// Serializes the v2 envelope ({version, providers, defaults}) with one compact line per model.
+function modelsFileContent(providers, defaults) {
+    const env = _modelsEnvelope(providers === undefined ? MODEL_PROVIDERS : providers, defaults === undefined ? MODEL_DEFAULTS : defaults);
     const indentProvider = '  ';
     const indentModel = '    ';
     const indentModelBody = '      ';
-
     const compactModel = (m) => '{' + Object.keys(m).map(k => `${JSON.stringify(k)}: ${JSON.stringify(m[k])}`).join(', ') + '}';
-
-    const providerLines = MODEL_PROVIDERS.map(p => {
+    const providerLines = env.providers.map(p => {
         const modelLines = (p.models || []).map(m => indentModelBody + compactModel(m)).join(',\n');
         const otherKeys = Object.keys(p).filter(k => k !== 'models');
         const headerLines = otherKeys.map(k => `${indentModel}${JSON.stringify(k)}: ${JSON.stringify(p[k])}`).join(',\n');
         return `${indentProvider}{\n${headerLines},\n${indentModel}"models": [\n${modelLines}\n${indentModel}]\n${indentProvider}}`;
     }).join(',\n');
-
-    return `[\n${providerLines}\n]\n`;
+    return `{\n  "version": ${env.version},\n  "providers": [\n${providerLines}\n  ],\n  "defaults": ${JSON.stringify(env.defaults, null, 2).replace(/^/gm, '  ')}\n}\n`;
 }
 
 function registerModelsVirtualFile() {
@@ -54,55 +144,105 @@ function newModelUuid() {
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-// Assigns a UUID to every model that lacks a valid, unique one. Returns true if anything changed.
+// Assigns a UUID to every model/provider that lacks a valid, unique one. Returns true if anything changed.
 function ensureModelUuids() {
     if (!Array.isArray(MODEL_PROVIDERS)) return false;
     const seen = new Set();
     let changed = false;
-    MODEL_PROVIDERS.forEach(p => (p.models || []).forEach(m => {
-        let id = (typeof m.uuid === 'string' && MODEL_UUID_RE.test(m.uuid)) ? m.uuid.toLowerCase() : '';
-        if (!id || seen.has(id)) id = newModelUuid();
-        if (m.uuid !== id) { m.uuid = id; changed = true; }
-        seen.add(id);
-    }));
+    MODEL_PROVIDERS.forEach(p => {
+        if (typeof p.id !== 'string' || !MODEL_UUID_RE.test(p.id)) { p.id = newModelUuid(); changed = true; }
+        (p.models || []).forEach(m => {
+            let id = (typeof m.uuid === 'string' && MODEL_UUID_RE.test(m.uuid)) ? m.uuid.toLowerCase() : '';
+            if (!id || seen.has(id)) id = newModelUuid();
+            if (m.uuid !== id) { m.uuid = id; changed = true; }
+            seen.add(id);
+        });
+    });
     return changed;
 }
 
-function reloadModelsFromStorage() {
-    let raw = null;
+// Single registry setter: sets lexical + window globals together, refreshes derived UI.
+// Never writes storage; persistence is explicit (persistModelsToSource / saveModels).
+function applyModelRegistry(providers, defaults) {
+    const norm = normalizeOrMigrateModelsData({ version: MODELS_SCHEMA_VERSION, providers, defaults }, 'global-ls');
+    if (!norm) return false;
+    MODEL_PROVIDERS = norm.providers;
+    MODEL_DEFAULTS = norm.defaults;
+    window.MODEL_PROVIDERS = MODEL_PROVIDERS;
+    window.MODEL_DEFAULTS = MODEL_DEFAULTS;
+    registerModelsVirtualFile();
+    if (typeof renderModelDropdown === 'function') renderModelDropdown();
+    return true;
+}
+
+// Persist the current registry to one source only. Returns false if the source is unwritable.
+function persistModelsToSource(source) {
+    ensureModelUuids();
+    const text = JSON.stringify(_modelsEnvelope(MODEL_PROVIDERS, MODEL_DEFAULTS));
+    if (source === 'disk') {
+        return writeAgentFileToDiskAsync ? writeAgentFileToDiskAsync(MODELS_FILE, modelsFileContent()) : Promise.resolve(false);
+    }
+    const key = _modelsLsKeyForSource(source);
+    window.lsSafeSet(key, text);
+    return Promise.resolve(!!localStorage.getItem(key));
+}
+
+// Adopt raw text from a source: normalize/migrate, apply, and persist back only to that source
+// when changed. On v1 migration, stash an awaited LS backup first; abort the source write on failure.
+async function adoptModelsFromText(rawText, source) {
+    let parsed;
+    try { parsed = JSON.parse(rawText); } catch (_) { return null; }
+    const norm = normalizeOrMigrateModelsData(parsed, source);
+    if (!norm) return null;
+    if (norm.fromVersion === 1 && !(await stashModelsV1Backup(rawText))) return null;
+    applyModelRegistry(norm.providers, norm.defaults);
+    if (norm.changed) {
+        if (source === 'disk') {
+            if (typeof writeAgentFileToDiskAsync === 'function' && !(await writeAgentFileToDiskAsync(MODELS_FILE, modelsFileContent()))) return null;
+        } else {
+            window.lsSafeSet(_modelsLsKeyForSource(source), JSON.stringify(_modelsEnvelope(MODEL_PROVIDERS, MODEL_DEFAULTS)));
+        }
+    }
+    return norm;
+}
+
+async function reloadModelsFromStorage() {
+    let raw = null, source = 'global-ls';
     if (typeof rootHandle !== 'undefined' && rootHandle && rootHandle.isWebDAV && typeof wsStorageName === 'function') {
         const wsKey = wsStorageName(rootHandle);
-        if (wsKey) raw = localStorage.getItem(`models_${wsKey}`);
+        if (wsKey && localStorage.getItem(`models_${wsKey}`)) { raw = localStorage.getItem(`models_${wsKey}`); source = `workspace-ls:${wsKey}`; }
     }
     if (!raw) raw = localStorage.getItem('models_json');
-    if (raw) {
-        try {
-            const parsed = JSON.parse(raw);
-            if (isValidProvidersShape(parsed)) {
-                MODEL_PROVIDERS = parsed;
-                window.MODEL_PROVIDERS = parsed;
-                ensureModelUuids();
-            }
-        } catch (e) {}
-    }
+    if (raw) await adoptModelsFromText(raw, source);
     registerModelsVirtualFile();
     renderModelDropdown();
 }
 
 function saveModels() {
+    // Stale-tab guard: re-adopt a newer stored revision before overwriting it.
+    try {
+        const storedRev = parseInt(localStorage.getItem('models_revision') || '0', 10) || 0;
+        if (window._modelsRevision !== undefined && storedRev > (window._modelsRevision || 0)) {
+            const stored = localStorage.getItem('models_json');
+            if (stored) { const n = normalizeOrMigrateModelsData(JSON.parse(stored), 'global-ls'); if (n) { MODEL_PROVIDERS = n.providers; MODEL_DEFAULTS = n.defaults; window.MODEL_PROVIDERS = MODEL_PROVIDERS; window.MODEL_DEFAULTS = MODEL_DEFAULTS; } }
+        }
+    } catch (_) {}
     ensureModelUuids();
-    window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
+    window._modelsRevision = (window._modelsRevision || 0) + 1;
+    window.lsSafeSet('models_revision', String(window._modelsRevision));
+    window.lsSafeSet('models_json', JSON.stringify(_modelsEnvelope(MODEL_PROVIDERS, MODEL_DEFAULTS)));
     if (typeof rootHandle !== 'undefined' && rootHandle && rootHandle.isWebDAV && typeof wsStorageName === 'function') {
         const wsKey = wsStorageName(rootHandle);
-        if (wsKey) window.lsSafeSet(`models_${wsKey}`, JSON.stringify(MODEL_PROVIDERS));
+        if (wsKey) window.lsSafeSet(`models_${wsKey}`, JSON.stringify(_modelsEnvelope(MODEL_PROVIDERS, MODEL_DEFAULTS)));
     }
     registerModelsVirtualFile();
     writeAgentFileToDisk(MODELS_FILE, modelsFileContent());
 }
 
-// Accepts only an array of { provider, url, models: [{name, ...}] }; anything else falls back to defaults.
+// Pure structural predicate: accepts v1 bare arrays and v2 envelopes. Never normalizes.
 function isValidProvidersShape(data) {
-    return Array.isArray(data) && data.every(p =>
+    const providers = Array.isArray(data) ? data : (data && typeof data === 'object' && !Array.isArray(data) ? data.providers : null);
+    return Array.isArray(providers) && providers.every(p =>
         p && typeof p === 'object' &&
         typeof p.provider === 'string' &&
         Array.isArray(p.models) &&
@@ -117,26 +257,98 @@ function normalizeVisionFlag(v) {
     return false;
 }
 
+// Null-aware pick: explicit false/0/'' override; only null/undefined inherits.
+function _pickParam(modelParams, providerDefaults, key) {
+    if (modelParams && modelParams[key] !== undefined && modelParams[key] !== null) return modelParams[key];
+    if (providerDefaults && providerDefaults[key] !== undefined && providerDefaults[key] !== null) return providerDefaults[key];
+    return undefined;
+}
+
+// Resolve effective params for a registry model entry (provider + model object).
+// Returns host-side and wire fields; callers must not re-implement inheritance.
+function resolveModelParams(entry) {
+    const p = entry && entry._provider ? entry._provider : null;
+    const m = entry && entry._model ? entry._model : null;
+    const mp = (m && m.params && typeof m.params === 'object') ? m.params : {};
+    const pd = (p && p.defaults && typeof p.defaults === 'object') ? p.defaults : {};
+    const cwRaw = _pickParam(mp, pd, 'context_window');
+    const cw = parseContextWindowValue(cwRaw);
+    const visionRaw = _pickParam(mp, pd, 'vision');
+    const maxReq = _pickParam(mp, pd, 'maxRequestChars');
+    return {
+        context_window: cw >= 4096 ? cw : DEFAULT_CONTEXT_WINDOW,
+        vision: visionRaw !== undefined ? normalizeVisionFlag(visionRaw) : normalizeVisionFlag(m ? m.vision : undefined),
+        temperature: _pickParam(mp, pd, 'temperature'),
+        maxOutputTokens: _pickParam(mp, pd, 'maxOutputTokens'),
+        maxCompletionTokens: _pickParam(mp, pd, 'maxCompletionTokens'),
+        topP: _pickParam(mp, pd, 'topP'),
+        frequencyPenalty: _pickParam(mp, pd, 'frequencyPenalty'),
+        presencePenalty: _pickParam(mp, pd, 'presencePenalty'),
+        stopSequences: _pickParam(mp, pd, 'stopSequences'),
+        seed: _pickParam(mp, pd, 'seed'),
+        reasoningEffort: _pickParam(mp, pd, 'reasoningEffort'),
+        extraBody: _pickParam(mp, pd, 'extraBody'),
+        maxRequestChars: (typeof maxReq === 'number' && maxReq > 0) ? maxReq : undefined,
+        timeoutMs: _pickParam(mp, pd, 'timeoutMs'),
+        maxRetries: _pickParam(mp, pd, 'maxRetries'),
+        customHeaders: _pickParam(mp, pd, 'customHeaders')
+    };
+}
+
+function getDefaultModel(role) {
+    const roleDef = MODEL_ROLES.find(r => r.key === role);
+    const uuid = MODEL_DEFAULTS && MODEL_DEFAULTS[role];
+    if (!uuid || !roleDef) return null;
+    const entry = findModelEntryById(uuid);
+    return entry && roleDef.allowedTypes.includes(entry.type) ? entry : null;
+}
+
+function setDefaultModel(role, uuid) {
+    if (!MODEL_ROLES.find(r => r.key === role)) return false;
+    if (!uuid) { delete MODEL_DEFAULTS[role]; window.MODEL_DEFAULTS = MODEL_DEFAULTS; saveModels(); return true; }
+    const entry = findModelEntryById(uuid);
+    if (!entry || !MODEL_ROLES.find(r => r.key === role).allowedTypes.includes(entry.type)) return false;
+    MODEL_DEFAULTS[role] = entry.uuid; window.MODEL_DEFAULTS = MODEL_DEFAULTS; saveModels(); return true;
+}
+
+function getModelRole(uuid) {
+    if (!uuid) return null;
+    for (const r of MODEL_ROLES) { if (MODEL_DEFAULTS && MODEL_DEFAULTS[r.key] && String(MODEL_DEFAULTS[r.key]).toLowerCase() === String(uuid).toLowerCase()) return r.key; }
+    return null;
+}
+
+function getChatModelEntries() { return getAllModelEntries({ types: ['llm'] }); }
+
 // Flattens providers into model entries, keyed by (providerName, modelName).
-function getAllModelEntries() {
+function getAllModelEntries(opts) {
     const out = [];
     if (!Array.isArray(MODEL_PROVIDERS)) return out;
+    const types = opts && Array.isArray(opts.types) ? opts.types : null;
     MODEL_PROVIDERS.forEach(p => {
         (p.models || []).forEach(m => {
+            const type = MODEL_TYPES.includes(m.type) ? m.type : 'llm';
+            if (types && !types.includes(type)) return;
             const rawName = m.name || '';
             const uuid = (typeof m.uuid === 'string' ? m.uuid.toLowerCase() : '');
-            out.push({
+            const entry = {
                 id: uuid || `${p.provider || ''}::${rawName}`,
                 uuid: uuid,
                 providerName: p.provider || 'Unknown provider',
+                providerId: p.id || '',
                 name: rawName,
-                displayName: shortenModelName(rawName),
+                displayName: m.displayName || shortenModelName(rawName),
                 url: p.url || '',
                 key: p.key || '',
-                contextWindow: (() => { const cw = parseContextWindowValue(m.context_window); return cw >= 4096 ? cw : DEFAULT_CONTEXT_WINDOW; })(),
-                vision: normalizeVisionFlag(m.vision),
-                useProxy: !!p.useProxy
-            });
+                type,
+                params: (m.params && typeof m.params === 'object') ? m.params : {},
+                useProxy: !!p.useProxy,
+                _provider: p, _model: m
+            };
+            const resolved = resolveModelParams(entry);
+            entry.contextWindow = resolved.context_window;
+            entry.vision = resolved.vision;
+            entry.resolvedParams = resolved;
+            out.push(entry);
         });
     });
     return out;
@@ -168,13 +380,12 @@ function findModelEntryFlexible(providerName, modelName) {
         if (match) return match;
     }
 
-    // 3. Match provider and displayName or shortened model name
+    // 3. Match provider and shortened model name (displayName is a label only, never identity)
     if (pNorm && mNorm) {
         match = all.find(e => {
             const pMatch = e.providerName.toLowerCase() === pNorm;
-            const dNorm = (e.displayName || '').toLowerCase();
             const sNorm = shortenModelName(e.name).toLowerCase();
-            return pMatch && (dNorm === mNorm || sNorm === mNorm);
+            return pMatch && sNorm === mNorm;
         });
         if (match) return match;
     }
@@ -183,7 +394,7 @@ function findModelEntryFlexible(providerName, modelName) {
     if (pNorm && mNorm) {
         match = all.find(e => {
             const pMatch = e.providerName.toLowerCase().includes(pNorm) || pNorm.includes(e.providerName.toLowerCase()) || (e.url && pNorm.includes(e.url.toLowerCase()));
-            const mMatch = e.name.toLowerCase() === mNorm || (e.displayName || '').toLowerCase() === mNorm || shortenModelName(e.name).toLowerCase() === mNorm;
+            const mMatch = e.name.toLowerCase() === mNorm || shortenModelName(e.name).toLowerCase() === mNorm;
             return pMatch && mMatch;
         });
         if (match) return match;
@@ -197,7 +408,7 @@ function findModelEntryFlexible(providerName, modelName) {
 
     // 6. Model name match across any provider
     if (mNorm) {
-        match = all.find(e => e.name.toLowerCase() === mNorm || (e.displayName || '').toLowerCase() === mNorm || shortenModelName(e.name).toLowerCase() === mNorm);
+        match = all.find(e => e.name.toLowerCase() === mNorm || shortenModelName(e.name).toLowerCase() === mNorm);
         if (match) return match;
     }
 
@@ -236,17 +447,17 @@ function getSelectedModelKey() {
     if (!stored) {
         stored = localStorage.getItem('selected_model');
     }
-    const entries = getAllModelEntries();
     if (stored) {
         const sepIdx = stored.indexOf('::');
         if (sepIdx !== -1) {
             const providerName = stored.slice(0, sepIdx);
             const modelName = stored.slice(sepIdx + 2);
-            const found = findModelEntryFlexible(providerName, modelName);
+            const found = findModelEntry(providerName, modelName);
             if (found) return { providerName: found.providerName, modelName: found.name };
         }
     }
-    return entries.length ? { providerName: entries[0].providerName, modelName: entries[0].name } : null;
+    const chatEntries = getChatModelEntries();
+    return chatEntries.length ? { providerName: chatEntries[0].providerName, modelName: chatEntries[0].name } : null;
 }
 
 function setSelectedModel(providerName, modelName) {
@@ -364,7 +575,13 @@ function getRequestCharCaps() {
 }
 function getLearnedRequestCharLimit(providerName, modelName) { return getRequestCharCaps()[`${providerName || ''}::${modelName || ''}`] || 0; }
 function setLearnedRequestCharLimit(providerName, modelName, n) { const caps = getRequestCharCaps(); caps[`${providerName || ''}::${modelName || ''}`] = n; window.lsSafeSet('request_char_limits', JSON.stringify(caps)); }
-function getRequestCharLimit(providerName, modelName) { const learned = getLearnedRequestCharLimit(providerName, modelName); return learned ? Math.floor(learned * 0.95) : (parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0); }
+function getRequestCharLimit(providerName, modelName) {
+    const entry = findModelEntry(providerName, modelName);
+    let configured = (entry && entry.resolvedParams && entry.resolvedParams.maxRequestChars) || 0;
+    if (!configured) configured = parseInt(AppConfig.get('max-request-chars', '10000000'), 10) || 0;
+    const learned = getLearnedRequestCharLimit(providerName, modelName);
+    return learned ? Math.min(configured, Math.floor(learned * 0.95)) : configured;
+}
 
 function getSupportedEfforts(providerName, modelName) {
     const list = getEffortCaps()[`${providerName || ''}::${modelName || ''}`];
@@ -390,6 +607,39 @@ function clearSupportedEfforts(providerName, modelName) {
 
 // Dropdown options for the active model: the base list plus any discovered levels,
 // each flagged available per the model's known capability list.
+// Rejected sampling params per model (learned from 400s). Local-only.
+function getRejectedParams() { try { const o = JSON.parse(localStorage.getItem('model_rejected_params') || '{}'); return o && typeof o === 'object' ? o : {}; } catch (_) { return {}; } }
+function markParamsRejected(providerName, modelName, keys) {
+    const all = getRejectedParams(); const k = `${providerName || ''}::${modelName || ''}`;
+    all[k] = [...new Set([...(all[k] || []), ...keys])];
+    window.lsSafeSet('model_rejected_params', JSON.stringify(all));
+}
+function clearRejectedParams(providerName, modelName) { const all = getRejectedParams(); delete all[`${providerName || ''}::${modelName || ''}`]; window.lsSafeSet('model_rejected_params', JSON.stringify(all)); }
+
+// Merge resolved model params into a chat request body. Allow-listed wire keys only;
+// stream/stream_options/model/messages/tools/tool_choice are reserved and never set here.
+function applyResolvedParamsToBody(body, resolved, opts) {
+    opts = opts || {};
+    const out = { ...body };
+    if (!resolved) return out;
+    const rejected = new Set((opts.rejected || []).map(String));
+    const set = (key, val) => { if (val !== undefined && val !== null && !rejected.has(key)) out[key] = val; };
+    if (resolved.temperature !== undefined && !rejected.has('temperature')) out.temperature = resolved.temperature;
+    if (resolved.topP !== undefined && !rejected.has('top_p')) out.top_p = resolved.topP;
+    if (resolved.frequencyPenalty !== undefined && !rejected.has('frequency_penalty')) out.frequency_penalty = resolved.frequencyPenalty;
+    if (resolved.presencePenalty !== undefined && !rejected.has('presence_penalty')) out.presence_penalty = resolved.presencePenalty;
+    if (resolved.seed !== undefined && !rejected.has('seed')) out.seed = resolved.seed;
+    if (resolved.stopSequences !== undefined && !rejected.has('stop')) out.stop = resolved.stopSequences;
+    // One max-token key only: explicit maxCompletionTokens wins, else max_tokens.
+    if (resolved.maxCompletionTokens !== undefined && !rejected.has('max_completion_tokens')) out.max_completion_tokens = resolved.maxCompletionTokens;
+    else if (resolved.maxOutputTokens !== undefined && !rejected.has('max_tokens')) out.max_tokens = resolved.maxOutputTokens;
+    if (resolved.extraBody && typeof resolved.extraBody === 'object' && !Array.isArray(resolved.extraBody)) {
+        const reserved = new Set(['model', 'messages', 'stream', 'tools', 'tool_choice', 'stream_options']);
+        Object.entries(resolved.extraBody).forEach(([k, v]) => { if (!reserved.has(k) && !(k in out)) out[k] = v; });
+    }
+    return out;
+}
+
 function getEffortOptions() {
     const info = (typeof getCurrentModelInfo === 'function') ? getCurrentModelInfo() : {};
     const supported = getSupportedEfforts(info.providerName, info.model);
@@ -509,18 +759,22 @@ function getCurrentModelInfo(sessionId) {
         const storedKey = getSelectedModelKey();
         sel = storedKey && findModelEntryFlexible(storedKey.providerName, storedKey.modelName);
     }
-
-    const entry = sel || (getAllModelEntries().length ? getAllModelEntries()[0] : null);
+    // 4. Fallback to defaults.primary, then first llm entry
+    if (!sel) sel = getDefaultModel('primary');
+    const entry = sel || (getChatModelEntries().length ? getChatModelEntries()[0] : null);
     return entry
         ? {
             url: entry.url,
             model: entry.name,
             key: entry.key,
+            uuid: entry.uuid || '',
+            type: entry.type || 'llm',
             contextWindow: entry.contextWindow,
             vision: entry.vision,
             useProxy: !!entry.useProxy,
             providerName: entry.providerName,
             displayName: entry.displayName || shortenModelName(entry.name),
+            resolvedParams: entry.resolvedParams || resolveModelParams(entry),
             reasoningEffort: getReasoningEffort()
         }
         : {
@@ -569,11 +823,12 @@ function ensureModelAndUISynced(sessionId) {
         targetEntry = findModelEntryFlexible(sm.providerName, sm.modelName);
     }
 
-    // C. Fallback to stored selection key or first entry
+    // C. Fallback to stored selection key, then defaults.primary, then first llm entry
     if (!targetEntry) {
         const sel = getSelectedModelKey();
-        targetEntry = (sel && findModelEntryFlexible(sel.providerName, sel.modelName)) || all[0];
+        targetEntry = (sel && findModelEntryFlexible(sel.providerName, sel.modelName)) || getDefaultModel('primary') || getChatModelEntries()[0] || null;
     }
+    if (!targetEntry) return null;
 
     // Re-align storage and session with canonical model metadata
     const val = `${targetEntry.providerName}::${targetEntry.name}`;
@@ -715,6 +970,20 @@ window.getEffortOptions = getEffortOptions;
 window.closestSupportedEffort = closestSupportedEffort;
 window.handleReasoningEffortError = handleReasoningEffortError;
 window.renderEffortDropdown = renderEffortDropdown;
+window.normalizeOrMigrateModelsData = normalizeOrMigrateModelsData;
+window.applyModelRegistry = applyModelRegistry;
+window.adoptModelsFromText = adoptModelsFromText;
+window.persistModelsToSource = persistModelsToSource;
+window.stashModelsV1Backup = stashModelsV1Backup;
+window.resolveModelParams = resolveModelParams;
+window.getDefaultModel = getDefaultModel;
+window.setDefaultModel = setDefaultModel;
+window.getModelRole = getModelRole;
+window.getChatModelEntries = getChatModelEntries;
+window.applyResolvedParamsToBody = applyResolvedParamsToBody;
+window.getRejectedParams = getRejectedParams;
+window.markParamsRejected = markParamsRejected;
+window.clearRejectedParams = clearRejectedParams;
 window.getCurrentModelInfo = getCurrentModelInfo;
 window.currentModelHasVision = currentModelHasVision;
 window.applyVisionCapabilityToUI = applyVisionCapabilityToUI;

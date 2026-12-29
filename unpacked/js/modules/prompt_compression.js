@@ -146,7 +146,10 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
 
     const transcript = serializeMessagesForCompression(older);
 
-    const { url: apiUrl, model, key: apiKey, useProxy } = getCurrentModelInfo(sid);
+    const compEntry = (typeof getDefaultModel === 'function') ? getDefaultModel('compression') : null;
+    const { url: apiUrl, model, key: apiKey, useProxy, resolvedParams: compParams } = compEntry
+        ? { url: compEntry.url, model: compEntry.name, key: compEntry.key, useProxy: !!compEntry.useProxy, resolvedParams: compEntry.resolvedParams || resolveModelParams(compEntry) }
+        : getCurrentModelInfo(sid);
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
@@ -176,20 +179,9 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
         const reqUrl = useProxy ? '/proxy' : targetUrl;
         if (useProxy) headers['x-proxy-target'] = targetUrl;
 
-        const resp = await fetch(reqUrl, {
-            method: 'POST',
-            headers,
-            signal: compressController.signal,
-            body: JSON.stringify({
-                model,
-                messages: [
-                    { role: 'system', content: 'You compress coding-agent conversations into dense, factual summaries.' },
-                    { role: 'user', content: body }
-                ],
-                temperature: 0.2,
-                stream: false
-            })
-        });
+        let compBody = { model, messages: [{ role: 'system', content: 'You compress coding-agent conversations into dense, factual summaries.' }, { role: 'user', content: body }], stream: false };
+        if (typeof applyResolvedParamsToBody === 'function' && compParams) compBody = applyResolvedParamsToBody(compBody, compParams);
+        const resp = await fetch(reqUrl, { method: 'POST', headers, signal: compressController.signal, body: JSON.stringify(compBody) });
         if (!resp.ok) {
             const errJson = await resp.json().catch(() => ({}));
             throw new Error(errJson.error?.message || `HTTP ${resp.status}`);

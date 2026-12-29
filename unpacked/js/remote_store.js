@@ -382,25 +382,59 @@ function decodeFromTransport(value) {
 
 // --- Secret Stripping & Preservation ---
 
-function stripModelsArraySecrets(providers) {
-    if (!Array.isArray(providers)) return providers;
-    return providers.map((p) => {
-        if (!p || typeof p !== 'object') return p;
-        return { ...p, key: '' };
-    });
+function _stripProviderSecrets(p) {
+    if (!p || typeof p !== 'object') return p;
+    const out = { ...p, key: '' };
+    if (p.defaults && typeof p.defaults === 'object') {
+        const d = { ...p.defaults };
+        delete d.customHeaders;
+        out.defaults = d;
+    }
+    if (Array.isArray(p.models)) {
+        out.models = p.models.map(m => {
+            if (!m || typeof m !== 'object' || !m.params || typeof m.params !== 'object') return m;
+            const params = { ...m.params };
+            delete params.extraBody;
+            return { ...m, params };
+        });
+    }
+    return out;
 }
-
-function preserveModelsArraySecrets(incoming, existing) {
-    if (!Array.isArray(incoming) || !Array.isArray(existing)) return incoming;
-    return incoming.map((p) => {
-        if (!p || typeof p !== 'object' || p.key) return p;
-        const match = existing.find((e) =>
-            e && typeof e === 'object' && e.key &&
-            e.provider === p.provider && (e.url || '') === (p.url || '')
-        );
-        return match ? { ...p, key: match.key } : p;
-    });
+function _preserveProviderSecrets(incoming, existing) {
+    if (!incoming || typeof incoming !== 'object' || incoming.key) return incoming;
+    const match = (existing || []).find((e) =>
+        e && typeof e === 'object' && e.key &&
+        ((incoming.id && e.id && incoming.id === e.id) || (e.provider === incoming.provider && (e.url || '') === (incoming.url || '')))
+    );
+    if (!match) return incoming;
+    const out = { ...incoming, key: match.key };
+    if (!out.defaults || typeof out.defaults !== 'object') out.defaults = {};
+    if (match.defaults && match.defaults.customHeaders && !out.defaults.customHeaders) out.defaults = { ...out.defaults, customHeaders: match.defaults.customHeaders };
+    if (Array.isArray(incoming.models) && Array.isArray(match.models)) {
+        out.models = incoming.models.map(m => {
+            const em = (match.models || []).find(x => x && m && x.uuid && m.uuid && x.uuid.toLowerCase() === m.uuid.toLowerCase());
+            if (em && em.params && em.params.extraBody && m.params && !m.params.extraBody) return { ...m, params: { ...m.params, extraBody: em.params.extraBody } };
+            return m;
+        });
+    }
+    return out;
 }
+// Handles both legacy v1 arrays and v2 envelopes {version, providers, defaults}.
+function stripModelsDataSecrets(data) {
+    if (Array.isArray(data)) return data.map(_stripProviderSecrets);
+    if (data && typeof data === 'object' && Array.isArray(data.providers)) return { ...data, providers: data.providers.map(_stripProviderSecrets) };
+    return data;
+}
+function preserveModelsDataSecrets(incoming, existing) {
+    if (Array.isArray(incoming)) return incoming.map(p => _preserveProviderSecrets(p, Array.isArray(existing) ? existing : []));
+    if (incoming && typeof incoming === 'object' && Array.isArray(incoming.providers)) {
+        const exProviders = Array.isArray(existing) ? existing : (existing && Array.isArray(existing.providers) ? existing.providers : []);
+        return { ...incoming, providers: incoming.providers.map(p => _preserveProviderSecrets(p, exProviders)) };
+    }
+    return incoming;
+}
+function stripModelsArraySecrets(providers) { return stripModelsDataSecrets(providers); }
+function preserveModelsArraySecrets(incoming, existing) { return preserveModelsDataSecrets(incoming, existing); }
 
 function stripCatalogEntrySecrets(entry) {
     if (!entry || typeof entry !== 'object') return entry;
@@ -466,12 +500,12 @@ function stripSettingsSecrets(key, rawValue) {
         if (typeof rawValue === 'string') {
             try {
                 const parsed = JSON.parse(rawValue);
-                if (Array.isArray(parsed)) {
-                    return JSON.stringify(stripModelsArraySecrets(parsed));
+                if (Array.isArray(parsed) || (parsed && typeof parsed === 'object' && Array.isArray(parsed.providers))) {
+                    return JSON.stringify(stripModelsDataSecrets(parsed));
                 }
             } catch (e) {}
-        } else if (Array.isArray(rawValue)) {
-            return stripModelsArraySecrets(rawValue);
+        } else if (Array.isArray(rawValue) || (rawValue && typeof rawValue === 'object' && Array.isArray(rawValue.providers))) {
+            return stripModelsDataSecrets(rawValue);
         }
     } else if (key === 'tool_settings_state' || key.startsWith('tool_settings_state_')) {
         if (typeof rawValue === 'string') {
@@ -505,8 +539,10 @@ function preserveSettingsSecrets(key, incomingRaw, existingRaw) {
         try {
             const inc = typeof incomingRaw === 'string' ? JSON.parse(incomingRaw) : incomingRaw;
             const ext = typeof existingRaw === 'string' ? JSON.parse(existingRaw) : existingRaw;
-            if (Array.isArray(inc) && Array.isArray(ext)) {
-                const merged = preserveModelsArraySecrets(inc, ext);
+            const incOk = Array.isArray(inc) || (inc && typeof inc === 'object' && Array.isArray(inc.providers));
+            const extOk = Array.isArray(ext) || (ext && typeof ext === 'object' && Array.isArray(ext.providers));
+            if (incOk && extOk) {
+                const merged = preserveModelsDataSecrets(inc, ext);
                 return typeof incomingRaw === 'string' ? JSON.stringify(merged) : merged;
             }
         } catch (e) {}
@@ -2829,7 +2865,7 @@ async function _handleLeaseRevoked({ handoffId = null, newLabel = null, abortBus
                         } catch (e) {}
                     };
                     if (window.AppConfig._data) putIfChanged(`app_config_${webdavWsKey}`, window.AppConfig._data);
-                    if (typeof window.MODEL_PROVIDERS !== 'undefined') putIfChanged(`models_${webdavWsKey}`, window.MODEL_PROVIDERS);
+                    if (typeof window.MODEL_PROVIDERS !== 'undefined') putIfChanged(`models_${webdavWsKey}`, { version: window.MODELS_SCHEMA_VERSION || 2, providers: window.MODEL_PROVIDERS, defaults: (window.MODEL_DEFAULTS || {}) });
                     if (typeof window.MODE_PROMPTS !== 'undefined') putIfChanged(`mode_prompts_${webdavWsKey}`, window.MODE_PROMPTS);
                     if (typeof window.getWorkspaceToolsConfig === 'function') {
                         const cfg = window.getWorkspaceToolsConfig();

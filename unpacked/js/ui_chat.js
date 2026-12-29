@@ -665,16 +665,38 @@ window.addEventListener('DOMContentLoaded', async () => {
         // lsRead: localStorage first, then the in-memory server copy retained when
         // localStorage was too full to write during hydration.
         const storedModels = window.lsRead('models_json');
-        const parsedStored = storedModels ? JSON.parse(storedModels) : null;
-        MODEL_PROVIDERS = isValidProvidersShape(parsedStored) ? parsedStored : seedDefaultModels();
-        if (!storedModels || !isValidProvidersShape(parsedStored)) {
-            window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
+        if (!storedModels) {
+            // No stored value at all: seed and persist.
+            MODEL_PROVIDERS = seedDefaultModels();
+            MODEL_DEFAULTS = {};
+            window.MODEL_PROVIDERS = MODEL_PROVIDERS;
+            window.MODEL_DEFAULTS = MODEL_DEFAULTS;
+            window.lsSafeSet('models_json', JSON.stringify({ version: MODELS_SCHEMA_VERSION, providers: MODEL_PROVIDERS, defaults: MODEL_DEFAULTS }));
+        } else {
+            // Never overwrite a stored value we cannot parse/validate; keep the
+            // in-memory default and leave storage untouched until a real edit.
+            const adopted = await window.adoptModelsFromText(storedModels, 'global-ls');
+            if (!adopted) {
+                MODEL_PROVIDERS = seedDefaultModels();
+                MODEL_DEFAULTS = {};
+                window.MODEL_PROVIDERS = MODEL_PROVIDERS;
+                window.MODEL_DEFAULTS = MODEL_DEFAULTS;
+            }
         }
     } catch(e) {
-        MODEL_PROVIDERS = seedDefaultModels();
-        window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
+        if (!storedModels) {
+            MODEL_PROVIDERS = seedDefaultModels();
+            MODEL_DEFAULTS = {};
+            window.MODEL_PROVIDERS = MODEL_PROVIDERS;
+            window.MODEL_DEFAULTS = MODEL_DEFAULTS;
+            window.lsSafeSet('models_json', JSON.stringify({ version: MODELS_SCHEMA_VERSION, providers: MODEL_PROVIDERS, defaults: MODEL_DEFAULTS }));
+        } else {
+            MODEL_PROVIDERS = seedDefaultModels();
+            MODEL_DEFAULTS = {};
+            window.MODEL_PROVIDERS = MODEL_PROVIDERS;
+            window.MODEL_DEFAULTS = MODEL_DEFAULTS;
+        }
     }
-    if (ensureModelUuids()) window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
     renderModelDropdown();
     registerModelsVirtualFile();
     try {

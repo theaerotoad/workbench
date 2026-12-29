@@ -65,7 +65,10 @@ async function generateSessionTitleViaLLM(prompt) {
     const effectivePrompt = cleanPrompt || 'Untitled Session';
     if (effectivePrompt === 'Untitled Session') return effectivePrompt;
 
-    const { url: apiUrl, model, key: apiKey, useProxy } = getCurrentModelInfo();
+    const titleEntry = (typeof getDefaultModel === 'function') ? getDefaultModel('title') : null;
+    const { url: apiUrl, model, key: apiKey, useProxy, resolvedParams: titleParams } = titleEntry
+        ? { url: titleEntry.url, model: titleEntry.name, key: titleEntry.key, useProxy: !!titleEntry.useProxy, resolvedParams: titleEntry.resolvedParams || resolveModelParams(titleEntry) }
+        : getCurrentModelInfo();
     const headers = { "Content-Type": "application/json" };
     if (apiKey) {
         headers["Authorization"] = `Bearer ${apiKey}`;
@@ -79,19 +82,10 @@ async function generateSessionTitleViaLLM(prompt) {
         const reqUrl = useProxy ? '/proxy' : targetUrl;
         if (useProxy) headers["x-proxy-target"] = targetUrl;
         
-        const resp = await fetch(reqUrl, {
-            method: "POST",
-            headers: headers,
-            body: JSON.stringify({
-                model: model,
-                messages: [
-                    { role: "system", content: systemContent },
-                    { role: "user", content: userContent }
-                ],
-                temperature: 0.3,
-                max_tokens: 128
-            })
-        });
+        let titleBody = { model, messages: [{ role: 'system', content: systemContent }, { role: 'user', content: userContent }] };
+        if (typeof applyResolvedParamsToBody === 'function' && titleParams) titleBody = applyResolvedParamsToBody(titleBody, titleParams);
+        if (titleBody.max_tokens === undefined && titleBody.max_completion_tokens === undefined) titleBody.max_tokens = 128;
+        const resp = await fetch(reqUrl, { method: 'POST', headers, body: JSON.stringify(titleBody) });
         if (!resp.ok) {
             const errJson = await resp.json().catch(() => ({}));
             throw new Error(errJson.error?.message || `HTTP ${resp.status}`);

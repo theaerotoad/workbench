@@ -27,9 +27,9 @@ class TestContextWindowParsing(unittest.TestCase):
         chat_models = read("unpacked/js/modules/chat_models.js")
         self.assertNotIn("Number.isFinite(n) && n > 0 ? n : DEFAULT_CONTEXT_WINDOW", chat_models)
         self.assertIn("Invalid context window", chat_models)
-        self.assertIn("parseContextWindowValue(inp.value)", chat_models)
-        # Read side uses the parser and only falls back for absent/tiny values.
-        self.assertIn("parseContextWindowValue(m.context_window)", models)
+        self.assertIn("parseContextWindowValue(raw)", chat_models)
+        # Read side uses the parser (via resolveModelParams) and only falls back for absent/tiny values.
+        self.assertIn("const cw = parseContextWindowValue(cwRaw);", models)
         self.assertIn("cw >= 4096 ? cw : DEFAULT_CONTEXT_WINDOW", models)
 
 

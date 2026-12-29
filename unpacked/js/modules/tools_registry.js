@@ -1182,14 +1182,25 @@ window.toolIOIndicatorHTML = toolIOIndicatorHTML;
 // --- AST_EXPORTS_END ---
 
 // --- toolMayUseModel.js ---
-// A tool may use a model only if the user picked it in one of that tool's own 'model' settings.
+// A tool may use a model if the user picked it in one of that tool's own 'model'
+// settings, or if the setting is unset and the model is the default for the tool's
+// declared role (def.defaultRole) and has a compatible type. Cleared settings fall
+// back to the role default (documented behaviour).
 function toolMayUseModel(toolName, entry) {
     const tool = toolRegistry[toolName];
     if (!tool || !entry) return false;
     return (tool.settings || []).some(def => {
         if (def.type !== 'model') return false;
-        const e = findModelEntryById(getToolSettingValue(toolName, def.key));
-        return !!e && e.uuid === entry.uuid;
+        const picked = getToolSettingValue(toolName, def.key);
+        if (picked) {
+            const e = findModelEntryById(picked);
+            return !!e && e.uuid === entry.uuid;
+        }
+        if (def.defaultRole && typeof window.getDefaultModel === 'function') {
+            const roleEntry = window.getDefaultModel(def.defaultRole);
+            if (roleEntry && roleEntry.uuid === entry.uuid) return true;
+        }
+        return false;
     });
 }
 

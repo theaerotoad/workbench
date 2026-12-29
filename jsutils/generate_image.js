@@ -68,6 +68,7 @@ const TOOL_META = {
             "key": "imageModel",
             "label": "Image Model",
             "type": "model",
+            "defaultRole": "image_gen",
             "default": "",
             "description": "Pick the image model from your models.json providers (Ion resolves the server URL, model name, and key automatically)."
         },
@@ -404,7 +405,10 @@ async function handler(args, api) {
         return (v === undefined || v === null || v === '') ? d : v;
     };
 
-    const modelId = String(await getSetting('imageModel', '')).trim();
+    let modelId = String(await getSetting('imageModel', '')).trim();
+    if (!modelId && typeof api?.getDefaultModel === 'function') {
+        try { const d = await api.getDefaultModel('image_gen'); if (d && (d.id || d.uuid)) modelId = d.id || d.uuid; } catch (_) {}
+    }
     if (!modelId) {
         return fail(api, fp, "No Image Model selected. Pick your model in Settings > Tools > generate_image > Image Model.");
     }
@@ -442,16 +446,22 @@ async function handler(args, api) {
     const defaultSteps = Number(await getSetting('defaultSteps', 20));
     const cfgScale = Number(await getSetting('cfgScale', 7.0));
     const timeoutSetting = Number(await getSetting('timeoutMs', 300000));
+    let modelParams = {};
+    if (typeof api?.getModelParams === 'function') { try { const mp = await api.getModelParams(modelId); if (mp && mp.params) modelParams = mp.params; } catch (_) {} }
+    // Precedence: call arg > tool setting > model param > provider default > built-in.
     const TIMEOUT_MS = Number.isFinite(timeoutSetting) && timeoutSetting > 0 ? timeoutSetting : 300000;
 
     const { width, height } = resolveDimensions(args);
     const steps = typeof args.steps === 'number' && args.steps > 0
         ? args.steps
-        : (Number.isFinite(defaultSteps) && defaultSteps > 0 ? defaultSteps : 20);
+        : (Number.isFinite(defaultSteps) && defaultSteps > 0 ? defaultSteps : (Number.isFinite(modelParams.steps) && modelParams.steps > 0 ? modelParams.steps : 20));
     const cfg = typeof args.cfg_scale === 'number'
         ? args.cfg_scale
-        : (Number.isFinite(cfgScale) ? cfgScale : 7.0);
-    const seed = typeof args.seed === 'number' ? args.seed : -1;
+        : (Number.isFinite(cfgScale) ? cfgScale : (Number.isFinite(modelParams.cfg_scale) ? modelParams.cfg_scale : (Number.isFinite(modelParams.cfgScale) ? modelParams.cfgScale : 7.0)));
+    const seed = typeof args.seed === 'number' ? args.seed : (typeof modelParams.seed === 'number' ? modelParams.seed : -1);
+    const nParam = typeof modelParams.n === 'number' ? modelParams.n : 1;
+    const outputFormat = String(modelParams.output_format || modelParams.outputFormat || 'jpeg');
+    const outputCompression = typeof modelParams.output_compression === 'number' ? modelParams.output_compression : 92;
 
     // 2. Build OpenAI-compatible payload with sd_cpp_extra_args for native features
     const extraArgs = {
@@ -467,10 +477,10 @@ async function handler(args, api) {
 
     const payload = {
         prompt: promptText + ` <sd_cpp_extra_args>${JSON.stringify(extraArgs)}</sd_cpp_extra_args>`,
-        n: 1,
+        n: nParam,
         size: `${width}x${height}`,
-        output_format: "jpeg",
-        output_compression: 92
+        output_format: outputFormat,
+        output_compression: outputCompression
     };
 
     if (modelName) {

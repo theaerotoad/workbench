@@ -49,6 +49,7 @@ const TOOL_META = {
             key: "audioModel",
             label: "Transcription Model",
             type: "model",
+            defaultRole: "stt",
             default: "",
             description: "The Whisper model to use for transcription."
         },
@@ -215,7 +216,10 @@ async function handler(args, api) {
     };
 
     // 1. Resolve Model
-    const modelId = String(await getSetting('audioModel', '')).trim();
+    let modelId = String(await getSetting('audioModel', '')).trim();
+    if (!modelId && typeof api?.getDefaultModel === 'function') {
+        try { const d = await api.getDefaultModel('stt'); if (d && (d.id || d.uuid)) modelId = d.id || d.uuid; } catch (_) {}
+    }
     if (!modelId) {
         return fail(api, fp, "No Transcription Model selected. Please set the 'Transcription Model' in Settings > Tools > speech_to_text.");
     }
@@ -248,7 +252,9 @@ async function handler(args, api) {
     // 2. Resolve Settings & Params
     const timeoutSetting = Number(await getSetting('timeoutMs', 120000));
     const TIMEOUT_MS = Number.isFinite(timeoutSetting) && timeoutSetting > 0 ? timeoutSetting : 120000;
-    const responseFormat = String(args.response_format || 'text').trim();
+    let sttParams = {};
+    if (typeof api?.getModelParams === 'function') { try { const mp = await api.getModelParams(modelId); if (mp && mp.params) sttParams = mp.params; } catch (_) {} }
+    const responseFormat = String(args.response_format || sttParams.response_format || sttParams.responseFormat || 'text').trim();
     const outputMode = String(args.output_mode || 'stdout').trim();
 
     // 3. Read Audio File
@@ -266,9 +272,10 @@ async function handler(args, api) {
         file: bytes,
         response_format: responseFormat
     };
-    if (args.language) payload.language = args.language;
-    if (args.prompt) payload.prompt = args.prompt;
+    if (args.language || sttParams.language) payload.language = args.language || sttParams.language;
+    if (args.prompt || sttParams.prompt) payload.prompt = args.prompt || sttParams.prompt;
     if (typeof args.temperature === 'number') payload.temperature = args.temperature;
+    else if (typeof sttParams.temperature === 'number') payload.temperature = sttParams.temperature;
 
     // 6. Live UI Progress
     await updateStatus(`Transcribing ${fp} using ${modelName}...`);

@@ -398,6 +398,25 @@ function resolveSubagentToolset(profile, hasVision) {
 }
 
 function resolveSubagentModel(parentSessionId) {
+    const roleEntry = (typeof window.getDefaultModel === 'function') ? window.getDefaultModel('subagent') : null;
+    if (roleEntry) {
+        return {
+            id: roleEntry.uuid || roleEntry.id,
+            provider: roleEntry.providerName || '',
+            providerName: roleEntry.providerName || '',
+            name: roleEntry.name || '',
+            displayName: roleEntry.displayName || roleEntry.name || '',
+            url: roleEntry.url || '',
+            key: roleEntry.key || '',
+            hasVision: !!roleEntry.vision,
+            vision: !!roleEntry.vision,
+            useProxy: !!roleEntry.useProxy,
+            type: roleEntry.type || 'llm',
+            params: roleEntry.params || {},
+            resolvedParams: roleEntry.resolvedParams || null,
+            contextWindow: (roleEntry.resolvedParams && roleEntry.resolvedParams.context_window) || roleEntry.contextWindow || window.DEFAULT_CONTEXT_WINDOW || 32768
+        };
+    }
     const configuredId = String(window.AppConfig?.get('subagent-model', '') || '').trim();
     if (configuredId && typeof window.findModelEntryById === 'function') {
         const entry = window.findModelEntryById(configuredId);
@@ -427,7 +446,7 @@ function resolveSubagentModel(parentSessionId) {
         : null;
     if (!cur || !cur.url || !cur.model) return null;
     return {
-        id: `${cur.providerName || ''}::${cur.model}`,
+        id: cur.uuid || `${cur.providerName || ''}::${cur.model}`,
         provider: cur.providerName || '',
         providerName: cur.providerName || '',
         name: cur.model || '',

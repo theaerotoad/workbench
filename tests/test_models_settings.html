@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Models registry harness (manual browser check)</title></head>
+<body>
+<h1>Models registry harness</h1>
+<p>Open in a real browser. Stubs host globals, loads models.js source, and executes the
+pure functions (normalizeOrMigrateModelsData, resolveModelParams, applyResolvedParamsToBody).
+This is a manual harness: Pyodide cannot execute ES modules/DOM.</p>
+<pre id="out">not run</pre>
+<script>
+window.DEFAULT_CONTEXT_WINDOW = 32768;
+window.MODELS_SCHEMA_VERSION = 2;
+window.MODEL_TYPES = ['llm', 'type1', 'tts', 'stt', 'image_gen', 'image_edit', 'other'];
+window.MODEL_ROLES = [
+  { key: 'primary', label: 'Primary', allowedTypes: ['llm'] },
+  { key: 'title', label: 'Title', allowedTypes: ['llm'] },
+  { key: 'compression', label: 'Compression', allowedTypes: ['llm'] },
+  { key: 'subagent', label: 'Subagent', allowedTypes: ['llm'] },
+  { key: 'type1', label: 'Type 1', allowedTypes: ['type1'] },
+  { key: 'image_gen', label: 'Image Gen', allowedTypes: ['image_gen'] },
+  { key: 'image_edit', label: 'Image Edit', allowedTypes: ['image_edit'] },
+  { key: 'tts', label: 'TTS', allowedTypes: ['tts'] },
+  { key: 'stt', label: 'STT', allowedTypes: ['stt'] }
+];
+window.MODEL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+window.MODEL_PROVIDERS = [];
+window.MODEL_DEFAULTS = {};
+window.registry = { files: {}, meta: {} };
+window.lsSafeSet = (k, v) => { localStorage.setItem(k, v); };
+window.AppConfig = { get: (k, d) => d };
+var localStorage = window.localStorage;
+var crypto = window.crypto;
+// Load the real models.js source (same-origin file fetch when served by the app).
+fetch('../unpacked/js/models.js')
+  .then(r => r.text())
+  .then(src => {
+    const stripped = src.replace(/^import .*$/gm, '').replace(/^export .*$/gm, '');
+    new Function('window', 'localStorage', 'crypto', stripped + '\n;window.__test = { normalizeOrMigrateModelsData, resolveModelParams, applyResolvedParamsToBody, getAllModelEntries, getDefaultModel, setDefaultModel, getModelRole, getChatModelEntries, parseContextWindowValue, normalizeVisionFlag, shortenModelName };')(window, localStorage, crypto);
+    const T = window.__test;
+    const results = [];
+    const check = (name, cond) => results.push((cond ? 'PASS ' : 'FAIL ') + name);
+    const v1 = [{ provider: 'Llama.cpp (local:8080)', url: 'http://127.0.0.1:8080/v1', key: 'secret', useProxy: false,
+      models: [{ name: 'Gemma4 26A4B', context_window: '512k', vision: 'true' }, { name: 'whisper', context_window: 32768, vision: false }] }];
+    const n = T.normalizeOrMigrateModelsData(JSON.parse(JSON.stringify(v1)), 'global-ls');
+    check('v1 migrates, changed', !!n && n.changed && n.fromVersion === 1);
+    check('v1 keeps name/key', n.providers[0].models[0].name === 'Gemma4 26A4B' && n.providers[0].key === 'secret');
+    check('v1 gets provider id + model uuid', /^[0-9a-f-]{36}$/i.test(n.providers[0].id) && /^[0-9a-f-]{36}$/i.test(n.providers[0].models[0].uuid));
+    check('v1 type defaults to llm (no inference)', n.providers[0].models[1].type === 'llm');
+    check('v1 context moved to params', n.providers[0].models[0].params.context_window === '512k');
+    check('v2 re-run idempotent', T.normalizeOrMigrateModelsData({ version: 2, providers: n.providers, defaults: n.defaults }).changed === false);
+    check('corrupt shape rejected', T.normalizeOrMigrateModelsData({ nope: true }) === null);
+    const entry = { _provider: { defaults: { temperature: 0.7, vision: true } }, _model: { params: { temperature: null, vision: false }, vision: false, name: 'x' } };
+    const r = T.resolveModelParams(entry);
+    check('inheritance: model null -> provider', r.temperature === 0.7);
+    check('inheritance: explicit false overrides provider true', r.vision === false);
+    const body = T.applyResolvedParamsToBody({ model: 'm', messages: [], stream: true }, { temperature: 0.5, maxOutputTokens: 10, extraBody: { stream: false, model: 'evil', extra: 1 } });
+    check('applyResolvedParams: stream/model reserved', body.stream === true && body.model === 'm' && body.extra === 1 && body.max_tokens === 10);
+    document.getElementById('out').textContent = results.join('\n') + '\n' + results.filter(x => x.startsWith('FAIL')).length + ' failures';
+  })
+  .catch(e => { document.getElementById('out').textContent = 'HARNESS ERROR: ' + e.message; });
+</script>
+</body></html>

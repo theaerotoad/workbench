@@ -251,7 +251,43 @@ window.hideModelPickerWidget = hideModelPickerWidget;
 
 // --- mmNewProvider.js ---
 function mmNewProvider() {
-    return { provider: 'New Provider', url: '', key: '', useProxy: false, models: [{ name: '', context_window: DEFAULT_CONTEXT_WINDOW, vision: false }] };
+    return { id: newModelUuid(), provider: 'New Provider', url: '', key: '', useProxy: false, defaults: {}, models: [{ name: '', uuid: newModelUuid(), type: 'llm', context_window: DEFAULT_CONTEXT_WINDOW, vision: false, params: { context_window: DEFAULT_CONTEXT_WINDOW, vision: false } }] };
+}
+
+// --- Model registry UI state (D1) ---
+let _mmUiState = { filterType: 'all', filterProvider: 'all', search: '', editingPi: -1, editingMi: -1, editingProvider: false };
+function _mmRoleOptionsHtml(selectedUuid) {
+    const entries = getAllModelEntries();
+    return MODEL_ROLES.map(r => {
+        const opts = entries.filter(e => r.allowedTypes.includes(e.type)).map(e => `<option value="${escapeHTML(e.uuid)}"${e.uuid === selectedUuid ? ' selected' : ''}>${escapeHTML(e.displayName || e.name)} (${escapeHTML(e.providerName)})</option>`).join('');
+        return `<div class="mm-role-row"><label class="s-field-label">${escapeHTML(r.label)}</label><select class="s-input mm-role-select" data-role="${r.key}"><option value="">— Unassigned —</option>${opts}</select></div>`;
+    }).join('');
+}
+function _mmRekeySelection(oldProvider, oldName, newProvider, newName) {
+    const oldKey = `${oldProvider}::${oldName}`, newKey = `${newProvider}::${newName}`;
+    try {
+        if (localStorage.getItem('selected_model') === oldKey) window.lsSafeSet('selected_model', newKey);
+        if (typeof rootHandle !== 'undefined' && rootHandle && rootHandle.isWebDAV && typeof wsStorageName === 'function') {
+            const wsKey = wsStorageName(rootHandle);
+            if (wsKey && localStorage.getItem(`selected_model_${wsKey}`) === oldKey) window.lsSafeSet(`selected_model_${wsKey}`, newKey);
+        }
+    } catch (_) {}
+    if (typeof state !== 'undefined' && state && state.sessions) {
+        Object.values(state.sessions).forEach(s => { if (s && s.selectedModel && s.selectedModel.providerName === oldProvider && s.selectedModel.modelName === oldName) s.selectedModel = { providerName: newProvider, modelName: newName }; });
+    }
+}
+function _mmClearSelectionFor(oldProvider, oldName) {
+    const oldKey = `${oldProvider}::${oldName}`;
+    try {
+        if (localStorage.getItem('selected_model') === oldKey) localStorage.removeItem('selected_model');
+        if (typeof rootHandle !== 'undefined' && rootHandle && rootHandle.isWebDAV && typeof wsStorageName === 'function') {
+            const wsKey = wsStorageName(rootHandle);
+            if (wsKey && localStorage.getItem(`selected_model_${wsKey}`) === oldKey) localStorage.removeItem(`selected_model_${wsKey}`);
+        }
+    } catch (_) {}
+    if (typeof state !== 'undefined' && state && state.sessions) {
+        Object.values(state.sessions).forEach(s => { if (s && s.selectedModel && s.selectedModel.providerName === oldProvider && s.selectedModel.modelName === oldName) delete s.selectedModel; });
+    }
 }
 
 // --- AST_EXPORTS_START ---
@@ -477,71 +513,61 @@ function renderModelsModal(focusField) {
     if (hasProviders) {
         _mmSelectedIdx = Math.max(0, Math.min(_mmSelectedIdx, MODEL_PROVIDERS.length - 1));
     }
-
     window.modelsModalEl = (typeof modelsModalEl !== 'undefined' && modelsModalEl) || document.getElementById('models-modal');
     window.mmProviderListEl = (typeof mmProviderListEl !== 'undefined' && mmProviderListEl) || document.getElementById('mm-provider-list');
     window.mmDetailEl = (typeof mmDetailEl !== 'undefined' && mmDetailEl) || document.getElementById('mm-detail');
-
     if (!mmProviderListEl || !mmDetailEl) return;
-
     const addProvBtn = document.getElementById('mm-add-provider-btn');
     if (addProvBtn && !addProvBtn._hasClickListener) {
         addProvBtn._hasClickListener = true;
         addProvBtn.addEventListener('click', () => {
             MODEL_PROVIDERS.push(mmNewProvider());
             _mmSelectedIdx = MODEL_PROVIDERS.length - 1;
+            _mmUiState.editingProvider = true;
+            _mmUiState.editingPi = _mmSelectedIdx;
+            _mmUiState.editingMi = -1;
             commitModelsChange();
             renderModelsModal('.mm-detail-title-input');
         });
     }
-
-    // Left pane: the provider list, always in the same place.
     mmProviderListEl.innerHTML = !hasProviders
         ? `<div class="mm-empty" style="padding:18px 8px;">No providers yet</div>`
-        : MODEL_PROVIDERS.map((p, pi) => {
+        : `<div class="mm-provider-item${_mmUiState.filterProvider === 'all' ? ' active' : ''}" data-filter="all"><span class="mm-provider-item-name">All</span><span class="mm-provider-item-count">${MODEL_PROVIDERS.reduce((n, p) => n + (p.models || []).length, 0)}</span></div>`
+        + MODEL_PROVIDERS.map((p, pi) => {
             const modelCount = (p.models || []).length;
             return `
-            <div class="mm-provider-item${pi === _mmSelectedIdx ? ' active' : ''}" data-pi="${pi}">
+            <div class="mm-provider-item${_mmUiState.filterProvider === String(pi) ? ' active' : ''}" data-filter="${pi}">
                 <span class="mm-provider-item-name">${escapeHTML(p.provider || 'Unnamed provider')}</span>
                 <span class="mm-provider-item-count">${modelCount}</span>
+                <button type="button" class="mm-provider-edit-btn" data-edit-pi="${pi}" title="Edit provider"><span class="icon">settings</span></button>
             </div>`;
         }).join('');
-
     mmProviderListEl.querySelectorAll('.mm-provider-item').forEach(item => {
-        item.addEventListener('click', () => {
-            _mmSelectedIdx = Number(item.getAttribute('data-pi'));
-            modelsModalEl.classList.add('mm-detail-open'); // mobile: drill into detail
+        item.addEventListener('click', (e) => {
+            if (e.target.closest('.mm-provider-edit-btn')) return;
+            _mmUiState.filterProvider = item.getAttribute('data-filter');
             renderModelsModal();
         });
     });
-
-    // Right pane: details for the selected provider only.
+    mmProviderListEl.querySelectorAll('.mm-provider-edit-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            _mmUiState.editingPi = Number(btn.getAttribute('data-edit-pi'));
+            _mmUiState.editingProvider = true;
+            _mmUiState.editingMi = -1;
+            modelsModalEl.classList.add('mm-detail-open');
+            renderModelsModal();
+        });
+    });
     if (!hasProviders) {
         mmDetailEl.innerHTML = `<div class="mm-empty-detail">No providers configured yet.<br>Use "Add Provider" to create one.</div>`;
         return;
     }
-
-    const p = MODEL_PROVIDERS[_mmSelectedIdx];
-    const modelRows = (p.models || []).map((m, mi) => `
-        <div class="mm-model-row" data-mi="${mi}">
-            <div class="mm-model-name-wrap">
-                <input type="text" class="mm-model-name" data-field="name" placeholder="model-id" value="${escapeHTML(m.name || '')}" />
-                <button type="button" class="mm-model-search-btn" title="Browse models from API">
-                    <span class="icon">search</span>
-                </button>
-            </div>
-            <input type="text" class="mm-model-ctx" data-field="context_window" placeholder="context window" value="${m.context_window != null ? escapeHTML(String(m.context_window)) : ''}" />
-            <button type="button" class="mm-model-vision-btn${normalizeVisionFlag(m.vision) ? ' on' : ''}" aria-pressed="${normalizeVisionFlag(m.vision)}" title="${normalizeVisionFlag(m.vision) ? 'Vision enabled: this model can receive images. Click to disable.' : 'Vision disabled: image attachments and vision-only tools are unavailable. Click to enable.'}">
-                <span class="icon">${normalizeVisionFlag(m.vision) ? 'visibility' : 'visibility_off'}</span><span>Vision</span>
-            </button>
-            <button type="button" class="mm-model-remove-btn" title="Remove model">
-                <span class="icon">close</span>
-            </button>
-        </div>`).join('');
-
-    mmDetailEl.innerHTML = `
+    if (_mmUiState.editingProvider && _mmUiState.editingPi >= 0 && MODEL_PROVIDERS[_mmUiState.editingPi]) {
+        const p = MODEL_PROVIDERS[_mmUiState.editingPi];
+        const pd = p.defaults || {};
+        mmDetailEl.innerHTML = `
         <div class="mm-detail-head">
-            <button type="button" class="mm-back-btn" title="Back to providers"><span class="icon">arrow_back</span></button>
+            <button type="button" class="mm-back-btn" title="Back to models"><span class="icon">arrow_back</span></button>
             <input type="text" class="mm-detail-title-input" data-field="provider" placeholder="Provider name" value="${escapeHTML(p.provider || '')}" />
             <button type="button" class="mm-remove-provider-btn"><span class="icon">delete</span><span>Remove</span></button>
         </div>
@@ -553,25 +579,87 @@ function renderModelsModal(focusField) {
             <label class="s-field-label">API Key</label>
             <div class="mm-key-wrap">
                 <input type="password" class="s-input" data-field="key" placeholder="(optional)" value="${escapeHTML(p.key || '')}" />
-                <button type="button" class="mm-key-toggle" title="Show/hide key">
-                    <span class="icon">visibility</span>
-                </button>
+                <button type="button" class="mm-key-toggle" title="Show/hide key"><span class="icon">visibility</span></button>
             </div>
         </div>
         <div class="mm-row s-field s-field--row">
             <label class="s-field-label" id="mm-proxy-label" title="Route API requests through the local Python server to bypass CORS">Use Local Proxy</label>
             <button type="button" class="s-switch${p.useProxy ? ' s-switch--on' : ''}" id="mm-proxy-chk" role="switch" aria-checked="${!!p.useProxy}" aria-labelledby="mm-proxy-label"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
         </div>
-        <div class="mm-models-label">Models</div>
-        ${(p.models || []).length ? `<div class="mm-models-cols"><span class="c-name">Model id</span><span class="c-ctx">Context</span><span class="c-vision">Vision</span><span class="c-rm"></span></div>` : ''}
-        ${modelRows || '<div class="mm-empty" style="padding:8px 0;">No models yet</div>'}
-        <button type="button" class="mm-add-model-btn"><span class="icon">add</span><span>Add Model</span></button>
-    `;
-
-    wireModelsDetailEvents();
-    const mmBackBtn = mmDetailEl.querySelector('.mm-back-btn');
-    if (mmBackBtn) mmBackBtn.addEventListener('click', () => modelsModalEl.classList.remove('mm-detail-open'));
-
+        <div class="mm-models-label">Provider defaults (inherit when a model does not set a value)</div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Default temperature</label><input type="text" class="s-input" data-pdefault="temperature" placeholder="inherit" value="${pd.temperature != null ? escapeHTML(String(pd.temperature)) : ''}" /></div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Default timeout (ms)</label><input type="text" class="s-input" data-pdefault="timeoutMs" placeholder="inherit" value="${pd.timeoutMs != null ? escapeHTML(String(pd.timeoutMs)) : ''}" /></div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Default max retries</label><input type="text" class="s-input" data-pdefault="maxRetries" placeholder="inherit" value="${pd.maxRetries != null ? escapeHTML(String(pd.maxRetries)) : ''}" /></div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Default max request chars</label><input type="text" class="s-input" data-pdefault="maxRequestChars" placeholder="inherit" value="${pd.maxRequestChars != null ? escapeHTML(String(pd.maxRequestChars)) : ''}" /></div>`;
+        _wireProviderEditor();
+        return;
+    }
+    if (_mmUiState.editingMi >= 0 && MODEL_PROVIDERS[_mmUiState.editingPi] && MODEL_PROVIDERS[_mmUiState.editingPi].models[_mmUiState.editingMi]) {
+        const p = MODEL_PROVIDERS[_mmUiState.editingPi];
+        const m = p.models[_mmUiState.editingMi];
+        const mp = m.params || {};
+        const typeOpts = MODEL_TYPES.map(t => `<option value="${t}"${t === (m.type || 'llm') ? ' selected' : ''}>${t}</option>`).join('');
+        mmDetailEl.innerHTML = `
+        <div class="mm-detail-head">
+            <button type="button" class="mm-back-btn" title="Back to models"><span class="icon">arrow_back</span></button>
+            <input type="text" class="mm-detail-title-input" data-field="displayName" placeholder="Display name (optional)" value="${escapeHTML(m.displayName || '')}" />
+            <button type="button" class="mm-remove-model-btn"><span class="icon">delete</span><span>Remove</span></button>
+        </div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Model ID (API name)</label>
+            <div class="mm-key-wrap">
+                <input type="text" class="s-input" data-field="name" placeholder="model-id" value="${escapeHTML(m.name || '')}" />
+                <button type="button" class="mm-model-search-btn" title="Browse models from API"><span class="icon">search</span></button>
+            </div>
+        </div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Provider</label>
+            <select class="s-input" data-field="providerIdx">${MODEL_PROVIDERS.map((pp, pi2) => `<option value="${pi2}"${pi2 === _mmUiState.editingPi ? ' selected' : ''}>${escapeHTML(pp.provider || 'Unnamed provider')}</option>`).join('')}</select>
+        </div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Model type</label>
+            <select class="s-input" data-field="type">${typeOpts}</select>
+        </div>
+        <div class="mm-models-label">Parameters (blank = inherit from provider)</div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Context window</label><input type="text" class="s-input" data-mparam="context_window" placeholder="inherit" value="${mp.context_window != null ? escapeHTML(String(mp.context_window)) : (m.context_window != null ? escapeHTML(String(m.context_window)) : '')}" /></div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Temperature</label><input type="text" class="s-input" data-mparam="temperature" placeholder="inherit" value="${mp.temperature != null ? escapeHTML(String(mp.temperature)) : ''}" /></div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Max output tokens</label><input type="text" class="s-input" data-mparam="maxOutputTokens" placeholder="inherit" value="${mp.maxOutputTokens != null ? escapeHTML(String(mp.maxOutputTokens)) : ''}" /></div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Top P</label><input type="text" class="s-input" data-mparam="topP" placeholder="inherit" value="${mp.topP != null ? escapeHTML(String(mp.topP)) : ''}" /></div>
+        <div class="mm-row s-field s-field--row">
+            <label class="s-field-label">Vision</label>
+            <button type="button" class="s-switch${normalizeVisionFlag(mp.vision !== undefined ? mp.vision : m.vision) ? ' s-switch--on' : ''}" id="mm-vision-chk" role="switch" aria-checked="${normalizeVisionFlag(mp.vision !== undefined ? mp.vision : m.vision)}"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
+        </div>
+        <div class="mm-models-label">Assign as default for</div>
+        ${_mmRoleOptionsHtml(m.uuid)}`;
+        _wireModelInspector();
+        return;
+    }
+    const assigned = MODEL_ROLES.filter(r => MODEL_DEFAULTS[r.key]).length;
+    const typePills = ['all', ...MODEL_TYPES].map(t => `<button type="button" class="mm-filter-pill${_mmUiState.filterType === t ? ' active' : ''}" data-type="${t}">${t}</button>`).join('');
+    const q = _mmUiState.search.toLowerCase();
+    const rows = [];
+    MODEL_PROVIDERS.forEach((p, pi) => {
+        if (_mmUiState.filterProvider !== 'all' && _mmUiState.filterProvider !== String(pi)) return;
+        (p.models || []).forEach((m, mi) => {
+            const type = MODEL_TYPES.includes(m.type) ? m.type : 'llm';
+            if (_mmUiState.filterType !== 'all' && _mmUiState.filterType !== type) return;
+            if (q && !`${m.name || ''} ${m.displayName || ''}`.toLowerCase().includes(q)) return;
+            const role = getModelRole(m.uuid);
+            rows.push(`<div class="mm-model-row mm-list-row" data-pi="${pi}" data-mi="${mi}">
+                <span class="mm-type-badge">${type}</span>
+                <span class="mm-model-name-wrap">${escapeHTML(m.displayName || m.name || '(unnamed)')}</span>
+                <span class="mm-model-sub">${escapeHTML(m.name || '')} · ${escapeHTML(p.provider || '')}</span>
+                ${role ? `<span class="mm-role-badge">${role}</span>` : ''}
+                <span class="mm-model-ctx">${escapeHTML(String((m.params && m.params.context_window) || m.context_window || ''))}</span>
+            </div>`);
+        });
+    });
+    mmDetailEl.innerHTML = `
+        <div class="mm-models-label">Default Roles (${assigned}/${MODEL_ROLES.length} assigned)</div>
+        ${_mmRoleOptionsHtml(null)}
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Search models</label><input type="text" class="s-input mm-search-input" placeholder="Filter by name…" value="${escapeHTML(_mmUiState.search)}" /></div>
+        <div class="mm-filter-row">${typePills}</div>
+        <div class="mm-models-cols"><span class="c-name">Model</span><span class="c-ctx">Context</span><span class="c-rm"></span></div>
+        ${rows.join('') || '<div class="mm-empty" style="padding:8px 0;">No models match the current filters</div>'}
+        <button type="button" class="mm-add-model-btn"><span class="icon">add</span><span>Add Model</span></button>`;
+    _wireModelList();
     if (focusField) {
         const target = mmDetailEl.querySelector(focusField);
         if (target) { target.focus(); if (target.select) target.select(); }
@@ -770,166 +858,182 @@ window.showModelPickerWidget = showModelPickerWidget;
 // --- AST_EXPORTS_END ---
 
 // --- wireModelsDetailEvents.js ---
-function wireModelsDetailEvents() {
-    const pi = _mmSelectedIdx;
-
-    // Provider name (lives in the title input now)
-    const titleInput = mmDetailEl.querySelector('.mm-detail-title-input');
-    titleInput.addEventListener('change', () => {
-        MODEL_PROVIDERS[pi].provider = titleInput.value;
-        commitModelsChange();
-        renderModelsModal(); // refresh the left-pane label too
-    });
-
-    // Other provider-level fields (url, key, useProxy)
-    mmDetailEl.querySelectorAll('.mm-row input[data-field]').forEach(inp => {
+function _mmParseNum(v) {
+    if (v === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+}
+function _wireProviderEditor() {
+    const pi = _mmUiState.editingPi;
+    const p = MODEL_PROVIDERS[pi];
+    const back = mmDetailEl.querySelector('.mm-back-btn');
+    if (back) back.addEventListener('click', () => { _mmUiState.editingProvider = false; modelsModalEl.classList.remove('mm-detail-open'); renderModelsModal(); });
+    mmDetailEl.querySelectorAll('input[data-field]').forEach(inp => {
         inp.addEventListener('change', () => {
             const field = inp.getAttribute('data-field');
-            MODEL_PROVIDERS[pi][field] = inp.type === 'checkbox' ? inp.checked : inp.value;
+            const oldName = field === 'provider' ? p.provider : null;
+            p[field] = inp.value;
+            if (field === 'provider' && oldName && oldName !== inp.value) {
+                (p.models || []).forEach(m => _mmRekeySelection(oldName, m.name, inp.value, m.name));
+            }
+            commitModelsChange();
+            if (field === 'provider') renderModelsModal();
+        });
+    });
+    mmDetailEl.querySelectorAll('input[data-pdefault]').forEach(inp => {
+        inp.addEventListener('change', () => {
+            p.defaults = p.defaults || {};
+            const key = inp.getAttribute('data-pdefault');
+            const n = _mmParseNum(inp.value.trim());
+            if (n === undefined) delete p.defaults[key]; else p.defaults[key] = n;
             commitModelsChange();
         });
     });
-
-    // Use Local Proxy kit switch (was a native checkbox).
     const proxySwitch = mmDetailEl.querySelector('#mm-proxy-chk.s-switch');
-    if (proxySwitch) {
-        proxySwitch.addEventListener('click', () => {
-            const isOn = proxySwitch.getAttribute('aria-checked') !== 'true';
-            proxySwitch.setAttribute('aria-checked', String(isOn));
-            proxySwitch.classList.toggle('s-switch--on', isOn);
-            MODEL_PROVIDERS[pi].useProxy = isOn;
-            commitModelsChange();
-        });
-    }
-
-    // Show/hide API key
+    if (proxySwitch) proxySwitch.addEventListener('click', () => {
+        const isOn = proxySwitch.getAttribute('aria-checked') !== 'true';
+        proxySwitch.setAttribute('aria-checked', String(isOn));
+        proxySwitch.classList.toggle('s-switch--on', isOn);
+        p.useProxy = isOn; commitModelsChange();
+    });
     const keyToggle = mmDetailEl.querySelector('.mm-key-toggle');
-    if (keyToggle) {
-        keyToggle.addEventListener('click', () => {
-            const input = keyToggle.previousElementSibling;
-            const icon = keyToggle.querySelector('.icon');
-            const showing = input.type === 'text';
-            input.type = showing ? 'password' : 'text';
-            icon.textContent = showing ? 'visibility' : 'visibility_off';
-        });
-    }
-
-    // Model-level field edits (name, context_window)
-    mmDetailEl.querySelectorAll('.mm-model-row input[data-field]').forEach(inp => {
-        inp.addEventListener('change', () => {
-            const row = inp.closest('.mm-model-row');
-            const mi = Number(row.getAttribute('data-mi'));
-            const field = inp.getAttribute('data-field');
-
-            // Capture the old value BEFORE mutating, so we can re-key localStorage on rename.
-            const oldValue = field === 'name' ? (MODEL_PROVIDERS[pi].models[mi].name || '') : null;
-
-            if (field === 'context_window') {
-                if (inp.value.trim() === '') delete MODEL_PROVIDERS[pi].models[mi].context_window;
-                else {
-                    const n = typeof parseContextWindowValue === 'function' ? parseContextWindowValue(inp.value) : 0;
-                    if (!n) {
-                        if (typeof window.showToast === 'function') window.showToast(`Invalid context window "${inp.value}" — enter a number, e.g. 512000 or 512k.`, 'error');
-                        return; // keep previous value; do not fall back to DEFAULT_CONTEXT_WINDOW
-                    }
-                    MODEL_PROVIDERS[pi].models[mi].context_window = n;
-                }
-            } else {
-                MODEL_PROVIDERS[pi].models[mi][field] = inp.value;
-            }
-
-            // Re-key localStorage when a model name changes and the selected model was that model.
-            if (field === 'name' && oldValue && oldValue !== inp.value) {
-                const stored = localStorage.getItem('selected_model');
-                const oldKey = `${MODEL_PROVIDERS[pi].provider}::${oldValue}`;
-                if (stored === oldKey) {
-                    window.lsSafeSet('selected_model', `${MODEL_PROVIDERS[pi].provider}::${inp.value}`);
-                }
-            }
-
-            commitModelsChange();
-            if (field === 'name') renderModelsModal(); // refresh model count badge on the left
-        });
+    if (keyToggle) keyToggle.addEventListener('click', () => {
+        const input = keyToggle.previousElementSibling;
+        const icon = keyToggle.querySelector('.icon');
+        const showing = input.type === 'text';
+        input.type = showing ? 'password' : 'text';
+        icon.textContent = showing ? 'visibility' : 'visibility_off';
     });
-
-    // Toggle vision capability for a model
-    mmDetailEl.querySelectorAll('.mm-model-vision-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const mi = Number(btn.closest('.mm-model-row').getAttribute('data-mi'));
-            const model = MODEL_PROVIDERS[pi].models[mi];
-            model.vision = !normalizeVisionFlag(model.vision);
-            commitModelsChange();
-            renderModelsModal();
-        });
-    });
-
-    // Remove a single model
-    mmDetailEl.querySelectorAll('.mm-model-remove-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const mi = Number(btn.closest('.mm-model-row').getAttribute('data-mi'));
-            const removedName = (MODEL_PROVIDERS[pi].models[mi] && MODEL_PROVIDERS[pi].models[mi].name) || '';
-            MODEL_PROVIDERS[pi].models.splice(mi, 1);
-            if (removedName) {
-                const stored = localStorage.getItem('selected_model');
-                if (stored === `${MODEL_PROVIDERS[pi].provider}::${removedName}`) {
-                    localStorage.removeItem('selected_model');
-                }
-            }
-            commitModelsChange();
-            renderModelsModal();
-        });
-    });
-
-    // Browse models from the provider's API and fill the name field
-    mmDetailEl.querySelectorAll('.mm-model-search-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const mi = Number(btn.closest('.mm-model-row').getAttribute('data-mi'));
-            const provider = MODEL_PROVIDERS[pi];
-            const currentName = (provider.models[mi] && provider.models[mi].name) || '';
-            const modelInfo = { label: currentName, url: provider.url || '', key: provider.key || '', useProxy: !!provider.useProxy };
-
-            const btnRect = btn.getBoundingClientRect();
-            showModelPicker(null, null, { top: btnRect.bottom, left: btnRect.left }, currentName, modelInfo, (modelId) => {
-                if (modelId !== currentName) {
-                    const oldKey = `${provider.provider}::${currentName}`;
-                    const stored = localStorage.getItem('selected_model');
-                    if (stored === oldKey) {
-                        window.lsSafeSet('selected_model', `${provider.provider}::${modelId}`);
-                    }
-                }
-                MODEL_PROVIDERS[pi].models[mi].name = modelId;
-                commitModelsChange();
-                renderModelsModal();
-            });
-        });
-    });
-
-    // Add a model to the selected provider
-    const addModelBtn = mmDetailEl.querySelector('.mm-add-model-btn');
-    if (addModelBtn) {
-        addModelBtn.addEventListener('click', () => {
-            MODEL_PROVIDERS[pi].models = MODEL_PROVIDERS[pi].models || [];
-            const newIdx = MODEL_PROVIDERS[pi].models.length;
-            MODEL_PROVIDERS[pi].models.push({ name: '', context_window: DEFAULT_CONTEXT_WINDOW, vision: false });
-            commitModelsChange();
-            renderModelsModal(`.mm-model-row[data-mi="${newIdx}"] .mm-model-name`);
-        });
-    }
-
-    // Remove the whole provider
     const removeBtn = mmDetailEl.querySelector('.mm-remove-provider-btn');
-    removeBtn.addEventListener('click', async () => {
-        const name = MODEL_PROVIDERS[pi].provider || 'this provider';
-        if (!await confirmDialog(`Remove "${name}" and all its models?`, { confirmLabel: 'Remove', danger: true })) return;
-        MODEL_PROVIDERS.splice(pi, 1);
+    if (removeBtn) removeBtn.addEventListener('click', async () => {
+        if (!await confirmDialog(`Remove "${p.provider}" and all its models?`, { confirmLabel: 'Remove', danger: true })) return;
+        const removed = MODEL_PROVIDERS.splice(pi, 1);
+        (removed[0].models || []).forEach(m => _mmClearSelectionFor(removed[0].provider, m.name));
+        Object.keys(MODEL_DEFAULTS).forEach(k => { if (!(removed[0].models || []).some(m => m.uuid === MODEL_DEFAULTS[k])) return; delete MODEL_DEFAULTS[k]; });
+        _mmUiState.editingProvider = false;
         modelsModalEl.classList.remove('mm-detail-open');
-        if (_mmSelectedIdx >= MODEL_PROVIDERS.length) _mmSelectedIdx = MODEL_PROVIDERS.length - 1;
         commitModelsChange();
         renderModelsModal();
     });
 }
+function _wireModelInspector() {
+    const pi = _mmUiState.editingPi, mi = _mmUiState.editingMi;
+    const p = MODEL_PROVIDERS[pi], m = p.models[mi];
+    const back = mmDetailEl.querySelector('.mm-back-btn');
+    if (back) back.addEventListener('click', () => { _mmUiState.editingMi = -1; modelsModalEl.classList.remove('mm-detail-open'); renderModelsModal(); });
+    const titleInput = mmDetailEl.querySelector('.mm-detail-title-input');
+    if (titleInput) titleInput.addEventListener('change', () => { m.displayName = titleInput.value.trim() || undefined; commitModelsChange(); renderModelsModal(); });
+    mmDetailEl.querySelectorAll('input[data-field], select[data-field]').forEach(inp => {
+        inp.addEventListener('change', () => {
+            const field = inp.getAttribute('data-field');
+            if (field === 'name') {
+                const oldName = m.name || '';
+                if (oldName !== inp.value) { m.name = inp.value; _mmRekeySelection(p.provider, oldName, p.provider, inp.value); commitModelsChange(); renderModelsModal(); }
+            } else if (field === 'type') {
+                m.type = inp.value; commitModelsChange();
+                Object.keys(MODEL_DEFAULTS).forEach(k => { const r = MODEL_ROLES.find(x => x.key === k); if (r && MODEL_DEFAULTS[k] === m.uuid && !r.allowedTypes.includes(m.type)) delete MODEL_DEFAULTS[k]; });
+                renderModelsModal();
+            } else if (field === 'providerIdx') {
+                const target = MODEL_PROVIDERS[Number(inp.value)];
+                if (target && target !== p) {
+                    const oldProvider = p.provider;
+                    p.models.splice(mi, 1);
+                    target.models.push(m);
+                    _mmUiState.editingPi = Number(inp.value);
+                    _mmUiState.editingMi = target.models.length - 1;
+                    _mmRekeySelection(oldProvider, m.name, target.provider, m.name);
+                    commitModelsChange(); renderModelsModal();
+                }
+            }
+        });
+    });
+    mmDetailEl.querySelectorAll('input[data-mparam]').forEach(inp => {
+        inp.addEventListener('change', () => {
+            m.params = m.params || {};
+            const key = inp.getAttribute('data-mparam');
+            const raw = inp.value.trim();
+            if (key === 'context_window') {
+                if (raw === '') { delete m.params.context_window; delete m.context_window; }
+                else {
+                    const n = parseContextWindowValue(raw);
+                    if (!n) { window.showToast?.(`Invalid context window "${raw}" — enter a number, e.g. 512000 or 512k.`, 'error'); return; }
+                    m.params.context_window = n; m.context_window = n;
+                }
+            } else {
+                const n = _mmParseNum(raw);
+                if (n === undefined) delete m.params[key]; else m.params[key] = n;
+            }
+            commitModelsChange();
+        });
+    });
+    const visionSwitch = mmDetailEl.querySelector('#mm-vision-chk.s-switch');
+    if (visionSwitch) visionSwitch.addEventListener('click', () => {
+        const isOn = visionSwitch.getAttribute('aria-checked') !== 'true';
+        visionSwitch.setAttribute('aria-checked', String(isOn));
+        visionSwitch.classList.toggle('s-switch--on', isOn);
+        m.params = m.params || {}; m.params.vision = isOn; m.vision = isOn;
+        commitModelsChange();
+    });
+    mmDetailEl.querySelectorAll('.mm-role-select').forEach(sel => {
+        sel.addEventListener('change', () => {
+            if (sel.value === m.uuid) setDefaultModel(sel.getAttribute('data-role'), sel.value);
+            else if (!sel.value) setDefaultModel(sel.getAttribute('data-role'), null);
+            else renderModelsModal();
+        });
+    });
+    const searchBtn = mmDetailEl.querySelector('.mm-model-search-btn');
+    if (searchBtn) searchBtn.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const rect = searchBtn.getBoundingClientRect();
+        showModelPicker(null, null, { top: rect.bottom, left: rect.left }, m.name || '', { label: m.name || '', url: p.url || '', key: p.key || '', useProxy: !!p.useProxy }, (modelId) => {
+            const oldName = m.name || '';
+            if (modelId !== oldName) { m.name = modelId; _mmRekeySelection(p.provider, oldName, p.provider, modelId); }
+            commitModelsChange(); renderModelsModal();
+        });
+    });
+    const removeBtn = mmDetailEl.querySelector('.mm-remove-model-btn');
+    if (removeBtn) removeBtn.addEventListener('click', () => {
+        const removedName = m.name || '';
+        p.models.splice(mi, 1);
+        _mmClearSelectionFor(p.provider, removedName);
+        Object.keys(MODEL_DEFAULTS).forEach(k => { if (MODEL_DEFAULTS[k] === m.uuid) delete MODEL_DEFAULTS[k]; });
+        _mmUiState.editingMi = -1;
+        modelsModalEl.classList.remove('mm-detail-open');
+        commitModelsChange(); renderModelsModal();
+    });
+}
+function _wireModelList() {
+    mmDetailEl.querySelectorAll('.mm-role-select').forEach(sel => {
+        sel.addEventListener('change', () => setDefaultModel(sel.getAttribute('data-role'), sel.value || null));
+    });
+    const searchInput = mmDetailEl.querySelector('.mm-search-input');
+    if (searchInput) searchInput.addEventListener('input', () => { _mmUiState.search = searchInput.value; renderModelsModal(); });
+    mmDetailEl.querySelectorAll('.mm-filter-pill').forEach(pill => {
+        pill.addEventListener('click', () => { _mmUiState.filterType = pill.getAttribute('data-type'); renderModelsModal(); });
+    });
+    mmDetailEl.querySelectorAll('.mm-list-row').forEach(row => {
+        row.addEventListener('click', () => {
+            _mmUiState.editingPi = Number(row.getAttribute('data-pi'));
+            _mmUiState.editingMi = Number(row.getAttribute('data-mi'));
+            _mmUiState.editingProvider = false;
+            modelsModalEl.classList.add('mm-detail-open');
+            renderModelsModal();
+        });
+    });
+    const addModelBtn = mmDetailEl.querySelector('.mm-add-model-btn');
+    if (addModelBtn) addModelBtn.addEventListener('click', () => {
+        const pi = _mmUiState.filterProvider !== 'all' ? Number(_mmUiState.filterProvider) : _mmSelectedIdx;
+        const p = MODEL_PROVIDERS[pi];
+        if (!p) return;
+        p.models = p.models || [];
+        p.models.push({ name: '', uuid: newModelUuid(), type: 'llm', context_window: DEFAULT_CONTEXT_WINDOW, vision: false, params: { context_window: DEFAULT_CONTEXT_WINDOW, vision: false } });
+        _mmUiState.editingPi = pi;
+        _mmUiState.editingMi = p.models.length - 1;
+        commitModelsChange();
+        renderModelsModal('.mm-detail-title-input');
+    });
+}
+function wireModelsDetailEvents() { /* Retained for compatibility; rendering now wires per-view helpers. */ }
 
 // --- AST_EXPORTS_START ---
 window.wireModelsDetailEvents = wireModelsDetailEvents;

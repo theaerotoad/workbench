@@ -52,7 +52,7 @@ function closeWorkspace() {
         const wsKey = wsStorageName(rootHandle);
         try {
             if (AppConfig._data) window.lsSafeSet(`app_config_${wsKey}`, JSON.stringify(AppConfig._data));
-            if (typeof MODEL_PROVIDERS !== 'undefined') window.lsSafeSet(`models_${wsKey}`, JSON.stringify(MODEL_PROVIDERS));
+            if (typeof MODEL_PROVIDERS !== 'undefined') window.lsSafeSet(`models_${wsKey}`, JSON.stringify({ version: MODELS_SCHEMA_VERSION, providers: MODEL_PROVIDERS, defaults: (typeof MODEL_DEFAULTS !== 'undefined' ? MODEL_DEFAULTS : {}) }));
             if (typeof MODE_PROMPTS !== 'undefined') window.lsSafeSet(`mode_prompts_${wsKey}`, JSON.stringify(MODE_PROMPTS));
             if (typeof getWorkspaceToolsConfig === 'function') {
                 const cfg = getWorkspaceToolsConfig();
@@ -1209,13 +1209,8 @@ async function syncAgentFilesWithWorkspace() {
 
             const wsModelsKey = `models_${wsKey}`;
             const storedModels = localStorage.getItem(wsModelsKey);
-            if (storedModels) {
-                const p = JSON.parse(storedModels);
-                if (isValidProvidersShape(p)) {
-                    MODEL_PROVIDERS = p;
-                    ensureModelUuids();
-                    window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
-                }
+            if (storedModels && window.adoptModelsFromText) {
+                await window.adoptModelsFromText(storedModels, `workspace-ls:${wsKey}`);
             }
 
             const wsPromptsKey = `mode_prompts_${wsKey}`;
@@ -1310,17 +1305,17 @@ async function syncAgentFilesWithWorkspace() {
             } catch(e) { return null; }
         };
 
-        const mText = await readDisk(MODELS_FILE);
+        // Force a real disk read: registry.files may hold a generated virtual copy.
+        let mText = null;
+        try {
+            const f = await window.getFileByPath(MODELS_FILE);
+            mText = await f.text();
+        } catch(e) { mText = null; }
         if (mText) {
-            try { 
-                const p = JSON.parse(mText);
-                if (isValidProvidersShape(p)) {
-                    MODEL_PROVIDERS = p; 
-                    ensureModelUuids();
-                    window.lsSafeSet('models_json', JSON.stringify(MODEL_PROVIDERS));
-                }
-            } catch(e) {}
-        } else {
+            if (window.adoptModelsFromText) {
+                await window.adoptModelsFromText(mText, 'disk');
+            }
+        } else if (!Array.isArray(MODEL_PROVIDERS) || !MODEL_PROVIDERS.length) {
             await writeAgentFileToDisk(MODELS_FILE, modelsFileContent());
         }
 
@@ -1503,7 +1498,9 @@ async function syncAgentFilesWithWorkspace() {
         }
 
     } else {
-        await writeAgentFileToDisk(MODELS_FILE, modelsFileContent());
+        if (!Array.isArray(MODEL_PROVIDERS) || !MODEL_PROVIDERS.length) {
+            await writeAgentFileToDisk(MODELS_FILE, modelsFileContent());
+        }
         await writeAgentFileToDisk(CONFIG_FILE, configFileText());
 
         for (const mode of PROMPT_MODE_ORDER) {

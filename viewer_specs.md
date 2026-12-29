@@ -209,9 +209,10 @@ Write operations on the opened file require `"write"`; writes to other workspace
 
 All model requests are routed host-side using the provider's configured endpoint URL, `Authorization` header, and `/proxy` setting. API keys and endpoint URLs never enter the sandboxed iframe, and keys are redacted from error messages. Closing or reloading the tab automatically aborts all active streams.
 
-- **`api.listModels() -> Promise<Array<{ id, uuid, provider, name, displayName, contextWindow, vision }>>`**
-  Returns public metadata for all configured models in Settings → Models.
-- **`api.getActiveModel() -> Promise<{ id, uuid, provider, name, displayName, contextWindow, vision } | null>`**
+- **`api.listModels() -> Promise<Array<{ id, uuid, provider, name, displayName, contextWindow, vision, type }>>`**
+  Returns public metadata for all configured models in Settings → Models. `type`
+  is one of `llm`, `type1`, `tts`, `stt`, `image_gen`, `image_edit`, `other`.
+- **`api.getActiveModel() -> Promise<{ id, uuid, provider, name, displayName, contextWindow, vision, type } | null>`**
   Returns public metadata for Ion's currently selected active model (or `null` if none is configured).
 - **`api.chatStream(req, callbacks?) -> { streamId, abort, promise }`**
   Starts a clean-room chat-completion request with only the messages and parameters passed in `req` (no Ion system prompt, chat history, or tool definitions):

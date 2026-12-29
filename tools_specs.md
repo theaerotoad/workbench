@@ -289,12 +289,23 @@ Networking & Model Delegation
     bypass local network / CORS limitations of the worker. opts: { headers?:
     object, body?: string, timeoutMs?: number }.
   - api.listModels() -> Promise<Array<{ id: string, provider: string, name:
-    string }>> Returns all configured models with sanitized IDs (UUIDs). Never
+    string, type: string, displayName: string, contextWindow: number,
+    vision: boolean }>> Returns all configured models with sanitized IDs (UUIDs)
+    and public metadata only (no URL, key, headers, or extraBody). Never
     exposes credentials.
+  - api.getDefaultModel(role: string) -> Promise<{ id, uuid, provider, name, type } | null>
+    Returns the current default model for a role (`primary`, `title`,
+    `compression`, `subagent`, `type1`, `image_gen`, `image_edit`, `tts`, `stt`).
+  - api.getModelParams(modelId) -> Promise<{ context_window, vision, timeoutMs,
+    maxRetries, params, type, ... } | null> Host-side resolved (inherited)
+    parameters for a model. Never exposes URL/key/customHeaders/extraBody.
   - api.callModel(modelId, opts) -> Promise<{ ok: boolean, status: number, text:
     string } | { error: string }> Executes a model call via host authorization
-    for a model assigned via a "model" setting. opts: { path: string, body:
-    string, timeoutMs?: number }.
+    for a model assigned via a "model" setting, or (when the setting is unset)
+    the default for that setting's `defaultRole`. opts: { path: string, body:
+    string, timeoutMs?: number }. Timeout precedence: call arg > tool setting >
+    model param > provider default > 15s (max 600s). Type/endpoint compatibility
+    is enforced host-side (e.g. image paths require an `image_gen` model).
 
 Restricted Internal Host APIs
 

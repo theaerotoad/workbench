@@ -108,29 +108,17 @@ function applyConfigToUI() {
         emptyTitle: 'Inherit the active chat model, or pick a dedicated model for subagents'
     };
     if (saModelBtn) {
+        // Subagent model is now a role default (defaults.subagent); this button is a
+        // convenience view that opens the Model Providers & Routing pane instead.
+        const roleEntry = (typeof window.getDefaultModel === 'function') ? window.getDefaultModel('subagent') : null;
         if (typeof window.setToolModelBtnLabel === 'function') {
-            window.setToolModelBtnLabel(saModelBtn, AppConfig.get('subagent-model', ''), saModelEmptyOpts);
+            window.setToolModelBtnLabel(saModelBtn, roleEntry ? roleEntry.uuid : AppConfig.get('subagent-model', ''), saModelEmptyOpts);
         }
         if (!saModelBtn._hasConfigListener) {
             saModelBtn._hasConfigListener = true;
             saModelBtn.addEventListener('click', () => {
-                if (typeof window.openToolModelPicker !== 'function') return;
-                window.openToolModelPicker(
-                    saModelBtn,
-                    AppConfig.get('subagent-model', ''),
-                    (id) => {
-                        const cleanId = id || '';
-                        AppConfig.set('subagent-model', cleanId);
-                        if (typeof window.setToolModelBtnLabel === 'function') {
-                            window.setToolModelBtnLabel(saModelBtn, cleanId, saModelEmptyOpts);
-                        }
-                    },
-                    {
-                        allowDefault: true,
-                        defaultLabel: 'Active chat model (default)',
-                        defaultSubLabel: 'inherit'
-                    }
-                );
+                if (typeof window.openSettingsModal === 'function') window.openSettingsModal('models');
+                else if (typeof window.renderModelsModal === 'function') window.renderModelsModal();
             });
         }
     }

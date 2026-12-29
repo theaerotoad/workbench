@@ -40,7 +40,7 @@ function _normalizeModelEntry(entry) {
     const displayName = String(entry.displayName || model);
     const useProxy = !!entry.useProxy;
     const hasVision = !!(entry.hasVision !== undefined ? entry.hasVision : entry.vision);
-    return { url, model, key, providerName, displayName, useProxy, hasVision };
+    return { url, model, key, providerName, displayName, useProxy, hasVision, uuid: String(entry.uuid || ''), type: String(entry.type || 'llm'), contextWindow: Number(entry.contextWindow) || 0, params: (entry.params && typeof entry.params === 'object') ? entry.params : {}, resolvedParams: entry.resolvedParams || null, _provider: entry._provider || null, _model: entry._model || null };
 }
 
 function _resolveEffortForModel(requestedEffort, providerName, model) {
@@ -129,6 +129,11 @@ async function streamChatCompletion(opts = {}) {
         }
         if (wireEffort) {
             requestBody.reasoning_effort = wireEffort;
+        }
+        if (typeof window.applyResolvedParamsToBody === 'function') {
+            const resolved = entry.resolvedParams || (typeof window.resolveModelParams === 'function' ? window.resolveModelParams(entry) : null);
+            const rejected = (typeof window.getRejectedParams === 'function') ? (window.getRejectedParams()[`${entry.providerName || ''}::${entry.model || ''}`] || []) : [];
+            if (resolved) Object.assign(requestBody, window.applyResolvedParamsToBody({}, resolved, { rejected }));
         }
 
         const bodyStr = JSON.stringify(requestBody);

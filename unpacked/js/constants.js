@@ -58,7 +58,6 @@ const CONFIG_DEFAULTS = {
     'notify-workspace-changes-max': '25',
     'image-retention-enabled': 'true',
     'image-retention-keep': '8',
-    'image-size-guard-enabled': 'true',
     'max-request-chars': '10000000',
     'subagent-model': '',
     'subagent-allow-async': 'false',
@@ -251,7 +250,7 @@ const BINARY_MAGIC = [
 ];
 const BUILTIN_TOOL_NAMES = ['read', 'edit', 'write', 'grep', 'find', 'rename', 'delete', 'preview_image', 'contact_sheet', 'view_pdf', 'load_skill', 'map', 'changes', 'subagent'];
 const CLEARDATA_LS_KEYS = {
-    models: ['models_json', 'selected_model'],
+    models: ['models_json', 'selected_model', 'models_json_v1_backup', 'models_revision', 'reasoning_effort', 'reasoning_effort_caps', 'request_char_limits', 'model_rejected_params'],
     customTools: ['tool_files_json', 'tool_lock_state', 'tool_deleted_names', 'tool_perm_state', 'tool_settings_state'],
     settings: [
         'app_config_json', 'mode_prompts_json', 'prompt-history', 'last_mode',
@@ -409,7 +408,21 @@ const MODE_CONFIG = {
 };
 let MODE_LABELS = { plan: 'Plan', ask: 'Ask', code: 'Code' };
 let MODEL_PROVIDERS = [];
+let MODEL_DEFAULTS = {};
 const MODELS_FILE = '.agent/models.json';
+const MODELS_SCHEMA_VERSION = 2;
+const MODEL_TYPES = ['llm', 'type1', 'tts', 'stt', 'image_gen', 'image_edit', 'other'];
+const MODEL_ROLES = [
+    { key: 'primary', label: 'Primary Chat LLM', allowedTypes: ['llm'] },
+    { key: 'title', label: 'Title Generation LLM', allowedTypes: ['llm'] },
+    { key: 'compression', label: 'Compression LLM', allowedTypes: ['llm'] },
+    { key: 'subagent', label: 'Default Subagent Model', allowedTypes: ['llm'] },
+    { key: 'type1', label: 'Type 1 Decision Model', allowedTypes: ['type1'] },
+    { key: 'image_gen', label: 'Image Generation', allowedTypes: ['image_gen'] },
+    { key: 'image_edit', label: 'Image Editing', allowedTypes: ['image_edit'] },
+    { key: 'tts', label: 'Text-to-Speech', allowedTypes: ['tts'] },
+    { key: 'stt', label: 'Speech-to-Text', allowedTypes: ['stt'] }
+];
 const MODEL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MODE_PROMPT_FILES = {
     system: '.agent/prompts/system.md',
@@ -784,7 +797,20 @@ async function _walkGitDirHandle(dirHandle, prefix, out, isWebDAV) {
 }
 
 const TOOL_API_METHODS = {
-    listModels: async () => window.getAllModelEntries().map(e => ({ id: e.uuid, provider: e.providerName, name: e.name })),
+    listModels: async () => window.getAllModelEntries().map(e => ({ id: e.uuid, provider: e.providerName, name: e.name, type: e.type || 'llm', displayName: e.displayName || e.name, contextWindow: e.contextWindow || 0, vision: !!e.vision })),
+    getDefaultModel: async (toolName, [role]) => {
+        const entry = typeof window.getDefaultModel === 'function' ? window.getDefaultModel(role) : null;
+        return entry ? { id: entry.uuid, uuid: entry.uuid, provider: entry.providerName, name: entry.name, type: entry.type || 'llm' } : null;
+    },
+    getModelParams: async (toolName, [id]) => {
+        const entry = window.findModelEntryById(id);
+        if (!entry) return null;
+        const resolved = entry.resolvedParams || (typeof window.resolveModelParams === 'function' ? window.resolveModelParams(entry) : null);
+        if (!resolved) return null;
+        // Host-side fields only; never expose url/key/customHeaders/extraBody.
+        const { context_window, vision, maxRequestChars, timeoutMs, maxRetries, temperature, maxOutputTokens, maxCompletionTokens, topP, frequencyPenalty, presencePenalty, stopSequences, seed, reasoningEffort } = resolved;
+        return { context_window, vision, maxRequestChars, timeoutMs, maxRetries, temperature, maxOutputTokens, maxCompletionTokens, topP, frequencyPenalty, presencePenalty, stopSequences, seed, reasoningEffort, params: entry.params || {}, type: entry.type || 'llm' };
+    },
     callModel: async (toolName, [id, opts], sessionId, runEntry) => {
         const entry = window.findModelEntryById(id);
         if (!entry || !window.toolMayUseModel(toolName, entry)) {
@@ -827,8 +853,10 @@ const TOOL_API_METHODS = {
             headers['Content-Type'] = 'application/json';
         }
         if (entry.key) headers['Authorization'] = `Bearer ${entry.key}`;
-        const ms = Number(opts.timeoutMs);
-        const timeoutMs = Number.isFinite(ms) && ms > 0 ? Math.min(ms, 120000) : 15000;
+        // Precedence: call arg > tool setting (via opts.timeoutMs) > model param > provider default > 15s.
+        const resolved = entry.resolvedParams || (typeof window.resolveModelParams === 'function' ? window.resolveModelParams(entry) : null);
+        const ms = Number(opts.timeoutMs) || (resolved && resolved.timeoutMs) || 15000;
+        const timeoutMs = Number.isFinite(ms) && ms > 0 ? Math.min(ms, 600000) : 15000;
         const ctrl = new AbortController();
         runEntry?.abortCtrl?.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -2062,7 +2090,11 @@ window.MAX_RECENT_FOLDERS = MAX_RECENT_FOLDERS;
 window.MODE_CONFIG = MODE_CONFIG;
 window.MODE_LABELS = MODE_LABELS;
 window.MODEL_PROVIDERS = MODEL_PROVIDERS;
+window.MODEL_DEFAULTS = MODEL_DEFAULTS;
 window.MODELS_FILE = MODELS_FILE;
+window.MODELS_SCHEMA_VERSION = MODELS_SCHEMA_VERSION;
+window.MODEL_TYPES = MODEL_TYPES;
+window.MODEL_ROLES = MODEL_ROLES;
 window.MODEL_UUID_RE = MODEL_UUID_RE;
 window.MODE_PROMPT_FILES = MODE_PROMPT_FILES;
 window.MODE_PROMPTS = MODE_PROMPTS;
@@ -2132,5 +2164,5 @@ window.viewersDefaults = viewersDefaults;
 window.VIRTUAL_AGENT_FILES = VIRTUAL_AGENT_FILES;
 
 export {
-    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE, THEMES, THEME_CLASSES, THEME_COLOR_SCHEME, normalizeTheme, nextTheme, toolsDefaults, viewersDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, SUBAGENT_LOG_DIR, SUBAGENT_LOG_RUNS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, DEFAULT_VIEWERS_SOURCE, DEFAULT_SKILLS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, OFFICE_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODELS_FILE, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, newViewerDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, SUBAGENT_TOOL_DENYLIST, SUBAGENT_NETWORK_TOOLS, SUBAGENT_BASELINE_TOOLS, SUBAGENT_TOOL_CATALOG, SUBAGENT_DEFAULT_GRANTS, SUBAGENT_PROFILE_LIST, TOOLS_DIR, VIEWERS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
+    ACCENT_PRESETS, CONFIG_DEFAULTS, CONFIG_FILE, TOOLS_FILE, VIEWERS_FILE, THEMES, THEME_CLASSES, THEME_COLOR_SCHEME, normalizeTheme, nextTheme, toolsDefaults, viewersDefaults, AppConfig, ATTACHMENTS_DIR, AUDIO_FILE_EXT_RE, BINARY_EXT_AMBIGUOUS, BINARY_EXT_DEFINITE, BINARY_MAGIC, BUILTIN_TOOL_NAMES, CLEARDATA_LS_KEYS, COMPRESS_PROMPT, CUSTOM_TOOLS_DIR, SUBAGENT_LOG_DIR, SUBAGENT_LOG_RUNS_DIR, DB_NAME, DEFAULT_ACCENT, DEFAULT_CONTEXT_WINDOW, DEFAULT_TOOLS_SOURCE, DEFAULT_VIEWERS_SOURCE, DEFAULT_SKILLS_SOURCE, FILE_ICON_MAP, GITHUB_TOOLS_BRANCH, GITHUB_TOOLS_PATH, GITHUB_TOOLS_REPO, GLOW_STATUS_COLORS, HAS_FS_API, IGNORED_DIRS, IMAGE_FILE_EXT_RE, IMG_ZOOM_MAX, IMG_ZOOM_MIN, IMG_ZOOM_STEP_PCT, IMPLICIT_DIR_PATTERNS, MEDIA_FILE_EXT_RE, OFFICE_FILE_EXT_RE, INTERACTIVE_TOOL_TIMEOUT_MS, LANG_MAP, MAX_RECENT_FOLDERS, MODE_CONFIG, MODE_LABELS, MODEL_PROVIDERS, MODEL_DEFAULTS, MODELS_FILE, MODELS_SCHEMA_VERSION, MODEL_TYPES, MODEL_ROLES, MODEL_UUID_RE, MODE_PROMPT_FILES, MODE_PROMPTS, MONACO, newToolDefaultSource, newViewerDefaultSource, PASTE_LINE_THRESHOLD, PERMISSION_LABELS, PLAN_FILE, PROMPT_FILE_HEADERS, PROMPT_FILE_MODES, PROMPT_MODE_ORDER, PROMPTS_DIR, PROTECTED_PATTERNS, SEARCH_MAX_FILE_RESULTS, SEARCH_MAX_FILE_SIZE, SEARCH_MAX_TOTAL_RESULTS, SENSITIVE_USER_FILES, SIDEBAR_BASE_W, SIDEBAR_MAX_EXTRA, SIDEBAR_MAX_W, SIDEBAR_MIN_W, SKILLS_DIR, SLASH_COMMANDS, SNIFF_BYTES, STORE_BASELINES, STORE_CACHE, STORE_GIT, STORE_HANDLES, STORE_SESSIONS, STORE_SYNC, SYNC_LS_KEYS, TOAST_ICONS, TOOL_API_METHODS, TOOL_IO_READ_ONLY, TOOL_IO_WRITE, SUBAGENT_TOOL_DENYLIST, SUBAGENT_NETWORK_TOOLS, SUBAGENT_BASELINE_TOOLS, SUBAGENT_TOOL_CATALOG, SUBAGENT_DEFAULT_GRANTS, SUBAGENT_PROFILE_LIST, TOOLS_DIR, VIEWERS_DIR, TOOL_SETTING_TYPES, TOOL_TIMEOUT_DEFAULT_MS, TRANSIENT_LIVE_SELECTOR, VFS_MIME, VIDEO_FILE_EXT_RE, VIRTUAL_AGENT_FILES
 };

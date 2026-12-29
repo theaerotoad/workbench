@@ -102,8 +102,12 @@ async function runTool(runId, toolMeta, args) {
         // POST via the main page (the sandboxed tool frame has an opaque origin and cannot reach
         // loopback/LAN). Returns { ok, status, text } or { error }.
         httpPost: (url, opts) => callApi(runId, 'httpPost', [String(url), opts || {}]),
-        // Lists models as [{ id: <uuid>, provider, name }]. No URL, key or connection details.
+        // Lists models as [{ id: <uuid>, provider, name, type, displayName, contextWindow, vision }]. No URL, key or connection details.
         listModels: () => callApi(runId, 'listModels', []),
+        // Resolve the current default model for a role (UUID) or null; tools must not see URL/key.
+        getDefaultModel: (role) => callApi(runId, 'getDefaultModel', [String(role || '')]),
+        // Resolve a model's resolved (inherited) params by UUID, host-side; null when unknown.
+        getModelParams: (id) => callApi(runId, 'getModelParams', [String(id || '')]),
         // Ion makes the request: it resolves the UUID to the model's URL/key, adds auth and the model
         // name, and returns { ok, status, text } or { error }. opts: { path, body, timeoutMs }.
         callModel: (id, opts) => callApi(runId, 'callModel', [String(id || ''), opts || {}]),

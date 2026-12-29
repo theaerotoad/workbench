@@ -189,7 +189,8 @@
             name: entry.name || '',
             displayName: entry.displayName || entry.name || '',
             contextWindow: entry.contextWindow || 0,
-            vision: !!entry.vision
+            vision: !!entry.vision,
+            type: entry.type || 'llm'
         };
     }
 
@@ -515,6 +516,14 @@
             stream_options: { include_usage: true }
         };
         const params = (rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)) ? rawParams : {};
+        // Fall back to resolved model params for anything not explicitly passed.
+        if (typeof window.applyResolvedParamsToBody === 'function') {
+            const resolved = entry.resolvedParams || (typeof window.resolveModelParams === 'function' ? window.resolveModelParams(entry) : null);
+            if (resolved) {
+                const merged = window.applyResolvedParamsToBody({}, resolved);
+                Object.keys(merged).forEach(k => { if (params[k] === undefined && body[k] === undefined) body[k] = merged[k]; });
+            }
+        }
 
         if (typeof params.temperature === 'number' && Number.isFinite(params.temperature)) {
             body.temperature = params.temperature;
