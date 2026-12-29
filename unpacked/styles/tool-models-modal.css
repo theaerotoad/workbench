@@ -522,6 +522,15 @@ html.theme-light .mm-empty {
 }
 .mm-model-search-btn:hover { color: var(--primary); background: rgba(var(--primary-rgb),0.12); }
 .mm-model-search-btn .icon { font-size: 14px; }
+/* Inspector Model ID field: the search button is in-flow, not absolutely
+   positioned (that rule targets the old list rows' relative wrap). */
+.mm-model-id-wrap { position: relative; align-items: center; }
+.mm-model-id-wrap .s-input { padding-right: 32px; }
+.mm-model-id-search {
+    position: absolute; right: 3px; top: 50%; transform: translateY(-50%);
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; padding: 0; box-sizing: border-box; flex-shrink: 0;
+}
 .mm-model-row .mm-model-ctx { flex: 1 1 0; min-width: 0; width: 0; }
 .mm-model-row .mm-model-ctx::placeholder { color: var(--dim); }
 .mm-model-vision-btn {
@@ -580,16 +589,14 @@ html.theme-light .mm-empty {
 }
 .mm-remove-model-btn:hover { color: var(--red); border-color: var(--red); background: rgba(224,108,117,0.1); }
 .mm-remove-model-btn .icon { font-size: 13px; }
-.mm-role-row { margin-bottom: 8px; }
-.mm-role-row .s-field-label { display: block; margin-bottom: 3px; }
-.mm-role-row select { width: 100%; }
 .mm-filter-row { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 10px; }
 .mm-filter-pill {
     background: transparent; border: 1px solid var(--border); color: var(--dim);
     padding: 3px 9px; border-radius: 10px; font-family: inherit; font-size: 11px; cursor: pointer;
 }
 .mm-filter-pill.active { color: var(--primary); border-color: var(--primary); background: rgba(var(--primary-rgb),0.1); }
-/* Default Roles: collapsed by default; 2-column grid when open. */
+/* Default Roles: collapsed by default; compact chip rows when open,
+   matching the per-model default assignments. */
 .mm-roles-fold { margin-bottom: 12px; }
 .mm-roles-toggle {
     display: flex; align-items: center; gap: 6px; width: 100%;
@@ -598,9 +605,8 @@ html.theme-light .mm-empty {
 .mm-roles-toggle .mm-models-label { margin: 0; padding: 0; border: none; }
 .mm-roles-chevron { font-size: 16px; color: var(--dim); }
 .mm-roles-count { margin-left: auto; font-size: 11px; color: var(--dim); }
-.mm-roles-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; margin-top: 8px; }
-.mm-roles-grid .mm-role-row { margin-bottom: 0; }
-.mm-roles-grid .s-field-label { font-size: 11px; text-transform: none; letter-spacing: 0; color: var(--dim); }
+.mm-role-list { margin-top: 8px; }
+.mm-assign-default-select { width: auto; max-width: 320px; font-size: 12px; }
 
 /* Model list: explicit grid so the context column never clips. */
 .mm-list-toolbar { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
@@ -631,7 +637,7 @@ html.theme-light .mm-empty {
     background: rgba(var(--primary-rgb),0.12); border-radius: 8px; padding: 1px 6px; white-space: nowrap;
 }
 @media (max-width: 768px) {
-    .mm-roles-grid { grid-template-columns: minmax(0, 1fr); }
+    .mm-assign-default-select { max-width: 100%; width: 100%; }
     .mm-list-head, .mm-list-row { grid-template-columns: 52px minmax(0, 1fr) auto 16px; gap: 8px; }
 }
 

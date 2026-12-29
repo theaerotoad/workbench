@@ -108,17 +108,37 @@ function applyConfigToUI() {
         emptyTitle: 'Inherit the active chat model, or pick a dedicated model for subagents'
     };
     if (saModelBtn) {
-        // Subagent model is now a role default (defaults.subagent); this button is a
-        // convenience view that opens the Model Providers & Routing pane instead.
-        const roleEntry = (typeof window.getDefaultModel === 'function') ? window.getDefaultModel('subagent') : null;
-        if (typeof window.setToolModelBtnLabel === 'function') {
-            window.setToolModelBtnLabel(saModelBtn, roleEntry ? roleEntry.uuid : AppConfig.get('subagent-model', ''), saModelEmptyOpts);
-        }
+        // Subagent model is the 'subagent' role default; pick it here (llm models
+        // only) so users don't have to detour to the Model Providers pane. The
+        // legacy AppConfig 'subagent-model' fallback is consulted when no role
+        // default is set, mirroring resolveSubagentModel().
+        const refreshSaModelBtn = () => {
+            const roleEntry = (typeof window.getDefaultModel === 'function') ? window.getDefaultModel('subagent') : null;
+            if (typeof window.setToolModelBtnLabel === 'function') {
+                window.setToolModelBtnLabel(saModelBtn, roleEntry ? roleEntry.uuid : AppConfig.get('subagent-model', ''), saModelEmptyOpts);
+            }
+        };
+        refreshSaModelBtn();
         if (!saModelBtn._hasConfigListener) {
             saModelBtn._hasConfigListener = true;
-            saModelBtn.addEventListener('click', () => {
-                if (typeof window.openSettingsModal === 'function') window.openSettingsModal('models');
-                else if (typeof window.renderModelsModal === 'function') window.renderModelsModal();
+            saModelBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (typeof window.openToolModelPicker !== 'function') {
+                    if (typeof window.openSettingsModal === 'function') window.openSettingsModal('models');
+                    else if (typeof window.renderModelsModal === 'function') window.renderModelsModal();
+                    return;
+                }
+                if (window._toolModelPicker?.visible && window._toolModelPicker.anchor === saModelBtn) {
+                    window.closeToolModelPicker?.();
+                    return;
+                }
+                const current = (typeof window.getDefaultModel === 'function' && window.getDefaultModel('subagent'))?.uuid || AppConfig.get('subagent-model', '');
+                window.openToolModelPicker(saModelBtn, current, (id) => {
+                    if (typeof window.setDefaultModel === 'function') window.setDefaultModel('subagent', id || null);
+                    else AppConfig.set('subagent-model', id || '');
+                    refreshSaModelBtn();
+                    if (typeof window.renderSubagentToolMatrix === 'function') window.renderSubagentToolMatrix();
+                }, { allowDefault: true, defaultLabel: 'Active chat model (default)', defaultSubLabel: 'inherit', types: ['llm'] });
             });
         }
     }

@@ -256,12 +256,27 @@ function mmNewProvider() {
 
 // --- Model registry UI state (D1) ---
 let _mmUiState = { filterType: 'all', filterProvider: 'all', search: '', editingPi: -1, editingMi: -1, editingProvider: false, rolesOpen: false };
-function _mmRoleOptionsHtml(selectedUuid) {
+// Default Roles fold: assigned roles as removable chips (role + model), plus
+// one "Assign Default…" picker listing every role and its type-compatible
+// models, grouped by role. Picking an option assigns that model to that role.
+function _mmDefaultRolesHtml() {
     const entries = getAllModelEntries();
-    return MODEL_ROLES.map(r => {
-        const opts = entries.filter(e => r.allowedTypes.includes(e.type)).map(e => `<option value="${escapeHTML(e.uuid)}"${e.uuid === selectedUuid ? ' selected' : ''}>${escapeHTML(e.displayName || e.name)} (${escapeHTML(e.providerName)})</option>`).join('');
-        return `<div class="mm-role-row"><label class="s-field-label">${escapeHTML(r.label)}</label><select class="s-input mm-role-select" data-role="${r.key}"><option value="">— Unassigned —</option>${opts}</select></div>`;
+    const chips = MODEL_ROLES.map(r => {
+        const assigned = getDefaultModel(r.key);
+        if (!assigned) return '';
+        return `<span class="mm-default-chip">${escapeHTML(r.label)}: ${escapeHTML(assigned.displayName || assigned.name)} · ${escapeHTML(assigned.providerName)}<button type="button" class="mm-default-chip-x" data-unassign-role="${r.key}" title="Unset ${escapeHTML(r.label)}"><span class="icon">close</span></button></span>`;
     }).join('');
+    const groups = MODEL_ROLES.map(r => {
+        const assigned = getDefaultModel(r.key);
+        const eligible = entries.filter(e => r.allowedTypes.includes(e.type));
+        if (!eligible.length) return '';
+        const opts = eligible.map(e => `<option value="${escapeHTML(r.key + ':' + e.uuid)}">${escapeHTML(e.displayName || e.name)} · ${escapeHTML(e.providerName)}${assigned && assigned.uuid === e.uuid ? ' ✓' : ''}</option>`).join('');
+        return `<optgroup label="${escapeHTML(r.label)}">${opts}</optgroup>`;
+    }).join('');
+    const picker = groups
+        ? `<select class="s-input mm-assign-default-select" aria-label="Assign default role"><option value="">Assign Default…</option>${groups}</select>`
+        : '<span class="mm-defaults-none">No compatible models</span>';
+    return `<div class="mm-defaults-line">${chips}${picker}</div>`;
 }
 
 // Subtle per-model default assignment: assigned roles as removable chips, plus
@@ -271,7 +286,10 @@ function _mmMakeDefaultHtml(m) {
     const eligible = MODEL_ROLES.filter(r => r.allowedTypes.includes(m.type || 'llm') && !assigned.some(a => a.key === r.key));
     const chips = assigned.map(r => `<span class="mm-default-chip">${escapeHTML(r.label)}<button type="button" class="mm-default-chip-x" data-unassign="${r.key}" title="Unset ${escapeHTML(r.label)}"><span class="icon">close</span></button></span>`).join('');
     const menu = eligible.length ? `<select class="s-input mm-make-default-select"><option value="">Make Default…</option>${eligible.map(r => `<option value="${r.key}">${escapeHTML(r.label)}</option>`).join('')}</select>` : '';
-    return `<div class="mm-defaults-line">${chips}${menu || '<span class="mm-defaults-none">No default roles for this type</span>'}</div>`;
+    // Only say there are no roles when this model has none assigned and none
+    // left to assign; a fully-assigned type just shows its chips.
+    const fallback = (!chips && !menu) ? '<span class="mm-defaults-none">No default roles for this type</span>' : '';
+    return `<div class="mm-defaults-line">${chips}${menu}${fallback}</div>`;
 }
 function _mmRekeySelection(oldProvider, oldName, newProvider, newName) {
     const oldKey = `${oldProvider}::${oldName}`, newKey = `${newProvider}::${newName}`;
@@ -622,6 +640,23 @@ function renderModelsModal(focusField) {
         const m = p.models[_mmUiState.editingMi];
         const mp = m.params || {};
         const typeOpts = MODEL_TYPES.map(t => `<option value="${t}"${t === (m.type || 'llm') ? ' selected' : ''}>${t}</option>`).join('');
+        // Sampling/context params only apply to chat-like models; audio and
+        // image models have no such wire parameters. Hide (never delete) the
+        // stored values so switching the type back restores them.
+        const modelType = MODEL_TYPES.includes(m.type) ? m.type : 'llm';
+        const showSampling = ['llm', 'type1', 'other'].includes(modelType);
+        const showVision = showSampling || modelType === 'image_edit';
+        const paramRows = showSampling ? `
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Context window</label><input type="text" class="s-input" data-mparam="context_window" placeholder="inherit" value="${mp.context_window != null ? escapeHTML(String(mp.context_window)) : (m.context_window != null ? escapeHTML(String(m.context_window)) : '')}" /></div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Temperature</label><input type="text" class="s-input" data-mparam="temperature" placeholder="inherit" value="${mp.temperature != null ? escapeHTML(String(mp.temperature)) : ''}" /></div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Max output tokens</label><input type="text" class="s-input" data-mparam="maxOutputTokens" placeholder="inherit" value="${mp.maxOutputTokens != null ? escapeHTML(String(mp.maxOutputTokens)) : ''}" /></div>
+        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Top P</label><input type="text" class="s-input" data-mparam="topP" placeholder="inherit" value="${mp.topP != null ? escapeHTML(String(mp.topP)) : ''}" /></div>` : '';
+        const visionRow = showVision ? `
+        <div class="mm-row s-field s-field--row">
+            <label class="s-field-label">Vision</label>
+            <button type="button" class="s-switch${normalizeVisionFlag(mp.vision !== undefined ? mp.vision : m.vision) ? ' s-switch--on' : ''}" id="mm-vision-chk" role="switch" aria-checked="${normalizeVisionFlag(mp.vision !== undefined ? mp.vision : m.vision)}"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
+        </div>` : '';
+        const noParamsNote = (!showSampling && !showVision) ? `<div class="mm-defaults-none">No parameters apply to this model type.</div>` : '';
         mmDetailEl.innerHTML = `
         <div class="mm-detail-head">
             <button type="button" class="mm-back-btn" title="Back to models"><span class="icon">arrow_back</span></button>
@@ -629,26 +664,16 @@ function renderModelsModal(focusField) {
             <button type="button" class="mm-remove-model-btn"><span class="icon">delete</span><span>Remove</span></button>
         </div>
         <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Model ID (API name)</label>
-            <div class="mm-key-wrap">
+            <div class="mm-key-wrap mm-model-id-wrap">
                 <input type="text" class="s-input" data-field="name" placeholder="model-id" value="${escapeHTML(m.name || '')}" />
-                <button type="button" class="mm-model-search-btn" title="Browse models from API"><span class="icon">search</span></button>
+                <button type="button" class="mm-model-search-btn mm-model-id-search" title="Browse models from API"><span class="icon">search</span></button>
             </div>
-        </div>
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Provider</label>
-            <select class="s-input" data-field="providerIdx">${MODEL_PROVIDERS.map((pp, pi2) => `<option value="${pi2}"${pi2 === _mmUiState.editingPi ? ' selected' : ''}>${escapeHTML(pp.provider || 'Unnamed provider')}</option>`).join('')}</select>
         </div>
         <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Model type</label>
             <select class="s-input" data-field="type">${typeOpts}</select>
         </div>
         <div class="mm-models-label">Parameters (blank = inherit from provider)</div>
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Context window</label><input type="text" class="s-input" data-mparam="context_window" placeholder="inherit" value="${mp.context_window != null ? escapeHTML(String(mp.context_window)) : (m.context_window != null ? escapeHTML(String(m.context_window)) : '')}" /></div>
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Temperature</label><input type="text" class="s-input" data-mparam="temperature" placeholder="inherit" value="${mp.temperature != null ? escapeHTML(String(mp.temperature)) : ''}" /></div>
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Max output tokens</label><input type="text" class="s-input" data-mparam="maxOutputTokens" placeholder="inherit" value="${mp.maxOutputTokens != null ? escapeHTML(String(mp.maxOutputTokens)) : ''}" /></div>
-        <div class="mm-row s-field s-field--stacked"><label class="s-field-label">Top P</label><input type="text" class="s-input" data-mparam="topP" placeholder="inherit" value="${mp.topP != null ? escapeHTML(String(mp.topP)) : ''}" /></div>
-        <div class="mm-row s-field s-field--row">
-            <label class="s-field-label">Vision</label>
-            <button type="button" class="s-switch${normalizeVisionFlag(mp.vision !== undefined ? mp.vision : m.vision) ? ' s-switch--on' : ''}" id="mm-vision-chk" role="switch" aria-checked="${normalizeVisionFlag(mp.vision !== undefined ? mp.vision : m.vision)}"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
-        </div>
+        ${paramRows}${visionRow}${noParamsNote}
         <div class="mm-models-label">Default assignments</div>
         ${_mmMakeDefaultHtml(m)}`;
         _wireModelInspector();
@@ -665,9 +690,11 @@ function renderModelsModal(focusField) {
             if (_mmUiState.filterType !== 'all' && _mmUiState.filterType !== type) return;
             if (q && !`${m.name || ''} ${m.displayName || ''}`.toLowerCase().includes(q)) return;
             const role = getModelRole(m.uuid);
-            const cw = (m.params && m.params.context_window) || m.context_window || '';
-            const temp = m.params && m.params.temperature != null ? ` · t=${m.params.temperature}` : '';
-            const vis = normalizeVisionFlag((m.params && m.params.vision !== undefined ? m.params.vision : m.vision)) ? ' · Vision' : '';
+            // Context / sampling / vision only apply to chat-like (and image-edit) types.
+            const showSamplingMeta = ['llm', 'type1', 'other'].includes(type);
+            const cw = showSamplingMeta ? ((m.params && m.params.context_window) || m.context_window || '') : '';
+            const temp = showSamplingMeta && m.params && m.params.temperature != null ? ` · t=${m.params.temperature}` : '';
+            const vis = (showSamplingMeta || type === 'image_edit') && normalizeVisionFlag((m.params && m.params.vision !== undefined ? m.params.vision : m.vision)) ? ' · Vision' : '';
             rows.push(`<div class="mm-list-row" data-pi="${pi}" data-mi="${mi}">
                 <span class="mm-type-badge">${type}</span>
                 <span class="mm-list-main">
@@ -686,7 +713,7 @@ function renderModelsModal(focusField) {
                 <span class="mm-models-label">Default Roles</span>
                 <span class="mm-roles-count">${assigned}/${MODEL_ROLES.length} assigned</span>
             </button>
-            ${_mmUiState.rolesOpen ? `<div id="mm-roles-body" class="mm-roles-grid">${_mmRoleOptionsHtml(null)}</div>` : ''}
+            ${_mmUiState.rolesOpen ? `<div id="mm-roles-body" class="mm-role-list">${_mmDefaultRolesHtml()}</div>` : ''}
         </div>
         <div class="mm-list-toolbar">
             <input type="text" class="s-input mm-search-input" placeholder="Filter models…" value="${escapeHTML(_mmUiState.search)}" />
@@ -969,17 +996,6 @@ function _wireModelInspector() {
                 m.type = inp.value; commitModelsChange();
                 Object.keys(MODEL_DEFAULTS).forEach(k => { const r = MODEL_ROLES.find(x => x.key === k); if (r && MODEL_DEFAULTS[k] === m.uuid && !r.allowedTypes.includes(m.type)) delete MODEL_DEFAULTS[k]; });
                 renderModelsModal();
-            } else if (field === 'providerIdx') {
-                const target = MODEL_PROVIDERS[Number(inp.value)];
-                if (target && target !== p) {
-                    const oldProvider = p.provider;
-                    p.models.splice(mi, 1);
-                    target.models.push(m);
-                    _mmUiState.editingPi = Number(inp.value);
-                    _mmUiState.editingMi = target.models.length - 1;
-                    _mmRekeySelection(oldProvider, m.name, target.provider, m.name);
-                    commitModelsChange(); renderModelsModal();
-                }
             }
         });
     });
@@ -1040,8 +1056,13 @@ function _wireModelInspector() {
 function _wireModelList() {
     const rolesToggle = mmDetailEl.querySelector('.mm-roles-toggle');
     if (rolesToggle) rolesToggle.addEventListener('click', () => { _mmUiState.rolesOpen = !_mmUiState.rolesOpen; renderModelsModal(); });
-    mmDetailEl.querySelectorAll('.mm-role-select').forEach(sel => {
-        sel.addEventListener('change', () => setDefaultModel(sel.getAttribute('data-role'), sel.value || null));
+    const assignDefaultSel = mmDetailEl.querySelector('.mm-assign-default-select');
+    if (assignDefaultSel) assignDefaultSel.addEventListener('change', () => {
+        const sep = assignDefaultSel.value.indexOf(':');
+        if (sep > 0) { setDefaultModel(assignDefaultSel.value.slice(0, sep), assignDefaultSel.value.slice(sep + 1)); renderModelsModal(); }
+    });
+    mmDetailEl.querySelectorAll('[data-unassign-role]').forEach(btn => {
+        btn.addEventListener('click', () => { setDefaultModel(btn.getAttribute('data-unassign-role'), null); renderModelsModal(); });
     });
     const searchInput = mmDetailEl.querySelector('.mm-search-input');
     if (searchInput) searchInput.addEventListener('input', () => {

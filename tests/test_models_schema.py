@@ -164,7 +164,7 @@ class TestUI(unittest.TestCase):
         # Default Roles are foldable (collapsed by default) and the model list is a grid.
         self.assertIn("mm-roles-toggle", CHAT_MODELS_JS)
         self.assertIn("rolesOpen: false", CHAT_MODELS_JS)
-        self.assertIn(".mm-roles-grid", css)
+        self.assertIn(".mm-role-list", css)
         self.assertIn("grid-template-columns: 64px minmax(0, 1fr) auto 16px", css)
 
     def test_make_default_subtle_ui(self):
@@ -177,6 +177,53 @@ class TestUI(unittest.TestCase):
         self.assertNotIn("${_mmRoleOptionsHtml(m.uuid)}", CHAT_MODELS_JS)
         css = read(os.path.join(_ROOT, "unpacked", "styles", "tool-models-modal.css"))
         self.assertIn(".mm-default-chip", css)
+        # The Default Roles fold uses the same chip pattern: assigned roles show
+        # the model as a removable chip, and one "Assign Default…" picker covers
+        # every role (grouped) instead of a row per role.
+        self.assertIn("_mmDefaultRolesHtml", CHAT_MODELS_JS)
+        self.assertIn("mm-assign-default-select", CHAT_MODELS_JS)
+        self.assertIn("data-unassign-role", CHAT_MODELS_JS)
+        self.assertIn("Assign Default…", CHAT_MODELS_JS)
+        self.assertIn("<optgroup", CHAT_MODELS_JS)
+        self.assertNotIn("_mmRoleOptionsHtml", CHAT_MODELS_JS)
+        self.assertNotIn("mm-role-select", CHAT_MODELS_JS)
+        self.assertNotIn("mm-assign-role-select", CHAT_MODELS_JS)
+        self.assertIn(".mm-assign-default-select", css)
+        # Models cannot be reassigned between providers from the inspector.
+        self.assertNotIn('data-field="providerIdx"', CHAT_MODELS_JS)
+        self.assertNotIn("field === 'providerIdx'", CHAT_MODELS_JS)
+
+    def test_subagent_model_picker_in_subagents_tab(self):
+        # The Subagents tab picks the subagent model directly (llm-only shared
+        # picker), writing through to the 'subagent' role default.
+        dialogs = read(JS("modules", "ui_dialogs.js"))
+        self.assertIn("settings-subagent-model-btn", dialogs)
+        self.assertIn("openToolModelPicker", dialogs)
+        self.assertIn("setDefaultModel('subagent'", dialogs)
+        self.assertIn("types: ['llm']", dialogs)
+        # The Models pane is only a fallback when the picker is unavailable.
+        self.assertIn("typeof window.openToolModelPicker !== 'function'", dialogs)
+        perms = read(JS("modules", "tools_permissions.js"))
+        self.assertIn("P.types", perms)
+        self.assertIn("P.types.includes(e.type)", perms)
+
+    def test_inspector_params_are_type_appropriate(self):
+        # Sampling params only render for chat-like types; vision only for
+        # chat-like types and image_edit. Stored values are hidden, not deleted.
+        self.assertIn("showSampling", CHAT_MODELS_JS)
+        self.assertIn("showVision", CHAT_MODELS_JS)
+        self.assertIn("No parameters apply to this model type.", CHAT_MODELS_JS)
+        self.assertIn("mm-model-id-wrap", CHAT_MODELS_JS)
+        self.assertIn("mm-model-id-search", CHAT_MODELS_JS)
+        css = read(os.path.join(_ROOT, "unpacked", "styles", "tool-models-modal.css"))
+        self.assertIn(".mm-model-id-wrap", css)
+        self.assertIn(".mm-model-id-search", css)
+        # The "no roles" fallback only appears when nothing is assigned or
+        # assignable, not when the model's only role is already taken.
+        self.assertIn("(!chips && !menu)", CHAT_MODELS_JS)
+        # The shared model picker search input must not paint near-black in medium.
+        medium = read(os.path.join(_ROOT, "unpacked", "styles", "theme-medium.css"))
+        self.assertIn("html.theme-medium #tool-model-search", medium)
 
     def test_medium_theme_active_chip_legible(self):
         medium = read(os.path.join(_ROOT, "unpacked", "styles", "theme-medium.css"))

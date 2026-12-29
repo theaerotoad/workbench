@@ -60,7 +60,7 @@ window._tmpEnsure = _tmpEnsure;
 function _tmpEntries() {
     const P = _toolModelPicker;
     const f = (P.filter || '').toLowerCase();
-    const list = getAllModelEntries().filter(e => !f || (e.displayName || e.name).toLowerCase().includes(f) || e.providerName.toLowerCase().includes(f));
+    const list = getAllModelEntries().filter(e => (!P.types || P.types.includes(e.type)) && (!f || (e.displayName || e.name).toLowerCase().includes(f) || e.providerName.toLowerCase().includes(f)));
     if (P.allowDefault) {
         const defLabel = P.defaultLabel || 'Active chat model (default)';
         const defSub = P.defaultSubLabel || 'inherit';
@@ -370,6 +370,7 @@ function openToolModelPicker(anchor, currentId, onPick, opts = {}) {
     P.allowDefault = !!(opts && opts.allowDefault);
     P.defaultLabel = (opts && opts.defaultLabel) || 'Active chat model (default)';
     P.defaultSubLabel = (opts && opts.defaultSubLabel) || 'inherit';
+    P.types = Array.isArray(opts && opts.types) ? opts.types : null;
     const entries = _tmpEntries();
     const curEntry = P.current ? findModelEntryById(P.current) : null;
     const ci = curEntry

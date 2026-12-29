@@ -194,6 +194,7 @@ html.theme-medium .settings-field-row input[type="password"],
 html.theme-medium .settings-field-row select,html.theme-medium .mm-row input,
 html.theme-medium #search-input,html.theme-medium #newtool-browse-search,
 html.theme-medium #model-select-search,html.theme-medium #model-picker-filter input,
+html.theme-medium #tool-model-search,
 html.theme-medium #workspace-switcher-search,
 html.theme-medium #session-switcher-search{background:var(--bg-input)}             /* :403-405 */
 html.theme-medium #sidebar{background:var(--bg-sidebar)}                          /* :418 (mobile) — also wins here */
