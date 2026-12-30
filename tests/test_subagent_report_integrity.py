@@ -68,7 +68,7 @@ TURN_FN = slice_between(CORE, "async function _runSubagentTurn", "\nasync functi
 LOOP_FN = slice_between(CORE, "async function _runSubagentLoop", "\nfunction cancelSubagent", "loop driver")
 ERROR_BRANCH = slice_between(CORE, "sa.status = 'error';\n            sa.error = err?.message",
                              "\n        return sa;\n    } finally {", "error branch")
-PROMPT_FN = slice_between(CORE, "function buildSubagentSystemPrompt", "\nfunction _drainSlotQueue", "system prompt")
+PROMPT_FN = slice_between(CORE, "function buildSubagentSystemPrompt", "\nfunction _drainCriticSlotQueue", "system prompt")
 CLIP_FN = slice_between(COMPRESSION, "function _clipHeadTail", "\nfunction serializeMessagesForCompression", "clip")
 SERIALIZE = slice_between(COMPRESSION, "function serializeMessagesForCompression",
                           "// --- AST_EXPORTS_START ---\nwindow.serializeMessagesForCompression", "serialize")

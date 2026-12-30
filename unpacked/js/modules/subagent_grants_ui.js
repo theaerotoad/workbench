@@ -17,12 +17,13 @@ function _saEsc(s) {
 }
 
 function _saProfiles() {
-    return window.SUBAGENT_PROFILE_LIST || ['explore', 'research'];
+    return window.SUBAGENT_PROFILE_LIST || ['explore', 'research', 'critic'];
 }
 
 // Tools are gated on the vision flag of the model the subagent actually runs on
 // (Settings -> Subagents -> Subagent Model, falling back to the active chat model).
-function _saHasVision() {
+function _saHasVision(profile = null) {
+    if (profile === 'critic') return null; // Varies by each configured member model.
     const entry = window.subagentsCore?.resolveSubagentModel?.(window.state?.activeSessionId);
     if (entry && typeof entry.hasVision === 'boolean') return entry.hasVision;
     return typeof window.currentModelHasVision === 'function' ? !!window.currentModelHasVision() : false;
@@ -61,7 +62,8 @@ function _saCoreSummary(coreNames, hasVision) {
 function _saGrantRow(profile, entry, grantedSet, hasVision) {
     const isGranted = grantedSet.has(entry.name);
     const disabled = _saRegistryDisabled(entry.name);
-    const visionGated = entry.isVision && !hasVision;
+    const visionUnknown = hasVision === null;
+    const visionGated = entry.isVision && hasVision === false;
     const chips = [];
     // A bundle is one tool name hiding many functions — say so, or granting it looks like
     // granting a single capability.
@@ -71,9 +73,11 @@ function _saGrantRow(profile, entry, grantedSet, hasVision) {
     }
     if (entry.isNetwork) chips.push(_saChip('web', 'net', 'Reaches the network'));
     if (entry.isVision) {
-        chips.push(visionGated
-            ? _saChip('no vision', 'gated', 'Needs a vision-capable subagent model — unavailable with the current subagent model')
-            : _saChip('vision', 'vision', 'Needs a vision-capable model'));
+        chips.push(visionUnknown
+            ? _saChip('varies', 'gated', 'Vision availability varies by critic member model')
+            : (visionGated
+                ? _saChip('no vision', 'gated', 'Needs a vision-capable subagent model — unavailable with the current subagent model')
+                : _saChip('vision', 'vision', 'Needs a vision-capable model')));
     }
     if (!entry.inCatalog) chips.push(_saChip('extra', 'extra', 'Installed here but outside the curated list — offered so you can grant it'));
     if (disabled && isGranted) chips.push(_saChip('off', 'blocked', `Granted, but currently unavailable: ${disabled}`));
@@ -141,12 +145,15 @@ function renderSubagentToolMatrix() {
     const hadState = host.dataset.saRendered === '1';
     const prev = hadState ? _saCaptureState(host) : null;
 
-    const hasVision = _saHasVision();
     const summaryParts = [];
     const frag = document.createDocumentFragment();
 
     for (const profile of _saProfiles()) {
-        const res = core.resolveSubagentToolset(profile, hasVision);
+        const hasVision = _saHasVision(profile);
+        // Critic capability varies per member; use the union only for the settings preview.
+        // Runtime toolsets are always recomputed from each member's own modelEntry.
+        const previewVision = profile === 'critic' ? true : hasVision;
+        const res = core.resolveSubagentToolset(profile, previewVision);
         const grantedSet = new Set(res.grants || []);
         const activeSet = res.active instanceof Set ? res.active : new Set(res.active || []);
 
@@ -172,7 +179,7 @@ function renderSubagentToolMatrix() {
                 </button>
             </div>
             <input type="text" class="subagent-grant-filter" data-sa-filter="${_saEsc(profile)}" placeholder="Filter tools…" autocomplete="off">
-            ${_saCoreSummary(coreNames, hasVision)}
+            ${profile === 'critic' ? '<p class="subagent-grant-note">Vision-dependent tools vary by critic member model; this preview uses the union of member capabilities.</p>' : _saCoreSummary(coreNames, hasVision)}
             <div class="subagent-grant-list" data-sa-list="${_saEsc(profile)}">
                 ${sorted.map(e => _saGrantRow(profile, e, grantedSet, hasVision)).join('')}
             </div>

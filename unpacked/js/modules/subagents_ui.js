@@ -98,6 +98,27 @@ function _isActiveStatus(status) {
     return status === 'queued' || status === 'running';
 }
 
+function _profileIcon(saOrProfile) {
+    const profile = typeof saOrProfile === 'string' ? saOrProfile : saOrProfile?.profile;
+    if (profile === 'critic') return 'rate_review';
+    return profile === 'research' ? 'travel_explore' : 'account_tree';
+}
+
+function _modelLabel(sa) {
+    if (sa?.isCriticPanel) return `${sa.criticMembers?.length || 0} critic models`;
+    return sa?.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : 'default';
+}
+
+function _criticMemberLinks(sa) {
+    if (!sa?.isCriticPanel || !Array.isArray(sa.criticMembers)) return '';
+    return `<div class="subagent-critic-members">${sa.criticMembers.map((member, index) => {
+        const label = member.modelEntry?.displayName || member.modelEntry?.name || `Critic ${index + 1}`;
+        const report = member._logReportPersisted && member._logReportPath
+            ? `<button type="button" class="pill-btn" data-open-subagent-report-id="${_esc(member.id)}" title="${_esc(member._logReportPath)}">Report</button>` : '';
+        return `<button type="button" class="pill-btn subagent-open-thread-btn" data-open-subagent-id="${_esc(member.id)}" title="Open ${_esc(label)} transcript">${_esc(label)} · ${_esc(member.status)}</button>${report}`;
+    }).join('')}</div>`;
+}
+
 function _startElapsedTicker(sa) {
     if (!sa || _elapsedTimers.has(sa.id)) return;
     const tid = setInterval(() => {
@@ -138,6 +159,17 @@ function _refreshHeader(sa) {
         statsEl.title = u.title;
     }
 
+    if (sa.isCriticPanel && sa.uiRoot) {
+        const membersEl = sa.uiRoot.querySelector('.subagent-critic-members');
+        if (membersEl) membersEl.outerHTML = _criticMemberLinks(sa);
+        const modelEl = sa.uiRoot.querySelector('.subagent-model-pill');
+        if (modelEl) {
+            const label = _modelLabel(sa);
+            modelEl.textContent = label;
+            modelEl.title = label;
+        }
+    }
+
     const stopBtn = sa.uiRoot.querySelector('.subagent-btn-stop');
     if (stopBtn) {
         stopBtn.style.display = _isActiveStatus(sa.status) ? 'inline-flex' : 'none';
@@ -158,8 +190,8 @@ function ensureSubagentRoot(sa) {
     root.className = 'subagent-thread-root';
     root.dataset.subagentId = sa.id;
 
-    const profileIcon = sa.profile === 'research' ? 'travel_explore' : 'account_tree';
-    const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : 'default';
+    const profileIcon = _profileIcon(sa);
+    const modelLabel = _modelLabel(sa);
     const briefHeadline = sa.rationale || sa.task || 'Subagent task';
     const briefTitleShort = briefHeadline.length > 110 ? briefHeadline.slice(0, 107) + '…' : briefHeadline;
 
@@ -198,6 +230,7 @@ function ensureSubagentRoot(sa) {
                 <div class="subagent-brief-text">${_esc(sa.task)}</div>
             </div>
         </details>
+        ${_criticMemberLinks(sa)}
         <div class="subagent-transcript"></div>
     `;
 
@@ -518,7 +551,7 @@ function _renderPersistedHeader(run, kindLabel) {
         ? `Status: ${trace.status}${trace.incomplete ? ' (incomplete)' : ''} · Turns: ${trace.turn}/${trace.maxTurns} · ${trace.toolCallCount} tool calls`
         : '';
     const profile = trace?.profile || '';
-    const icon = profile === 'research' ? 'travel_explore' : 'account_tree';
+    const icon = _profileIcon(profile);
     return `
         <div class="subagent-header-bar">
             <div class="subagent-header-left">
@@ -668,8 +701,8 @@ async function openSubagentTab(id, mode = 'live') {
 
 function buildParentCardHtml(sa) {
     if (!sa) return '';
-    const profileIcon = sa.profile === 'research' ? 'travel_explore' : 'account_tree';
-    const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : '';
+    const profileIcon = _profileIcon(sa);
+    const modelLabel = _modelLabel(sa);
     const elapsed = _fmtElapsed((sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now()));
     const u = _usageSummary(sa);
     const headline = sa.rationale || sa.task || '';
@@ -728,6 +761,7 @@ function buildParentCardHtml(sa) {
             </div>
             <div class="tool-ui-box" style="padding:8px 10px;">
                 <div class="subagent-card-headline">${_esc(shortHeadline)}</div>
+                ${_criticMemberLinks(sa)}
                 ${isActive && sa.lastActivity ? `<div class="dim" style="font-size:11px; margin-top:4px;">${_esc(sa.lastActivity)}</div>` : ''}
                 ${!isActive && previewText ? `
                     <details class="subagent-card-preview" open>

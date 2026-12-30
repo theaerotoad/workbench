@@ -4,7 +4,7 @@
 // chaining so the browser harnesses that import this module directly keep working.
 import './subagents_persist.js';
 
-const SUBAGENT_PROFILES = new Set(['explore', 'research']);
+const SUBAGENT_PROFILES = new Set(['explore', 'research', 'critic']);
 
 // Hard floor for subagents, from constants.js. Everything here mutates the workspace,
 // executes code, or spawns nested subagents, and cannot be granted from any layer
@@ -86,6 +86,11 @@ const _wakeInFlightBySession = new Set();       // sessionId
 let _subagentSeq = 0;
 let _activeSlots = 0;
 const _slotWaiters = [];                        // [{ sa, resolve, reject, cleanup }]
+// Critic members use a separate scheduler. A critic may synchronously wait for an
+// ordinary explore/research child, so sharing the ordinary semaphore could deadlock
+// when ordinary concurrency is one. The panel coordinator itself never holds a slot.
+let _activeCriticSlots = 0;
+const _criticSlotWaiters = [];
 const _missingModelToasted = new Set();
 
 function _escHtml(s) {
@@ -175,6 +180,13 @@ function getEffectiveConcurrency() {
     if (window.AppConfig?.get('subagent-allow-parallel', 'false') !== 'true') return 1;
     const raw = parseInt(window.AppConfig?.get('subagent-max-concurrent', '3') || '3', 10);
     if (!Number.isFinite(raw)) return 3;
+    return Math.min(Math.max(raw, 2), 8);
+}
+
+function getCriticConcurrency() {
+    if (window.AppConfig?.get('subagent-critic-allow-parallel', 'false') !== 'true') return 1;
+    const raw = parseInt(window.AppConfig?.get('subagent-critic-max-concurrent', '2') || '2', 10);
+    if (!Number.isFinite(raw)) return 2;
     return Math.min(Math.max(raw, 2), 8);
 }
 
@@ -369,6 +381,7 @@ function resolveRequestedExtraTools(raw, profile, hasVision) {
         // look like a successful grant to the caller.
         const name = typeof entry === 'string' ? entry.trim() : '';
         if (!name) { rejected.push(String(entry)); continue; }
+        if (name === 'subagent') { rejected.push(name); continue; }
         if (seen.has(name)) continue;
         seen.add(name);
         if (active.has(name)) already.push(name);
@@ -393,7 +406,8 @@ function resolveSubagentToolset(profile, hasVision) {
         active,
         baseline: Array.from(SUBAGENT_BASELINE_TOOLS),
         permissionMode: getPermissionMode(),
-        hasVision: !!hasVision
+        hasVision: profile === 'critic' ? null : !!hasVision,
+        visionVariesByMember: profile === 'critic'
     };
 }
 
@@ -460,6 +474,66 @@ function resolveSubagentModel(parentSessionId) {
     };
 }
 
+function _criticModelEntry(entry) {
+    const params = entry.params && typeof entry.params === 'object' ? entry.params : {};
+    const resolved = entry.resolvedParams || null;
+    return {
+        ...entry,
+        id: entry.uuid || entry.id,
+        provider: entry.providerName || '',
+        providerName: entry.providerName || '',
+        name: entry.name || '',
+        displayName: entry.displayName || entry.name || '',
+        hasVision: !!(entry.vision ?? entry.hasVision ?? params.vision),
+        vision: !!(entry.vision ?? entry.hasVision ?? params.vision),
+        type: entry.type || 'llm',
+        contextWindow: entry.contextWindow || resolved?.context_window || params.context_window || window.DEFAULT_CONTEXT_WINDOW || 32768
+    };
+}
+
+function resolveCriticModels(sessionId) {
+    const configured = window.AppConfig?.get('subagent-critic-models', []);
+    if (configured !== undefined && configured !== null && !Array.isArray(configured)) {
+        throw new Error('Critic model settings error: "subagent-critic-models" must be an ordered array of model UUIDs.');
+    }
+    const configuredIds = (configured || [])
+        .map(id => String(id || '').trim())
+        .filter(Boolean);
+    // Empty configuration is a supported one-critic panel using the ordinary default.
+    if (!configuredIds.length) {
+        const fallback = resolveSubagentModel(sessionId);
+        if (!fallback) throw new Error('No model endpoint is configured for the default critic.');
+        return [fallback];
+    }
+
+    const models = [];
+    const errors = [];
+    const seen = new Set();
+    for (const id of configuredIds) {
+        const entry = typeof window.findModelEntryById === 'function'
+            ? window.findModelEntryById(id)
+            : null;
+        if (!entry) {
+            errors.push(`unknown model ID "${id}"`);
+            continue;
+        }
+        if ((entry.type || 'llm') !== 'llm') {
+            errors.push(`model "${id}" is type "${entry.type}", not "llm"`);
+            continue;
+        }
+        const key = String(entry.uuid || entry.id || id).toLowerCase();
+        // The configured list is an ordered panel; duplicate UUIDs represent the same
+        // independent reviewer and are deduplicated without changing the remaining order.
+        if (seen.has(key)) continue;
+        seen.add(key);
+        models.push(_criticModelEntry(entry));
+    }
+    if (errors.length) {
+        throw new Error(`Critic model settings error: ${errors.join('; ')}. Update Settings -> Subagents -> Critic review; no assessments were silently omitted.`);
+    }
+    return models;
+}
+
 // Tools a subagent actually gets: the always-on core, plus the profile's curated
 // workspace grants, plus `extraTools` granted for this run only. Starting from
 // getToolsForMode('ask') is what keeps a globally `never`-disabled, broken, or
@@ -479,6 +553,35 @@ function getToolsForSubagent(profile, hasVision, extraTools) {
         if (!isEligibleForSubagent(name)) continue;
         if (!SUBAGENT_BASELINE_TOOLS.has(name) && !grants.has(name) && !extra.has(name)) continue;
         filtered.push(schemaEntry);
+    }
+    // The hard denylist still excludes nested subagents from every ordinary profile.
+    // Only a critic member receives a deliberately narrowed synchronous investigator schema.
+    if (profile === 'critic' && typeof window.toolRegistry?.subagent?.parameters === 'object') {
+        const source = window.toolRegistry.subagent.parameters;
+        const allProps = source.properties || {};
+        const props = {};
+        for (const name of ['profile', 'task', 'rationale', 'scope', 'tools']) {
+            if (allProps[name]) props[name] = { ...allProps[name] };
+        }
+        if (props.profile) {
+            props.profile = {
+                ...props.profile,
+                enum: ['explore', 'research'],
+                description: 'Synchronous investigator child only. Critic-to-critic nesting, async children, and third-level nesting are not allowed.'
+            };
+        }
+        filtered.push({
+            type: 'function',
+            function: {
+                name: 'subagent',
+                description: 'Run one synchronous read-only explore/research investigation for this critic. Other critics run independently; do not wait for or compare with them.',
+                parameters: {
+                    ...source,
+                    properties: props,
+                    required: ['profile', 'task']
+                }
+            }
+        });
     }
     return filtered;
 }
@@ -503,9 +606,22 @@ function buildSubagentSystemPrompt(profile, scope, tools, maxTurns = null) {
     const hasLoadSkill = toolNames.includes('load_skill');
 
     const lines = [];
-    if (profile === 'research') {
+    if (profile === 'critic') {
         lines.push(
-            'You are an isolated, read-only research subagent working on behalf of a parent coding assistant.',
+            'You are one independent member of a critic review panel working on behalf of a parent co-work assistant.',
+            'You have NO access to the parent conversation history; rely strictly on the brief provided to you and the workspace tools.',
+            '',
+            'Independent assessment guidelines:',
+            '- Review the supplied document, plan, or task independently. Verify claims against workspace evidence and cite exact path:line references.',
+            '- Separate verified facts from uncertainties and open questions. Identify concrete strengths, defects, risks, and questions, with severity where useful.',
+            '- Other critics are running independently on other models. Never wait for, compare with, or claim to represent their assessments.',
+            '- If the subagent tool is listed under Available tools, you may delegate one bounded investigation at a time to a synchronous explore or research child when needed. Your final assessment must incorporate relevant child findings with citations. If it is not listed, complete the review without delegation and note that limitation.',
+            '- You are strictly read-only: never modify files, execute arbitrary code, or spawn another critic.',
+            '- Conclude with a concise, self-contained assessment that the planning model can reconcile without another synthesis model.'
+        );
+    } else if (profile === 'research') {
+        lines.push(
+            'You are an isolated, read-only research subagent working on behalf of a parent co-work assistant.',
             'You have NO access to the parent conversation history; rely strictly on the brief provided to you and the tools at your disposal.',
             '',
             'Guidelines:',
@@ -521,7 +637,7 @@ function buildSubagentSystemPrompt(profile, scope, tools, maxTurns = null) {
         }
     } else {
         lines.push(
-            'You are an isolated, read-only repository exploration subagent working on behalf of a parent coding assistant.',
+            'You are an isolated, read-only repository exploration subagent working on behalf of a parent co-work assistant.',
             'You have NO access to the parent conversation history; rely strictly on the brief provided to you and the workspace tools.',
             '',
             'Guidelines:',
@@ -601,6 +717,22 @@ function buildSubagentSystemPrompt(profile, scope, tools, maxTurns = null) {
     return lines.join('\n');
 }
 
+function _drainCriticSlotQueue() {
+    const cap = getCriticConcurrency();
+    while (_activeCriticSlots < cap && _criticSlotWaiters.length > 0) {
+        const waiter = _criticSlotWaiters.shift();
+        if (!waiter) continue;
+        if (waiter.cleanup) waiter.cleanup();
+        if (waiter.sa.abortCtrl.signal.aborted) {
+            waiter.resolve(false);
+            continue;
+        }
+        _activeCriticSlots++;
+        waiter.sa._holdsSlot = true;
+        waiter.resolve(true);
+    }
+}
+
 function _drainSlotQueue() {
     const cap = getEffectiveConcurrency();
     while (_activeSlots < cap && _slotWaiters.length > 0) {
@@ -619,44 +751,62 @@ function _drainSlotQueue() {
 
 function _acquireSlot(sa) {
     if (sa.abortCtrl.signal.aborted) return Promise.resolve(false);
-    const cap = getEffectiveConcurrency();
-    if (_activeSlots < cap && _slotWaiters.length === 0) {
-        _activeSlots++;
+    const isCritic = sa.isCriticMember === true;
+    const active = isCritic ? _activeCriticSlots : _activeSlots;
+    const waiters = isCritic ? _criticSlotWaiters : _slotWaiters;
+    const cap = isCritic ? getCriticConcurrency() : getEffectiveConcurrency();
+    if (active < cap && waiters.length === 0) {
+        if (isCritic) _activeCriticSlots++;
+        else _activeSlots++;
         sa._holdsSlot = true;
         return Promise.resolve(true);
     }
     return new Promise((resolve) => {
         const waiter = { sa, resolve, cleanup: null };
         const onAbort = () => {
-            const idx = _slotWaiters.indexOf(waiter);
-            if (idx >= 0) _slotWaiters.splice(idx, 1);
+            const idx = waiters.indexOf(waiter);
+            if (idx >= 0) waiters.splice(idx, 1);
             resolve(false);
         };
         waiter.cleanup = () => {
             try { sa.abortCtrl.signal.removeEventListener('abort', onAbort); } catch (_) {}
         };
         sa.abortCtrl.signal.addEventListener('abort', onAbort, { once: true });
-        _slotWaiters.push(waiter);
+        waiters.push(waiter);
     });
 }
 
 function _releaseSlot(sa) {
     if (!sa || !sa._holdsSlot) return;
     sa._holdsSlot = false;
-    _activeSlots = Math.max(0, _activeSlots - 1);
-    _drainSlotQueue();
+    if (sa.isCriticMember) {
+        _activeCriticSlots = Math.max(0, _activeCriticSlots - 1);
+        _drainCriticSlotQueue();
+    } else {
+        _activeSlots = Math.max(0, _activeSlots - 1);
+        _drainSlotQueue();
+    }
 }
 
 function isSubagentActiveStatus(status) {
     return status === 'queued' || status === 'running';
 }
 
-function getSubagent(id) {
-    return _subagents.get(id) || null;
+function getSubagent(id, { includingMembers = true } = {}) {
+    const direct = _subagents.get(id);
+    // Direct ID lookup remains the member/investigator transcript/report path. Pass
+    // includingMembers:false only for top-level operational listings.
+    if (direct && (includingMembers || _isTopLevelSubagent(direct))) return direct;
+    return null;
 }
 
-function getAllSubagents(sessionId = null) {
-    const list = Array.from(_subagents.values());
+function _isTopLevelSubagent(sa) {
+    return !!sa && !sa.isCriticMember && !sa.isNestedInvestigator;
+}
+
+function getAllSubagents(sessionId = null, { includingMembers = false } = {}) {
+    const list = Array.from(_subagents.values())
+        .filter(sa => includingMembers || _isTopLevelSubagent(sa));
     if (!sessionId) return list;
     return list.filter(sa => sa.parentSessionId === sessionId);
 }
@@ -668,6 +818,7 @@ function isSubagentRunning(id) {
 
 function hasActiveSubagents(sessionId = null) {
     for (const sa of _subagents.values()) {
+        if (!_isTopLevelSubagent(sa)) continue;
         if (sessionId && sa.parentSessionId !== sessionId) continue;
         if (isSubagentActiveStatus(sa.status)) return true;
     }
@@ -675,7 +826,9 @@ function hasActiveSubagents(sessionId = null) {
 }
 
 function _recordSubagentUsageOnParentGen(sa) {
-    if (!sa || sa._usageAttributed) return;
+    // Panel usage already includes every member; direct member status/wait and nested
+    // investigator completion must not bill those model calls to the parent a second time.
+    if (!sa || sa.isCriticMember || sa.isNestedInvestigator || sa._usageAttributed) return;
     // Attribute an estimate too: when the provider reports nothing, bailing out here made
     // the parent's subagent pill disappear entirely while the main-agent rate pill kept
     // showing a chars/4-derived number — two incompatible bases side by side.
@@ -698,7 +851,9 @@ function _recordSubagentUsageOnParentGen(sa) {
 
 function formatSubagentReport(sa) {
     const elapsedMs = (sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now());
-    const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : 'unknown';
+    const modelLabel = sa.isCriticPanel
+        ? `${sa.criticMembers?.length || 0} critic models`
+        : (sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : 'unknown');
     const u = _usageSummary(sa);
     let meta = `Model: ${modelLabel} | Status: ${sa.status} | Turns: ${sa.turn}/${sa.maxTurns} | ${u.tools} | Tokens: ${u.label} | Read: ${_fmtChars(sa.readChars || 0)} | Duration: ${_formatElapsed(elapsedMs)}`;
     // Provenance for the parent: per-run grants are not obvious from the report body,
@@ -741,7 +896,29 @@ function formatSubagentReport(sa) {
 // subagents_persist.js) renderSubagentReportFile. The fallback path matters: a file
 // written from sa.summary verbatim would lose the 'Error:' / '(No summary produced)'
 // text that the parent actually received.
+function _buildCriticMemberLinksHtml(sa) {
+    if (!sa?.isCriticPanel || !Array.isArray(sa.criticMembers)) return '';
+    return `<div class="subagent-critic-members">${sa.criticMembers.map((member, index) => {
+        const label = member.modelEntry?.displayName || member.modelEntry?.name || `Critic ${index + 1}`;
+        const report = member._logReportPersisted && member._logReportPath
+            ? `<button type="button" class="pill-btn" data-open-subagent-report-id="${_escHtml(member.id)}" title="${_escHtml(member._logReportPath)}">Report</button>` : '';
+        return `<button type="button" class="pill-btn subagent-open-thread-btn" data-open-subagent-id="${_escHtml(member.id)}" title="Open ${_escHtml(label)} transcript">${_escHtml(label)} · ${_escHtml(member.status)}</button>${report}`;
+    }).join('')}</div>`;
+}
+
 function buildSubagentReportBody(sa) {
+    if (sa.isCriticPanel && Array.isArray(sa.criticMembers)) {
+        return sa.criticMembers.map((member, index) => {
+            const label = member.modelEntry?.displayName || member.modelEntry?.name || `critic ${index + 1}`;
+            const pointer = member._logReportPersisted && member._logReportPath
+                ? `\nSaved member report: ${member._logReportPath}`
+                : '';
+            const details = member.status === 'done' && !member.incomplete
+                ? ''
+                : `\nStatus note: ${member.status}${member.incomplete ? ' (incomplete)' : ''}${member.error ? ` — ${member.error}` : ''}${member.cancelReason ? ` — ${member.cancelReason}` : ''}`;
+            return `## Critic ${index + 1}: ${label}\nStatus: ${member.status}${details}${pointer}\n\n${buildSubagentReportBody(member)}`;
+        }).join('\n\n---\n\n');
+    }
     return sa.summary || (sa.error ? `Error: ${sa.error}` : '(No summary produced)');
 }
 
@@ -920,7 +1097,9 @@ function _buildFallbackParentCardHtml(sa) {
     const statusColor = sa.status === 'done' ? 'var(--green)'
         : (sa.status === 'error' || sa.status === 'timeout' ? 'var(--red)'
         : (sa.status === 'cancelled' ? 'var(--dim)' : 'var(--primary)'));
-    const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : '';
+    const modelLabel = sa.isCriticPanel
+        ? `${sa.criticMembers?.length || 0} critic models`
+        : (sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : '');
     const elapsed = _formatElapsed((sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now()));
     const u = _usageSummary(sa);
     const headline = sa.rationale || sa.task || '';
@@ -934,7 +1113,7 @@ function _buildFallbackParentCardHtml(sa) {
         <div class="tool-ui-wrap subagent-parent-card" data-subagent-id="${_escHtml(sa.id)}">
             <div class="tool-ui-bar">
                 <div class="tool-ui-header-info">
-                    <span class="icon" style="font-size:13px; color:var(--primary); flex-shrink:0;">${sa.profile === 'research' ? 'travel_explore' : 'account_tree'}</span>
+                    <span class="icon" style="font-size:13px; color:var(--primary); flex-shrink:0;">${sa.profile === 'critic' ? 'rate_review' : (sa.profile === 'research' ? 'travel_explore' : 'account_tree')}</span>
                     <span class="tool-ui-badge" style="color:var(--primary); background:color-mix(in srgb, var(--primary) 15%, transparent);">${_escHtml(sa.profile)} #${sa.seq}</span>
                     <span class="tool-ui-badge" style="color:${statusColor}; background:color-mix(in srgb, ${statusColor} 15%, transparent);">${_escHtml(statusLabel)}</span>
                     ${modelLabel ? `<span style="font-size:11px; color:var(--dim);">${_escHtml(modelLabel)}</span>` : ''}
@@ -947,6 +1126,7 @@ function _buildFallbackParentCardHtml(sa) {
             </div>
             <div class="tool-ui-box" style="padding:8px 10px;">
                 <div style="font-size:12px; color:var(--fg); margin-bottom:${preview ? '6px' : '0'};">${_escHtml(shortHeadline)}</div>
+                ${_buildCriticMemberLinksHtml(sa)}
                 ${preview ? `<div style="font-size:11.5px; color:var(--dim); white-space:pre-wrap; max-height:420px; overflow:auto; border-top:1px solid var(--border); padding-top:6px;">${_escHtml(preview)}</div>` : ''}
             </div>
         </div>
@@ -1002,6 +1182,10 @@ function _updateParentRunningBox(sa, runningBox, headerText) {
 
 function _notifySubagentState(sa) {
     window.subagentsUI?.onSubagentStatus?.(sa);
+    if (sa.isCriticMember && sa.criticPanelId) {
+        const panel = _subagents.get(sa.criticPanelId);
+        if (panel) window.subagentsUI?.onSubagentStatus?.(panel);
+    }
     window.subagentsUI?.updateStatusBarPill?.();
     if (typeof window.updateTabBusyStates === 'function') window.updateTabBusyStates();
     if (typeof window.remoteLeaseBusyMaybeChanged === 'function') window.remoteLeaseBusyMaybeChanged();
@@ -1022,7 +1206,7 @@ async function _seedSubagentSeq() {
     } catch (_) { /* no registry yet / read failed — keep the in-memory counter */ }
 }
 
-function createSubagentRecord({ parentSessionId, profile, task, rationale, scope, isAsync, modelEntry, extraTools, rejectedExtraTools }) {
+function createSubagentRecord({ parentSessionId, profile, task, rationale, scope, isAsync, modelEntry, extraTools, rejectedExtraTools, isCriticPanel = false, isCriticMember = false, criticPanelId = null, criticIndex = null, parentSubagentId = null, isNestedInvestigator = false }) {
     _seedSubagentSeq();
     let seq = ++_subagentSeq;
     // Never reuse an id held by a live record — a launch that raced the seed scan
@@ -1041,6 +1225,14 @@ function createSubagentRecord({ parentSessionId, profile, task, rationale, scope
         rationale: rationale || '',
         scope: scope || '',
         isAsync: !!isAsync,
+        // Critic panels are logical top-level records; members stay addressable by ID for
+        // transcript/report tabs but are hidden from ordinary session listings.
+        isCriticPanel: !!isCriticPanel,
+        isCriticMember: !!isCriticMember,
+        criticPanelId,
+        criticIndex: Number.isInteger(criticIndex) ? criticIndex : null,
+        parentSubagentId: parentSubagentId || null,
+        isNestedInvestigator: !!isNestedInvestigator,
         // Read-only tools granted for this run only, on top of the profile's curated
         // grants, plus the ones the safety gates refused. Never persisted.
         extraTools: Array.isArray(extraTools) ? extraTools.filter(n => typeof n === 'string') : [],
@@ -1203,6 +1395,89 @@ async function _executeSubagentToolCall(sa, call, allowedToolMap, turnGroupEl) {
             toolName, args, output: errMsg, displayHtml: null, summary: 'aborted', isError: true, images: null
         });
         return { call, output: errMsg, images: null };
+    }
+
+    if (toolName === 'subagent' && sa.isCriticMember) {
+        // Host-side interception is required: the nested worker stub intentionally throws.
+        // Only a synchronous explore/research investigation is permitted here.
+        let childOutput;
+        try {
+            const childProfile = typeof args.profile === 'string' ? args.profile.trim().toLowerCase() : '';
+            const childAction = typeof args.action === 'string' && args.action.trim()
+                ? args.action.trim().toLowerCase() : 'run';
+            if (childProfile === 'critic') {
+                throw new Error('Critic-to-critic nesting is not allowed.');
+            }
+            if (!['explore', 'research'].includes(childProfile)) {
+                throw new Error('A critic child must use profile "explore" or "research".');
+            }
+            if (childAction !== 'run' || args.async === true || args.subagent_id || args.subagent_ids || args.wait_for) {
+                throw new Error('Critic children must be synchronous run calls; lifecycle actions and async requests are not allowed.');
+            }
+            sa.lastActivity = 'Running synchronous investigate child…';
+            const child = await executeSubagentTool({
+                action: 'run',
+                profile: childProfile,
+                task: args.task,
+                rationale: args.rationale,
+                scope: args.scope,
+                tools: args.tools,
+                async: false
+            }, sa.parentSessionId, runningBoxEl, {
+                parentSubagentId: sa.id,
+                parentAbortSignal: sa.abortCtrl.signal
+            });
+            childOutput = child.output || 'ERROR: Critic child returned no output.';
+            const childRecord = child.subagentId ? getSubagent(child.subagentId) : null;
+            if (childRecord) {
+                // Roll the investigator's telemetry into its owning critic member once;
+                // the panel aggregate then includes it without separate parent billing.
+                sa.toolCallCount += childRecord.toolCallCount || 0;
+                sa.readChars += childRecord.readChars || 0;
+                sa.modelChars += childRecord.modelChars || 0;
+                sa.estimatedTokens += childRecord.estimatedTokens || 0;
+                sa.errorResultCount += childRecord.errorResultCount || 0;
+                sa.rejectedCallCount += childRecord.rejectedCallCount || 0;
+                sa.rejectedChars += childRecord.rejectedChars || 0;
+                for (const key of ['prompt_tokens', 'completion_tokens', 'total_tokens']) {
+                    sa.usage[key] = (Number(sa.usage[key]) || 0) + (Number(childRecord.usage?.[key]) || 0);
+                }
+                sa.usageSrc.reportedTurns += Number(childRecord.usageSrc?.reportedTurns) || 0;
+                sa.usageSrc.estimatedTurns += Number(childRecord.usageSrc?.estimatedTurns) || 0;
+                sa.peakPromptTokens = Math.max(sa.peakPromptTokens || 0, Number(childRecord.peakPromptTokens) || 0);
+                sa.peakRequestChars = Math.max(sa.peakRequestChars || 0, Number(childRecord.peakRequestChars) || 0);
+            }
+            const childIsError = child.subagentStatus
+                ? child.subagentStatus !== 'done' || childOutput.startsWith('ERROR:')
+                : (childOutput.startsWith('ERROR:') || /\| Status: (error|timeout|cancelled)(?:\s|\|)/.test(childOutput));
+            sa.toolCallCount++;
+            if (childIsError) sa.errorResultCount = (sa.errorResultCount || 0) + 1;
+            sa.readChars += childOutput.length;
+            if (!sa.readCharsByTool) sa.readCharsByTool = {};
+            sa.readCharsByTool[toolName] = (sa.readCharsByTool[toolName] || 0) + childOutput.length;
+            sa.toolLog.push({ tool: toolName, desc: actionDesc, error: childIsError, outChars: childOutput.length });
+            window.subagentsUI?.onSubagentToolDone?.(sa, turnGroupEl, runningBoxEl, {
+                toolName, args, output: childOutput, displayHtml: null,
+                summary: child.summary || (childIsError ? 'investigation failed' : 'investigation complete'),
+                isError: childIsError, images: null
+            });
+            return { call, output: childOutput, images: null };
+        } catch (err) {
+            const errMsg = `ERROR: Critic investigation failed: ${err?.message || String(err)}`;
+            _rejectCall(errMsg);
+            sa.toolCallCount++;
+            sa.errorResultCount = (sa.errorResultCount || 0) + 1;
+            sa.readChars += errMsg.length;
+            if (!sa.readCharsByTool) sa.readCharsByTool = {};
+            sa.readCharsByTool[toolName] = (sa.readCharsByTool[toolName] || 0) + errMsg.length;
+            sa.toolLog.push({ tool: toolName, desc: actionDesc, error: true, outChars: errMsg.length });
+            window.subagentsUI?.onSubagentToolDone?.(sa, turnGroupEl, runningBoxEl, {
+                toolName, args, output: errMsg, displayHtml: null,
+                summary: window.summarizeToolError?.(errMsg) || 'critic child failed',
+                isError: true, images: null
+            });
+            return { call, output: errMsg, images: null };
+        }
     }
 
     try {
@@ -1874,7 +2149,11 @@ async function _finalizeSubagent(sa) {
     // The write is raced against a timeout so a hung handle write cannot wedge wait or
     // auto-wake; the writer itself never throws and sets the positive flag only after
     // the report write succeeds.
-    if ((sa.turn || 0) > 0 && window.subagentsPersist?.persistSubagentRun) {
+    if (sa.isCriticPanel) {
+        sa.summary = buildSubagentReportBody(sa);
+        sa.incomplete = sa.criticMembers?.some(m => m.incomplete || m.status !== 'done') || false;
+    }
+    if ((sa.isCriticPanel || (sa.turn || 0) > 0) && window.subagentsPersist?.persistSubagentRun) {
         try {
             let timer;
             await Promise.race([
@@ -1888,12 +2167,50 @@ async function _finalizeSubagent(sa) {
     }
     sa.resolveCompletion(sa);
     _notifySubagentState(sa);
+    if (sa.isCriticPanel) {
+        for (const member of (sa.criticMembers || [])) _notifySubagentState(member);
+    }
     return sa;
+}
+
+function _cancelCriticPanel(panel, reason, opts = {}) {
+    if (!panel || !isSubagentActiveStatus(panel.status)) return false;
+    panel.cancelReason = reason;
+    panel.summary = reason;
+    panel._isDefaultSummary = true;
+    if (opts.deliverPartial) panel.deliverPartial = true;
+    else {
+        panel.deliveredToParent = true;
+        _removePendingCompletion(panel.parentSessionId, panel.id);
+    }
+    try { panel.abortCtrl.abort(); } catch (_) {}
+    // Abort every member, including queued members that have not acquired a critic slot.
+    // Their loop/finalizer path then records an explicit cancelled section.
+    for (const member of (panel.criticMembers || [])) {
+        if (isSubagentActiveStatus(member.status)) {
+            cancelSubagent(member.id, reason, { deliverPartial: true, checkWake: false, fromCriticPanel: true });
+        }
+    }
+    window.cancelPendingPermissionsForSubagent?.(panel.id, reason);
+    window.terminateWorkerPool?.(`subagent:${panel.id}`, { reason, aborted: true });
+    if (opts.checkWake !== false && panel.isAsync) {
+        setTimeout(() => _maybeTriggerAutoWake(panel.parentSessionId), 0);
+    }
+    return true;
 }
 
 function cancelSubagent(id, reason = 'Cancelled by user', opts = {}) {
     const sa = _subagents.get(id);
     if (!sa) return false;
+    if (sa.isCriticPanel) return _cancelCriticPanel(sa, reason, opts);
+    if (sa.isCriticMember && !opts.fromCriticPanel) {
+        const panel = sa.criticPanelId ? _subagents.get(sa.criticPanelId) : null;
+        if (panel && isSubagentActiveStatus(panel.status)) {
+            // Cancelling the panel is the only supported operation for a member: it also
+            // stops queued siblings and active nested investigators.
+            return _cancelCriticPanel(panel, reason, opts);
+        }
+    }
     if (!isSubagentActiveStatus(sa.status)) return false;
     sa.cancelReason = reason;
     // Provisional: the loop's cancel branch upgrades this with whatever the transcript holds.
@@ -1921,6 +2238,7 @@ function abortSubagentsForSession(sessionId, reason = 'Generation stopped') {
     _pendingCompletionsBySession.delete(sessionId);
     for (const sa of _subagents.values()) {
         if (sa.parentSessionId !== sessionId) continue;
+        if (!_isTopLevelSubagent(sa)) continue;
         if (isSubagentActiveStatus(sa.status)) {
             cancelSubagent(sa.id, reason, { checkWake: false });
             count++;
@@ -1934,6 +2252,7 @@ function abortAllSubagents(reason = 'Workspace closed') {
     let count = 0;
     _pendingCompletionsBySession.clear();
     for (const sa of _subagents.values()) {
+        if (!_isTopLevelSubagent(sa)) continue;
         if (isSubagentActiveStatus(sa.status)) {
             cancelSubagent(sa.id, reason, { checkWake: false });
             count++;
@@ -1995,7 +2314,7 @@ function _handleStatusAction(args, sid) {
     const completedReports = [];
     for (const sa of targets) {
         if (!isSubagentActiveStatus(sa.status)) {
-            if (!sa.deliveredToParent) {
+            if (!sa.deliveredToParent && !sa.isCriticMember && !sa.isNestedInvestigator) {
                 sa.deliveredToParent = true;
                 _removePendingCompletion(sid, sa.id);
                 _recordSubagentUsageOnParentGen(sa);
@@ -2110,9 +2429,11 @@ async function _handleWaitAction(args, sid, runningBox) {
     const pendingNow = targets.filter(sa => isSubagentActiveStatus(sa.status));
 
     for (const sa of finishedNow) {
-        sa.deliveredToParent = true;
-        _removePendingCompletion(sid, sa.id);
-        _recordSubagentUsageOnParentGen(sa);
+        if (!sa.isCriticMember && !sa.isNestedInvestigator) {
+            sa.deliveredToParent = true;
+            _removePendingCompletion(sid, sa.id);
+            _recordSubagentUsageOnParentGen(sa);
+        }
     }
     window.subagentsUI?.updateStatusBarPill?.();
 
@@ -2169,7 +2490,171 @@ function _handleCancelAction(args, sid) {
     };
 }
 
-async function executeSubagentTool(args = {}, sessionId, runningBox) {
+async function _runCriticPanel(panel, onProgress = null) {
+    panel.status = 'running';
+    panel.startedAt = Date.now();
+    panel.lastActivity = 'Starting independent critic assessments…';
+    _notifySubagentState(panel);
+
+    const runMember = async (member) => {
+        if (panel.abortCtrl.signal.aborted && isSubagentActiveStatus(member.status)) {
+            cancelSubagent(member.id, panel.cancelReason || 'Critic panel cancelled', {
+                deliverPartial: true, checkWake: false, fromCriticPanel: true
+            });
+        }
+        await _runSubagentLoop(member, (rec, hdr) => {
+            panel.lastActivity = `${rec.id}: ${hdr}`;
+            if (typeof onProgress === 'function') {
+                try { onProgress(panel, hdr); } catch (_) {}
+            }
+        });
+    };
+
+    try {
+        if (getCriticConcurrency() === 1) {
+            // Await in configuration order. The critic semaphore still serializes members
+            // across panels, while ordinary investigator children use the other scheduler.
+            for (const member of panel.criticMembers) await runMember(member);
+        } else {
+            // Start all members; _acquireSlot bounds active model streams. Promise.all
+            // preserves the configured member array for deterministic aggregation.
+            await Promise.all(panel.criticMembers.map(runMember));
+        }
+    } catch (err) {
+        // _runSubagentLoop handles member failures itself. This is a coordinator safeguard;
+        // retain independent assessments rather than discarding the whole panel.
+        panel.error = err?.message || String(err);
+    }
+
+    const members = panel.criticMembers || [];
+    const sum = (key) => members.reduce((total, member) => total + (Number(member[key]) || 0), 0);
+    panel.toolCallCount = sum('toolCallCount');
+    panel.readChars = sum('readChars');
+    panel.modelChars = sum('modelChars');
+    panel.estimatedTokens = sum('estimatedTokens');
+    panel.rejectedCallCount = sum('rejectedCallCount');
+    panel.rejectedChars = sum('rejectedChars');
+    panel.errorResultCount = sum('errorResultCount');
+    panel.peakPromptTokens = members.reduce((max, member) => Math.max(max, Number(member.peakPromptTokens) || 0), 0);
+    panel.peakRequestChars = members.reduce((max, member) => Math.max(max, Number(member.peakRequestChars) || 0), 0);
+    panel.turn = members.reduce((sum, member) => sum + (Number(member.turn) || 0), 0);
+    panel.maxTurns = members.reduce((sum, member) => sum + (Number(member.maxTurns) || 0), 0);
+    for (const key of ['prompt_tokens', 'completion_tokens', 'total_tokens']) {
+        panel.usage[key] = members.reduce((total, member) => total + (Number(member.usage?.[key]) || 0), 0);
+    }
+    panel.usageSrc.reportedTurns = members.reduce((total, member) => total + (Number(member.usageSrc?.reportedTurns) || 0), 0);
+    panel.usageSrc.estimatedTurns = members.reduce((total, member) => total + (Number(member.usageSrc?.estimatedTurns) || 0), 0);
+
+    if (panel.abortCtrl.signal.aborted) {
+        panel.status = 'cancelled';
+        panel.lastActivity = 'Critic panel cancelled';
+    } else if (members.length && members.every(member => member.status === 'error')) {
+        panel.status = 'error';
+        panel.error = panel.error || 'All critic assessments failed.';
+        panel.lastActivity = 'All critic assessments failed';
+    } else {
+        panel.status = 'done';
+        panel.lastActivity = 'Critic panel complete';
+    }
+    panel.incomplete = members.some(member => member.incomplete || member.status !== 'done');
+    panel.summary = buildSubagentReportBody(panel);
+    panel.endedAt = Date.now();
+    return await _finalizeSubagent(panel);
+}
+
+async function _executeCriticPanel({ args, sid, runningBox, criticModels, requested, isAsync, asyncAllowed }) {
+    if (isAsync && !asyncAllowed) {
+        const msg = 'ERROR: Async background subagents are disabled in Settings. Run the critic panel synchronously.';
+        return { output: msg, summary: window.summarizeToolError?.(msg) || 'async disabled' };
+    }
+
+    const panel = createSubagentRecord({
+        parentSessionId: sid,
+        profile: 'critic',
+        task: typeof args.task === 'string' ? args.task.trim() : '',
+        rationale: typeof args.rationale === 'string' ? args.rationale.trim() : '',
+        scope: typeof args.scope === 'string' ? args.scope.trim() : '',
+        isAsync,
+        modelEntry: null,
+        extraTools: requested.accepted,
+        isCriticPanel: true
+    });
+    panel.criticMembers = criticModels.map((entry, index) => createSubagentRecord({
+        parentSessionId: sid,
+        profile: 'critic',
+        task: panel.task,
+        rationale: panel.rationale,
+        scope: panel.scope,
+        isAsync,
+        modelEntry: entry,
+        extraTools: requested.accepted,
+        isCriticMember: true,
+        criticPanelId: panel.id,
+        criticIndex: index
+    }));
+
+    const parentGen = typeof window.getGenState === 'function' ? window.getGenState(sid) : null;
+    const parentSignal = parentGen?.activeController?.signal || null;
+    const onParentAbort = () => {
+        if (isSubagentActiveStatus(panel.status)) {
+            cancelSubagent(panel.id, 'Parent generation stopped', { deliverPartial: true });
+        }
+    };
+    if (parentSignal) {
+        if (parentSignal.aborted) onParentAbort();
+        else parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+
+    let lastUiTick = 0;
+    const onProgress = (rec, hdr) => {
+        if (!runningBox || !runningBox.isConnected) return;
+        const now = performance.now();
+        if (now - lastUiTick < 120 && rec.status === 'running') return;
+        lastUiTick = now;
+        _updateParentRunningBox(rec, runningBox, hdr);
+    };
+
+    if (isAsync) {
+        _runCriticPanel(panel, onProgress).then(() => {
+            if (parentSignal) {
+                try { parentSignal.removeEventListener('abort', onParentAbort); } catch (_) {}
+            }
+            if (runningBox && runningBox.isConnected) _updateParentRunningBox(panel, runningBox);
+            // Only the panel enters pending completion/wake. Members never generate a
+            // separate planner message for the same logical tool call.
+            if (!panel.deliveredToParent && _isDeliverableStatus(panel)) {
+                _enqueuePendingCompletion(panel);
+                _maybeTriggerAutoWake(panel.parentSessionId);
+            }
+            window.subagentsUI?.updateStatusBarPill?.();
+        }).catch(() => {});
+        const out = `Launched critic panel ${panel.id} with ${panel.criticMembers.length} independent model assessment${panel.criticMembers.length === 1 ? '' : 's'}.${getCriticConcurrency() === 1 ? ' Sequential critic scheduling is enabled.' : ` Parallel critic scheduling is capped at ${getCriticConcurrency()}.`} Check with subagent(action="status", subagent_id="${panel.id}"), wait, or cancel. Member transcripts and reports remain available by member ID.`;
+        return {
+            output: out,
+            displayHtml: buildParentCardHtml(panel),
+            summary: `launched critic panel ${panel.id} in background`
+        };
+    }
+
+    try {
+        await _runCriticPanel(panel, onProgress);
+    } finally {
+        if (parentSignal) {
+            try { parentSignal.removeEventListener('abort', onParentAbort); } catch (_) {}
+        }
+    }
+    panel.deliveredToParent = true;
+    _recordSubagentUsageOnParentGen(panel);
+    const u = _usageSummary(panel);
+    const elapsed = _formatElapsed((panel.endedAt || Date.now()) - (panel.startedAt || panel.createdAt || Date.now()));
+    return {
+        output: formatSubagentReport(panel),
+        displayHtml: buildParentCardHtml(panel),
+        summary: `critic panel #${panel.seq} · ${panel.status} · ${u.label} · ${elapsed}`
+    };
+}
+
+async function executeSubagentTool(args = {}, sessionId, runningBox, internal = {}) {
     const sid = sessionId || window.state?.activeSessionId;
     const asyncAllowed = isAsyncSubagentsEnabled();
     const rawAction = typeof args.action === 'string' && args.action.trim()
@@ -2197,7 +2682,7 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
 
     const profile = typeof args.profile === 'string' ? args.profile.trim().toLowerCase() : '';
     if (!SUBAGENT_PROFILES.has(profile)) {
-        const msg = `ERROR: Parameter "profile" is required and must be "explore" or "research".`;
+        const msg = `ERROR: Parameter "profile" is required and must be "explore", "research", or "critic".`;
         return { output: msg, summary: window.summarizeToolError?.(msg) || 'invalid profile' };
     }
 
@@ -2207,7 +2692,44 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
         return { output: msg, summary: window.summarizeToolError?.(msg) || 'missing task' };
     }
 
-    const modelEntry = resolveSubagentModel(sid);
+    let criticModels = null;
+    let modelEntry = null;
+    if (profile === 'critic') {
+        if (internal.parentSubagentId) {
+            const msg = 'ERROR: Critic-to-critic nesting and third-level nesting are not allowed.';
+            return { output: msg, summary: window.summarizeToolError?.(msg) || 'nested critic denied' };
+        }
+        try {
+            criticModels = resolveCriticModels(sid);
+        } catch (err) {
+            const msg = `ERROR: ${err?.message || String(err)}`;
+            return { output: msg, summary: window.summarizeToolError?.(msg) || 'critic settings error' };
+        }
+        // Validate the union of member capabilities. Actual per-member availability is
+        // resolved again inside each run from that member's own modelEntry.
+        const visionUnion = criticModels.some(entry => !!entry.hasVision);
+        const requestedForCritic = resolveRequestedExtraTools(args.tools, profile, visionUnion);
+        const visionOnlyExtras = requestedForCritic.accepted.filter(name => {
+            const tool = window.toolRegistry?.[name];
+            return tool?.require_vision === true || /require_vision/.test(tool?.code || '');
+        });
+        if (visionOnlyExtras.length && !criticModels.every(entry => !!entry.hasVision)) {
+            const msg = `ERROR: ${visionOnlyExtras.join(', ')} require vision, but not every critic member model supports vision. Remove that per-run grant or configure only vision-capable critic models.`;
+            return { output: msg, summary: window.summarizeToolError?.(msg) || 'critic vision mismatch' };
+        }
+        if (requestedForCritic.rejected.length) {
+            const msg = `ERROR: Cannot grant ${requestedForCritic.rejected.map(n => `"${n}"`).join(', ')} to critic members. Only installed, non-interactive, read-only tools can be granted.`;
+            return { output: msg, summary: window.summarizeToolError?.(msg) || 'tools not grantable' };
+        }
+        return _executeCriticPanel({
+            args, sid, runningBox, criticModels, requested: requestedForCritic,
+            isAsync: args.async === true, asyncAllowed
+        });
+    }
+
+    // Nested investigators always use the ordinary subagent role/default model, never a
+    // critic member's model. The parent abort signal only links cancellation.
+    modelEntry = resolveSubagentModel(sid);
     if (!modelEntry) {
         const msg = 'ERROR: No model endpoint is configured. Configure a model in Settings -> Model Providers.';
         return { output: msg, summary: window.summarizeToolError?.(msg) || 'no model configured' };
@@ -2215,7 +2737,7 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
 
     // Optional per-run widening, validated against the same read-only gates the curated
     // list uses. Anything unsafe or unknown is reported back rather than silently dropped.
-    const requested = resolveRequestedExtraTools(args.tools, profile, modelEntry.hasVision);
+    const requested = resolveRequestedExtraTools(args.tools, profile, modelEntry?.hasVision || false);
     if (requested.rejected.length) {
         const msg = `ERROR: Cannot grant ${requested.rejected.map(n => `"${n}"`).join(', ')} to a subagent. Only installed, non-interactive, read-only tools can be granted; mutating tools, code execution, and nested subagents are never eligible. Drop them or ask the user to grant them in Settings -> Subagents.`;
         return { output: msg, summary: window.summarizeToolError?.(msg) || 'tools not grantable' };
@@ -2240,10 +2762,12 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
             scope: typeof args.scope === 'string' ? args.scope.trim() : '',
             isAsync: true,
             modelEntry,
-            extraTools: requested.accepted
+            extraTools: requested.accepted,
+            parentSubagentId: internal.parentSubagentId || null,
+            isNestedInvestigator: !!internal.parentSubagentId
         });
         const activeInSession = getAllSubagents(sid)
-            .filter(s => s !== sa && isSubagentActiveStatus(s.status));
+            .filter(s => s !== sa && isSubagentActiveStatus(s.status) && !s.isCriticPanel);
         if (!parallelAllowed && activeInSession.length > 0) {
             _subagents.delete(sa.id);
             const msg = `ERROR: Multiple concurrent subagents are disabled in Settings. Wait for ${activeInSession[0].id} to finish or cancel it first.`;
@@ -2302,12 +2826,19 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
         scope: typeof args.scope === 'string' ? args.scope.trim() : '',
         isAsync: false,
         modelEntry,
-        extraTools: requested.accepted
+        extraTools: requested.accepted,
+        parentSubagentId: internal.parentSubagentId || null,
+        isNestedInvestigator: !!internal.parentSubagentId
     });
 
     // Link synchronous subagent cancellation to parent session's activeController.
     const parentGen = typeof window.getGenState === 'function' ? window.getGenState(sid) : null;
-    const parentSignal = parentGen?.activeController?.signal || null;
+    const parentSignal = internal.parentAbortSignal || parentGen?.activeController?.signal || null;
+    // A critic member holds its critic slot while synchronously waiting for an ordinary
+    // investigator. Make that cross-scheduler wait visible instead of leaving a silent stall.
+    if (internal.parentSubagentId && parentSignal) {
+        sa.lastActivity = 'Waiting for synchronous investigate child…';
+    }
     const onParentAbort = () => {
         if (isSubagentActiveStatus(sa.status)) {
             cancelSubagent(sa.id, 'Parent generation stopped');
@@ -2337,8 +2868,12 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
         }
     }
 
-    sa.deliveredToParent = true;
-    _recordSubagentUsageOnParentGen(sa);
+    // Nested investigators are implementation details of the critic transcript. Their
+    // usage is already represented in the member/panel aggregate, never billed again here.
+    if (!internal.parentSubagentId) {
+        sa.deliveredToParent = true;
+        _recordSubagentUsageOnParentGen(sa);
+    }
 
     const cardHtml = buildParentCardHtml(sa);
     const u = _usageSummary(sa);
@@ -2350,24 +2885,28 @@ async function executeSubagentTool(args = {}, sessionId, runningBox) {
     // old bare 'ERROR:' string was strictly less informative and was the single biggest
     // source of "the subagent died silently", discarding any salvaged findings.
     if (sa.status === 'error' || sa.status === 'cancelled') {
-        return { output: formatSubagentReport(sa), displayHtml: cardHtml, summary: summaryLabel };
+        return { output: formatSubagentReport(sa), displayHtml: cardHtml, summary: summaryLabel, subagentStatus: sa.status, subagentId: sa.id };
     }
 
     return {
         output: formatSubagentReport(sa),
         displayHtml: cardHtml,
-        summary: summaryLabel
+        summary: summaryLabel,
+        subagentStatus: sa.status,
+        subagentId: sa.id
     };
 }
 
 const subagentsCore = {
     isAsyncSubagentsEnabled,
     getEffectiveConcurrency,
+    getCriticConcurrency,
     getConfiguredMaxTurns,
     getConfiguredTimeoutMs,
     getMaxImagesPerCall,
     getMaxImagesInContext,
     resolveSubagentModel,
+    resolveCriticModels,
     getToolsForSubagent,
     getSubagentGrantableTools,
     isEligibleForSubagent,
@@ -2382,6 +2921,8 @@ const subagentsCore = {
     getBudgetNudgeMode,
     getSubagentContextGuard,
     buildSubagentSystemPrompt,
+    _runCriticPanel,
+    _executeCriticPanel,
     getSubagent,
     getAllSubagents,
     isSubagentRunning,

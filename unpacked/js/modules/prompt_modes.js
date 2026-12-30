@@ -38,6 +38,8 @@ function buildDynamicSystemPrompt(modeOverride, toolNames = []) {
         const allowAsync = typeof window.AppConfig !== 'undefined' && window.AppConfig.get('subagent-allow-async', 'false') === 'true';
         const allowParallel = typeof window.AppConfig !== 'undefined' && window.AppConfig.get('subagent-allow-parallel', 'false') === 'true';
         const maxConc = window.subagentsCore?.getEffectiveConcurrency?.() || (allowParallel ? 3 : 1);
+        const criticParallel = typeof window.AppConfig !== 'undefined' && window.AppConfig.get('subagent-critic-allow-parallel', 'false') === 'true';
+        const criticCap = window.subagentsCore?.getCriticConcurrency?.() || (criticParallel ? 2 : 1);
         const saHints = [
             '',
             'SUBAGENTS (RUNTIME SETTINGS)',
@@ -46,7 +48,8 @@ function buildDynamicSystemPrompt(modeOverride, toolNames = []) {
                 : '- Async background subagents are DISABLED: subagent calls run synchronously and return their report before your next step.',
             allowParallel
                 ? `- Parallel subagents are ENABLED (up to ${maxConc} concurrent): batch independent subagent calls in one turn when investigating distinct areas.`
-                : '- Parallel subagents are DISABLED (concurrency=1): independent subagent calls will run one at a time.'
+                : '- Parallel subagents are DISABLED (concurrency=1): independent subagent calls will run one at a time.',
+            '- Critic panels (profile="critic") run one independent assessment per configured critic model and return one aggregated payload in configuration order. Sequential critic scheduling is the default; parallel mode is capped at the configured critic limit (currently ' + criticCap + '). Critic members may delegate only synchronous explore/research investigations; critic nesting and third-level nesting are rejected.'
         ];
         prompt += '\n' + saHints.join('\n');
     }
@@ -512,7 +515,7 @@ OTHER TOOLS
 - changes(diff=true): everything modified this session.
 - preview_image: vision-capable models only.
 - view_pdf: read PDF files (metadata, outline, per-page text by default on all models; mode="image" or "both" on vision models for diagrams/scans).
-- subagent: delegate broad read-only repo exploration (profile="explore") or multi-source research (profile="research") to an isolated subagent with its own context window. Subagents cannot see this conversation, so write a self-contained \`task\` brief (include exact questions, file paths, or hypotheses) and an optional \`scope\`. Use subagents for broad investigation without bloating the main context; handle single targeted lookups directly.
+- subagent: delegate broad read-only repo exploration (profile="explore"), multi-source research (profile="research"), or an independent multi-model review panel (profile="critic") to an isolated subagent with its own context window. Subagents cannot see this conversation, so write a self-contained \`task\` brief (include exact questions, file paths, or hypotheses) and an optional \`scope\`. Critic panels return independent assessments in configured model order and run sequentially by default; use them when multiple reviews are useful, not for routine lookups.
 
 WORKING EFFICIENTLY
 - Batch independent tool calls in ONE turn (e.g. map two packages + grep a usage). Only sequence calls when one result determines the next.

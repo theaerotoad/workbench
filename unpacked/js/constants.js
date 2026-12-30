@@ -60,6 +60,9 @@ const CONFIG_DEFAULTS = {
     'image-retention-keep': '8',
     'max-request-chars': '10000000',
     'subagent-model': '',
+    'subagent-critic-models': [],
+    'subagent-critic-allow-parallel': 'false',
+    'subagent-critic-max-concurrent': '2',
     'subagent-allow-async': 'false',
     'subagent-allow-parallel': 'false',
     'subagent-max-images-per-call': '4',
@@ -124,7 +127,8 @@ function toolsDefaults() {
         subagents: {
             profiles: {
                 explore: { grantTools: [...(typeof SUBAGENT_DEFAULT_GRANTS !== 'undefined' ? SUBAGENT_DEFAULT_GRANTS.explore : [])] },
-                research: { grantTools: [...(typeof SUBAGENT_DEFAULT_GRANTS !== 'undefined' ? SUBAGENT_DEFAULT_GRANTS.research : [])] }
+                research: { grantTools: [...(typeof SUBAGENT_DEFAULT_GRANTS !== 'undefined' ? SUBAGENT_DEFAULT_GRANTS.research : [])] },
+                critic: { grantTools: [...(typeof SUBAGENT_DEFAULT_GRANTS !== 'undefined' ? SUBAGENT_DEFAULT_GRANTS.critic : [])] }
             }
         },
         customTools: []
@@ -2039,12 +2043,13 @@ const SUBAGENT_TOOL_CATALOG = [
 // button. `research` keeps web access because that is what it shipped with.
 const SUBAGENT_DEFAULT_GRANTS = {
     explore: ['view_office', 'diff', 'hexdump', 'audio_meta'],
-    research: ['view_office', 'diff', 'hexdump', 'audio_meta', 'duckduckgo_search', 'fetch_url']
+    research: ['view_office', 'diff', 'hexdump', 'audio_meta', 'duckduckgo_search', 'fetch_url'],
+    critic: ['view_office', 'diff', 'hexdump', 'audio_meta', 'duckduckgo_search', 'fetch_url']
 };
 
 // Array form, for UI iteration. subagents_core.js keeps its own Set used for
 // `has()` validation, so this is named differently to avoid shadowing confusion.
-const SUBAGENT_PROFILE_LIST = ['explore', 'research'];
+const SUBAGENT_PROFILE_LIST = ['explore', 'research', 'critic'];
 const TOOLS_DIR = '.agent/tools';
 const VIEWERS_DIR = '.agent/viewers';
 const TOOL_SETTING_TYPES = ['number', 'text', 'boolean', 'select', 'model'];

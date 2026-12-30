@@ -29,6 +29,7 @@ import './modules/llm_client.js';
 import './modules/subagents_core.js';
 import './modules/subagents_ui.js';
 import './modules/subagent_grants_ui.js';
+import './modules/subagent_critic_settings.js';
 import './modules/docx_export.js';
 
 import '../js/db.js';

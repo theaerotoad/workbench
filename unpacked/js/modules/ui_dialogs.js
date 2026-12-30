@@ -266,6 +266,12 @@ function applyConfigToUI() {
         }
     }
 
+    // The critic module owns its delegated listeners and initial rendering. Calling this
+    // here also covers the existing applyConfigToUI entry point used by settings refreshes.
+    if (typeof window.initSubagentCriticSettings === 'function') {
+        window.initSubagentCriticSettings();
+    }
+
     if (!window._settingsSwitchesBound && window.initDuoSwitch) {
         window._settingsSwitchesBound = true;
         window.initDuoSwitch('settings-keep-skipped-thinking', (isOn) => {

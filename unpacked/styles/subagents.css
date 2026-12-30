@@ -835,3 +835,51 @@ html.theme-light body.has-custom-bg #subagent-view-container {
 html.theme-light #subagent-grant-panels .subagent-grant-panel {
     background: rgba(0, 0, 0, 0.02);
 }
+
+/* --- Settings > Subagents > critic panel model list --- */
+.subagent-critic-add {
+    margin-top: 8px;
+}
+
+.subagent-critic-parallel {
+    margin-top: 10px;
+}
+
+.subagent-critic-model-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.subagent-critic-model-row .subagent-critic-model-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.subagent-critic-model-row .subagent-critic-model-label,
+.subagent-critic-model-row .subagent-critic-model-provider {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.subagent-critic-model-row .subagent-critic-model-label {
+    color: var(--fg);
+}
+
+.subagent-critic-model-row.is-stale .subagent-critic-model-label {
+    color: var(--red);
+}
+
+.subagent-critic-model-row .subagent-critic-model-provider {
+    font-size: 11px;
+}
+
+.subagent-critic-members {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 6px;
+}

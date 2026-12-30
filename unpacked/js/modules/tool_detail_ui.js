@@ -50,7 +50,7 @@ function _tdIsEligible(tool) {
 }
 
 function _tdProfiles() {
-    return window.SUBAGENT_PROFILE_LIST || ['explore', 'research'];
+    return window.SUBAGENT_PROFILE_LIST || ['explore', 'research', 'critic'];
 }
 
 function _tdToolSource(tool) {

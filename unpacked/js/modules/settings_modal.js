@@ -253,6 +253,9 @@ function notifyTabActivated(tabId, opts = {}) {
         if (typeof window.renderSubagentToolMatrix === 'function') {
             window.renderSubagentToolMatrix();
         }
+        if (typeof window.initSubagentCriticSettings === 'function') {
+            window.initSubagentCriticSettings();
+        }
     } else if (tabId === 'data') {
         // Refresh the "Other workspaces' local caches" annotation each visit,
         // since other workspaces may have cached (or been evicted) since last time.

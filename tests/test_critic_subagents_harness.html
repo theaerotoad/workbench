@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Critic subagent panels — runtime harness</title>
+<style>
+  :root { --bg:#111318; --panel:#191d26; --border:#2a3140; --fg:#e6ebf5; --dim:#8b95a8; --green:#4ade80; --red:#f87171; }
+  body { margin:0; padding:20px; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--fg); }
+  h1 { margin:0 0 6px; font-size:18px; }
+  .note { font-size:12px; color:var(--dim); margin-bottom:14px; max-width:1000px; line-height:1.5; }
+  .bar { display:flex; gap:8px; align-items:center; margin-bottom:16px; padding:12px; background:var(--panel); border:1px solid var(--border); border-radius:8px; }
+  button { background:#263148; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:7px 12px; cursor:pointer; font-size:13px; }
+  button.primary { background:#2563eb; border-color:#3b82f6; }
+  .summary { margin-left:auto; font-size:13px; color:var(--dim); }
+  .suite { background:var(--panel); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; overflow:hidden; }
+  .suite-hdr { padding:10px 14px; font-weight:600; font-size:13px; border-bottom:1px solid var(--border); }
+  .case { padding:7px 14px; border-bottom:1px solid #202533; font-size:12.5px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .case:last-child { border-bottom:none; }
+  .pass { color:var(--green); } .fail { color:var(--red); }
+  pre { margin:6px 0 0; padding:8px; background:#0d1016; border:1px solid #222838; border-radius:4px; white-space:pre-wrap; max-height:240px; overflow:auto; color:var(--dim); font-size:11.5px; }
+  .missing { padding:14px; border:1px solid var(--red); border-radius:8px; color:var(--red); font-size:13px; }
+  #critic-settings-fixture { margin:16px 0; padding:12px; border:1px solid var(--border); border-radius:8px; }
+  #critic-settings-fixture input, #critic-settings-fixture button { margin:4px; }
+</style>
+</head>
+<body>
+  <h1>Critic subagent panels — runtime harness</h1>
+  <div class="note">Imports the real core and settings modules. Model streams, tools, persistence, and wake execution are stubbed in memory; no live endpoint is required. Open through the workspace server so ES module imports resolve.</div>
+  <div class="bar"><button id="btn-run-all" class="primary">Run All</button><span class="summary" id="summary">not run</span></div>
+  <div id="results"></div>
+  <div id="boot-error"></div>
+  <div id="critic-settings-fixture">
+    <div id="settings-subagent-critic-models"></div>
+    <button type="button" id="settings-subagent-critic-add">Add critic model</button>
+    <button type="button" class="s-switch" id="settings-subagent-critic-allow-parallel" role="switch" aria-checked="false"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
+    <div id="settings-subagent-critic-max-concurrent-row"><input type="number" id="settings-subagent-critic-max-concurrent" value="2" min="2" max="8"></div>
+  </div>
+
+<script type="module">
+import '../unpacked/js/constants.js';
+import '../unpacked/js/modules/subagents_core.js';
+import '../unpacked/js/modules/subagent_critic_settings.js';
+
+const CORE = window.subagentsCore;
+const RealPersist = window.subagentsPersist;
+const resultsEl = document.getElementById('results');
+const summaryEl = document.getElementById('summary');
+const pending = [];
+let passCount = 0, failCount = 0;
+
+if (!CORE || !RealPersist) {
+    document.getElementById('boot-error').innerHTML = '<div class="missing">Could not load critic core modules. Serve the workspace and reload.</div>';
+}
+
+function assert(condition, message) { if (!condition) throw new Error(message || 'assertion failed'); }
+function delay(ms, signal) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(new DOMException('Aborted', 'AbortError'));
+        }, { once: true });
+    });
+}
+function waitFor(predicate, timeout = 3000) {
+    const start = Date.now();
+    return new Promise((resolve, reject) => {
+        const tick = () => {
+            if (predicate()) return resolve();
+            if (Date.now() - start > timeout) return reject(new Error('timed out waiting for condition'));
+            setTimeout(tick, 10);
+        };
+        tick();
+    });
+}
+function test(name, fn) { pending.push({ name, fn }); }
+
+function model(id, name) {
+    return {
+        id, uuid: id, providerName: 'Harness', provider: 'Harness', name,
+        displayName: name, type: 'llm', vision: false, hasVision: false,
+        url: 'http://harness.invalid', key: '', params: {}, contextWindow: 32768
+    };
+}
+const A = model('model-a', 'Model A');
+const B = model('model-b', 'Model B');
+const DEFAULT = model('model-default', 'Default Investigator');
+const models = { [A.uuid]: A, [B.uuid]: B, [DEFAULT.uuid]: DEFAULT };
+let config;
+let gen;
+let wakeCalls;
+
+function reset() {
+    CORE.clearAllSubagents('harness reset');
+    config = {
+        'subagent-critic-models': [],
+        'subagent-critic-allow-parallel': 'false',
+        'subagent-critic-max-concurrent': '2',
+        'subagent-allow-async': 'false',
+        'subagent-allow-parallel': 'false',
+        'subagent-max-concurrent': '1',
+        'subagent-max-turns': '4',
+        'subagent-timeout-sec': '60',
+        'subagent-persist-logs': 'false',
+        'subagent-persist-traces': 'false',
+        'subagent-log-slug': 'false'
+    };
+    window.AppConfig = {
+        get(key, fallback) { return config[key] !== undefined ? config[key] : fallback; },
+        set(key, value) { config[key] = value; }
+    };
+    gen = { subagentTokens: 0, subagentReadChars: 0, activeController: new AbortController() };
+    wakeCalls = [];
+    window.state = { activeSessionId: 'critic-session', sessions: { 'critic-session': {}, 'async-session': {}, 'panel-one': {}, 'panel-two': {}, 'cancel-session': {} }, openTabs: [] };
+    window.getGenState = () => gen;
+    window.isSessionRunning = () => false;
+    window.isWorkspaceReadOnly = () => false;
+    window.runTask = async (prompt, _a, _b, _sid, opts) => {
+        wakeCalls.push((opts?.wakeItems || []).map(item => item.id));
+        opts?.onSyntheticCommitted?.();
+    };
+    window.getDefaultModel = role => role === 'subagent' ? DEFAULT : null;
+    window.findModelEntryById = id => models[id] || null;
+    window.getCurrentModelInfo = () => DEFAULT;
+    window.DEFAULT_CONTEXT_WINDOW = 32768;
+    window.toolRegistry = {};
+    window.getToolsForMode = () => [];
+    window.getToolIOKind = name => name === 'read' ? 'read' : 'write';
+    window.checkPermission = async () => ({ allowed: true });
+    window.validateToolArgs = () => ({ valid: true, errors: [] });
+    window.describeToolAction = name => `Run ${name}`;
+    window.summarizeToolError = text => text;
+    window.runToolInWorker = async () => ({ output: 'worker output', images: [] });
+    window.terminateWorkerPool = () => {};
+    window.cancelPendingPermissionsForSubagent = () => {};
+    window.subagentsUI = {
+        onSubagentStatus() {}, onSubagentTurnStart() { return null; }, onSubagentReasoning() {},
+        onSubagentContent() {}, onSubagentTurnStreamEnd() {}, onSubagentToolGroupStart() { return null; },
+        onSubagentToolStart() { return null; }, onSubagentToolHeader() {}, onSubagentToolLiveHtml() {},
+        onSubagentToolDone() {}, updateStatusBarPill() {}, buildParentCardHtml() { return ''; },
+        disposeSubagentView() {}
+    };
+    window.subagentsPersist = {
+        maxPersistedSubagentSeq: async () => 0,
+        persistSubagentRun: async () => {}
+    };
+    window.streamChatCompletion = async ({ entry }) => ({
+        content: `Assessment ${entry.name}`, finishReason: 'stop', toolCalls: [],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+    });
+}
+
+function configure(ids, { parallel = false, cap = 2, async = false } = {}) {
+    config['subagent-critic-models'] = ids;
+    config['subagent-critic-allow-parallel'] = parallel ? 'true' : 'false';
+    config['subagent-critic-max-concurrent'] = String(cap);
+    config['subagent-allow-async'] = async ? 'true' : 'false';
+}
+function runCritic(sid = 'critic-session', extra = {}) {
+    return CORE.executeSubagentTool({ profile: 'critic', task: 'Review the plan independently', ...extra }, sid);
+}
+function toolCall(name, args, id = name + '-call') {
+    return { id, type: 'function', function: { name, arguments: JSON.stringify(args) } };
+}
+function finalFromTool(messages, fallback) {
+    const tool = [...messages].reverse().find(message => message.role === 'tool');
+    return tool ? `Critic received: ${tool.content}` : fallback;
+}
+
+function installInvestigatorTools() {
+    window.toolRegistry = {
+        read: { name: 'read', permission: 'always', code: 'read file' },
+        subagent: {
+            name: 'subagent', permission: 'always', code: 'throw new Error("host stub")',
+            parameters: { type: 'object', properties: {
+                action: { type: 'string' }, profile: { type: 'string', enum: ['explore', 'research', 'critic'] },
+                task: { type: 'string' }, rationale: { type: 'string' }, scope: { type: 'string' },
+                tools: { type: 'array' }, async: { type: 'boolean' }, subagent_id: { type: 'string' },
+                subagent_ids: { type: 'array' }, wait_for: { type: 'string' }, timeout_sec: { type: 'number' }
+            }, required: ['profile', 'task'] }
+        }
+    };
+    window.getToolsForMode = () => [
+        { type: 'function', function: { name: 'read', description: 'read', parameters: { type: 'object', properties: {} } } },
+        { type: 'function', function: { name: 'subagent', description: 'subagent', parameters: window.toolRegistry.subagent.parameters } }
+    ];
+}
+
+// 1. Sequential panels never overlap model streams and preserve configuration order.
+test('sequential critics serialize and aggregate in configuration order', async () => {
+    reset(); configure([A.uuid, B.uuid]);
+    let active = 0, maxActive = 0;
+    window.streamChatCompletion = async ({ entry, signal }) => {
+        active++; maxActive = Math.max(maxActive, active);
+        try { await delay(entry.name === 'Model A' ? 25 : 5, signal); }
+        finally { active--; }
+        return { content: `Assessment ${entry.name}`, finishReason: 'stop', toolCalls: [], usage: { total_tokens: 15 } };
+    };
+    const result = await runCritic();
+    assert(maxActive === 1, `expected one active critic stream, got ${maxActive}`);
+    assert(result.output.indexOf('Model A') < result.output.indexOf('Model B'), 'assessment order changed');
+    assert((result.output.match(/## Critic /g) || []).length === 2, 'missing member sections');
+});
+
+// 2. Parallel mode is bounded and completion order does not affect payload order.
+test('parallel critics respect the cap and retain configuration order', async () => {
+    reset(); configure([A.uuid, B.uuid], { parallel: true, cap: 2 });
+    let active = 0, maxActive = 0;
+    window.streamChatCompletion = async ({ entry, signal }) => {
+        active++; maxActive = Math.max(maxActive, active);
+        try { await delay(entry.name === 'Model A' ? 45 : 5, signal); }
+        finally { active--; }
+        return { content: `Assessment ${entry.name}`, finishReason: 'stop', toolCalls: [], usage: { total_tokens: 15 } };
+    };
+    const result = await runCritic();
+    assert(maxActive === 2, `expected two active critic streams, got ${maxActive}`);
+    assert(result.output.indexOf('Model A') < result.output.indexOf('Model B'), 'parallel completion reordered output');
+});
+
+// 3. Two queued panels share the sequential critic scheduler, not the ordinary one.
+test('queued sequential panels remain globally serialized', async () => {
+    reset(); configure([A.uuid, B.uuid]);
+    let active = 0, maxActive = 0;
+    window.streamChatCompletion = async ({ entry, signal }) => {
+        active++; maxActive = Math.max(maxActive, active);
+        try { await delay(15, signal); } finally { active--; }
+        return { content: `Assessment ${entry.name}`, finishReason: 'stop', toolCalls: [], usage: { total_tokens: 15 } };
+    };
+    await Promise.all([runCritic('panel-one'), runCritic('panel-two')]);
+    assert(maxActive === 1, `cross-panel overlap detected: ${maxActive}`);
+});
+
+// 4. A critic can wait for an ordinary child with ordinary concurrency one.
+test('critic investigator child completes without deadlock and uses default model', async () => {
+    reset(); configure([A.uuid]); installInvestigatorTools();
+    const seen = [];
+    window.streamChatCompletion = async ({ entry, messages }) => {
+        seen.push(entry.name);
+        if (entry.name === 'Model A' && !messages.some(m => m.role === 'tool' && m.name === 'subagent')) {
+            return { content: null, finishReason: 'stop', toolCalls: [toolCall('subagent', { profile: 'explore', task: 'Inspect evidence' })], usage: { total_tokens: 10 } };
+        }
+        if (entry.name === 'Default Investigator' && !messages.some(m => m.role === 'tool' && m.name === 'read')) {
+            return { content: null, finishReason: 'stop', toolCalls: [toolCall('read', { path: 'src/app.js' })], usage: { total_tokens: 10 } };
+        }
+        return { content: entry.name === 'Model A' ? finalFromTool(messages, 'missing child') : 'Child findings', finishReason: 'stop', toolCalls: [], usage: { total_tokens: 10 } };
+    };
+    const result = await Promise.race([
+        runCritic(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('nested investigation deadlocked')), 2500))
+    ]);
+    assert(seen.includes('Default Investigator'), 'child did not use ordinary default model');
+    assert(result.output.includes('Critic received:'), 'child report missing from critic transcript');
+    const children = CORE.getAllSubagents('critic-session', { includingMembers: true }).filter(sa => sa.isNestedInvestigator);
+    assert(children.length === 1 && children[0].modelEntry.name === 'Default Investigator', 'nested investigator metadata/model wrong');
+});
+
+// 5. Critic-to-critic and third-level nesting are rejected structurally and at runtime.
+test('critic nesting and third-level nesting are rejected', async () => {
+    reset(); configure([A.uuid]); installInvestigatorTools();
+    window.streamChatCompletion = async ({ entry, messages }) => {
+        if (!messages.some(m => m.role === 'tool' && m.name === 'subagent')) {
+            return { content: null, finishReason: 'stop', toolCalls: [toolCall('subagent', { profile: 'critic', task: 'nested critic' })], usage: { total_tokens: 10 } };
+        }
+        return { content: finalFromTool(messages, 'missing rejection'), finishReason: 'stop', toolCalls: [], usage: { total_tokens: 10 } };
+    };
+    const result = await runCritic();
+    assert(result.output.includes('Critic-to-critic nesting is not allowed'), 'nested critic error not returned');
+    const ordinary = CORE.getToolsForSubagent('explore', false).map(tool => tool.function.name);
+    assert(!ordinary.includes('subagent'), 'ordinary investigator received nested subagent tool');
+    const third = await CORE.executeSubagentTool({ profile: 'critic', task: 'third level' }, 'critic-session', null, { parentSubagentId: 'sa-parent' });
+    assert(third.output.includes('third-level nesting'), 'third-level critic call was not rejected');
+});
+
+// 6. Async launch produces one panel wake, never one wake per member.
+test('async critic panel emits one pending completion wake', async () => {
+    reset(); configure([A.uuid, B.uuid], { async: true });
+    window.streamChatCompletion = async ({ entry }) => ({ content: `Assessment ${entry.name}`, finishReason: 'stop', toolCalls: [], usage: { total_tokens: 15 } });
+    const launch = await runCritic('async-session', { async: true });
+    assert(launch.output.includes('Launched critic panel'), 'async launch acknowledgement missing');
+    await waitFor(() => wakeCalls.length === 1);
+    assert(wakeCalls[0].length === 1, `expected one wake item, got ${wakeCalls[0].length}`);
+    const panel = CORE.getAllSubagents('async-session')[0];
+    assert(wakeCalls[0][0] === panel.id, 'wake was not for the panel');
+});
+
+// 7. Panel cancellation stops active and queued members.
+test('panel cancellation aborts active members and prevents queued launches', async () => {
+    reset(); configure([A.uuid, B.uuid]);
+    let startedA = false, startedB = false;
+    window.streamChatCompletion = ({ entry, signal }) => {
+        if (entry.name === 'Model A') {
+            startedA = true;
+            return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }));
+        }
+        startedB = true;
+        return Promise.resolve({ content: 'should not run', finishReason: 'stop', toolCalls: [], usage: {} });
+    };
+    const pendingRun = runCritic('cancel-session');
+    const panel = CORE.getAllSubagents('cancel-session')[0];
+    await waitFor(() => startedA);
+    CORE.cancelSubagent(panel.id, 'harness cancellation', { deliverPartial: true });
+    await pendingRun;
+    assert(panel.status === 'cancelled', `panel status was ${panel.status}`);
+    assert(panel.criticMembers.every(member => member.status === 'cancelled'), 'not all members cancelled');
+    assert(!startedB, 'queued member started after cancellation');
+});
+
+// 8. Real persistence writers retain panel/member metadata and valid report paths.
+test('panel and member reports persist with metadata and valid paths', async () => {
+    reset();
+    const writes = new Map();
+    window.rawWrite = async (path, content) => writes.set(path, content);
+    window.registry = { files: {}, meta: {} };
+    window.fs = { ensureParentDirs: async () => {} };
+    window.rootHandle = null;
+    config['subagent-persist-logs'] = 'true';
+    config['subagent-persist-traces'] = 'true';
+    const member = {
+        id: 'sa_member', seq: 2, parentSessionId: 'persist-session', profile: 'critic', task: 'review',
+        status: 'done', isCriticMember: true, criticPanelId: 'sa_panel', criticIndex: 0,
+        modelEntry: A, createdAt: Date.now(), startedAt: Date.now(), endedAt: Date.now(),
+        turn: 1, maxTurns: 4, toolCallCount: 0, usage: { total_tokens: 10 }, usageSrc: {},
+        readChars: 0, messages: [], toolLog: [], summary: 'Member assessment', error: null,
+        incomplete: false, extraTools: [], rejectedExtraTools: []
+    };
+    const panel = {
+        id: 'sa_panel', seq: 1, parentSessionId: 'persist-session', profile: 'critic', task: 'review',
+        status: 'done', isCriticPanel: true, criticMembers: [member], modelEntry: null,
+        createdAt: Date.now(), startedAt: Date.now(), endedAt: Date.now(), turn: 1, maxTurns: 4,
+        toolCallCount: 0, usage: { total_tokens: 10 }, usageSrc: {}, readChars: 0, messages: [], toolLog: [],
+        summary: '', error: null, incomplete: false, extraTools: [], rejectedExtraTools: []
+    };
+    await RealPersist.persistSubagentRun(panel);
+    assert(panel._logReportPersisted && panel._logReportPath.endsWith('.md'), 'aggregate report was not persisted');
+    assert(writes.has(panel._logReportPath), 'aggregate report write missing');
+    const trace = JSON.parse(RealPersist.serializeSubagentTrace(member));
+    assert(trace.schemaVersion === 1 && trace.panelId === 'sa_panel' && trace.criticIndex === 0, 'member metadata missing');
+    const report = RealPersist.renderSubagentReportFile(panel);
+    assert(report.includes('Critic 1: Model A') && report.includes('Member assessment'), 'aggregate report body missing member assessment');
+    assert(report.includes('- Critic panel: 1 independent model assessments'), 'aggregate panel metadata missing');
+});
+
+// 9. Settings add/reorder/remove, persistence, parallel switch, and concurrency clamp.
+test('critic settings controls persist ordered models and bounded scheduling', async () => {
+    reset();
+    config['subagent-critic-models'] = [];
+    let pick;
+    window.openToolModelPicker = (anchor, current, callback, opts) => {
+        pick = callback;
+        assert(JSON.stringify(opts.types) === JSON.stringify(['llm']), 'picker did not restrict to LLM models');
+    };
+    window.initSubagentCriticSettings();
+    document.getElementById('settings-subagent-critic-add').click();
+    pick(A.uuid); pick(B.uuid);
+    assert(JSON.stringify(config['subagent-critic-models']) === JSON.stringify([A.uuid, B.uuid]), 'models not appended in order');
+    document.querySelector('[data-critic-index="0"] [data-critic-action="down"]').click();
+    assert(JSON.stringify(config['subagent-critic-models']) === JSON.stringify([B.uuid, A.uuid]), 'move down failed');
+    document.getElementById('settings-subagent-critic-allow-parallel').click();
+    assert(config['subagent-critic-allow-parallel'] === 'true', 'parallel switch not persisted');
+    const input = document.getElementById('settings-subagent-critic-max-concurrent');
+    input.value = '99'; input.dispatchEvent(new Event('change'));
+    assert(config['subagent-critic-max-concurrent'] === '8', 'concurrency was not clamped');
+    document.querySelector('[data-critic-index="0"] [data-critic-action="remove"]').click();
+    assert(JSON.stringify(config['subagent-critic-models']) === JSON.stringify([A.uuid]), 'remove failed');
+});
+
+async function runAll() {
+    resultsEl.querySelectorAll('.case').forEach(node => node.remove());
+    passCount = 0; failCount = 0;
+    for (const { name, fn } of pending) {
+        const row = document.createElement('div');
+        row.className = 'case';
+        try {
+            await fn();
+            passCount++;
+            row.innerHTML = `<span class="pass">PASS</span> ${name}`;
+        } catch (error) {
+            failCount++;
+            row.innerHTML = `<span class="fail">FAIL</span> ${name}<pre>${String(error?.stack || error).replace(/</g, '&lt;')}</pre>`;
+        }
+        resultsEl.appendChild(row);
+    }
+    summaryEl.textContent = `${passCount} pass · ${failCount} fail · ${pending.length} checks`;
+    summaryEl.style.color = failCount ? 'var(--red)' : 'var(--green)';
+}
+document.getElementById('btn-run-all').addEventListener('click', runAll);
+</script>
+</body>
+</html>

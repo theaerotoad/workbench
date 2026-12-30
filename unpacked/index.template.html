@@ -586,6 +586,28 @@
 
                         <div class="s-section">
                             <div class="s-section-header">
+                                <span class="icon">rate_review</span>
+                                <span>Critic review</span>
+                            </div>
+                            <div class="s-section-body">
+                                <p class="s-field-hint">Each critic call runs one independent assessment per model below and returns them in this order. With an empty list, one critic uses the ordinary default subagent model. Unknown or non-LLM entries fail clearly rather than dropping assessments.</p>
+                                <div id="settings-subagent-critic-models"></div>
+                                <button type="button" id="settings-subagent-critic-add" class="pill-btn subagent-critic-add"><span class="icon">add</span><span>Add critic model</span></button>
+                                <div class="s-field s-field--row subagent-critic-parallel">
+                                    <span class="s-field-label">Run critic models in parallel
+                                        <span class="s-field-hint">Off (default) serializes critic model streams. Ordinary explore/research investigators use their own scheduler.</span>
+                                    </span>
+                                    <button type="button" class="s-switch" id="settings-subagent-critic-allow-parallel" role="switch" aria-checked="false" aria-label="Run critic models in parallel"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
+                                </div>
+                                <div class="s-field s-field--row" id="settings-subagent-critic-max-concurrent-row">
+                                    <label class="s-field-label" for="settings-subagent-critic-max-concurrent">Max concurrent critic models (2-8)</label>
+                                    <input type="number" class="s-input" id="settings-subagent-critic-max-concurrent" value="2" min="2" max="8">
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="s-section">
+                            <div class="s-section-header">
                                 <span class="icon">admin_panel_settings</span>
                                 <span>Subagent tool access</span>
                             </div>

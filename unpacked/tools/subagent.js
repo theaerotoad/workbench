@@ -6,7 +6,7 @@
 // permission; editing the fallback handler body will not affect host execution.
 const TOOL_META = {
     "name": "subagent",
-    "description": "Delegate a self-contained read-only repository exploration ('explore') or deep research ('research') task to an isolated subagent with its own context window. Subagents cannot see the parent conversation, so provide a complete brief. Finished reports are saved as Markdown under .agent/subagent/runs/; the report returned to you includes the file path.",
+    "description": "Delegate a self-contained read-only repository exploration ('explore'), deep research ('research'), or independent critic review ('critic') task to an isolated subagent with its own context window. A critic call runs every model configured in Settings -> Subagents -> Critic review as an independent panel and returns one aggregated result in configuration order; with no configured models it uses one default subagent model. Critics run sequentially by default, with bounded parallel execution available in settings. Subagents cannot see the parent conversation, so provide a complete brief. A critic may delegate only synchronous 'explore' or 'research' children; critic nesting, asynchronous critic children, and third-level nesting are not allowed. Finished reports are saved as Markdown under .agent/subagent/runs/; the report returned to you includes the file path.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -17,8 +17,8 @@ const TOOL_META = {
             },
             "profile": {
                 "type": "string",
-                "enum": ["explore", "research"],
-                "description": "Required when action='run' (or action is omitted); not required for 'status', 'wait', or 'cancel'. 'explore' inspects repository files/symbols/PDFs/images/changes; 'research' adds installed read-only web search and URL fetching tools."
+                "enum": ["explore", "research", "critic"],
+                "description": "Required when action='run' (or action is omitted); not required for 'status', 'wait', or 'cancel'. 'explore' inspects repository files/symbols/PDFs/images/changes; 'research' adds installed read-only web search and URL fetching tools; 'critic' runs an independent review on each configured critic model and returns all assessments in one ordered payload. Critic children must be synchronous 'explore' or 'research' calls only."
             },
             "task": {
                 "type": "string",

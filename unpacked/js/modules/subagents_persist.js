@@ -84,6 +84,18 @@ function _usageSummary(sa) {
 
 // Mirror of buildSubagentReportBody in subagents_core.js — keep the fallback identical.
 function _reportBody(sa) {
+    if (sa.isCriticPanel && Array.isArray(sa.criticMembers)) {
+        return sa.criticMembers.map((member, index) => {
+            const label = member.modelEntry?.displayName || member.modelEntry?.name || `critic ${index + 1}`;
+            const pointer = member._logReportPersisted && member._logReportPath
+                ? `\nSaved member report: ${member._logReportPath}`
+                : '';
+            const details = member.status === 'done' && !member.incomplete
+                ? ''
+                : `\nStatus note: ${member.status}${member.incomplete ? ' (incomplete)' : ''}${member.error ? ` — ${member.error}` : ''}${member.cancelReason ? ` — ${member.cancelReason}` : ''}`;
+            return `## Critic ${index + 1}: ${label}\nStatus: ${member.status}${details}${pointer}\n\n${_reportBody(member)}`;
+        }).join('\n\n---\n\n');
+    }
     return sa.summary || (sa.error ? `Error: ${sa.error}` : '(No summary produced)');
 }
 
@@ -116,7 +128,9 @@ function subagentLogPaths(sa) {
 
 function renderSubagentReportFile(sa) {
     const elapsedMs = (sa.endedAt || Date.now()) - (sa.startedAt || sa.createdAt || Date.now());
-    const modelLabel = sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : 'unknown';
+    const modelLabel = sa.isCriticPanel
+        ? `${sa.criticMembers?.length || 0} critic models`
+        : (sa.modelEntry ? (sa.modelEntry.displayName || sa.modelEntry.name) : 'unknown');
     const lines = [
         `# Subagent report — ${sa.id} (${sa.profile})`,
         '',
@@ -129,6 +143,11 @@ function renderSubagentReportFile(sa) {
         `- Ended: ${new Date(sa.endedAt || Date.now()).toISOString()}`
     ];
     if (sa.parentSessionId) lines.push(`- Parent session: ${sa.parentSessionId}`);
+    if (sa.isCriticPanel) lines.push(`- Critic panel: ${sa.criticMembers?.length || 0} independent model assessments`);
+    if (sa.criticPanelId) lines.push(`- Critic panel ID: ${sa.criticPanelId}`);
+    if (sa.criticIndex !== null && sa.criticIndex !== undefined) lines.push(`- Critic index: ${sa.criticIndex + 1}`);
+    if (sa.parentSubagentId) lines.push(`- Parent subagent: ${sa.parentSubagentId}`);
+    if (sa.isNestedInvestigator) lines.push('- Nested investigator: synchronous explore/research child');
     if (sa.task) lines.push(`- Task: ${sa.task}`);
     if (sa.scope) lines.push(`- Scope: ${sa.scope}`);
     if (sa.extraTools?.length) lines.push(`- Run-granted tools: ${sa.extraTools.join(', ')}`);
@@ -186,6 +205,12 @@ function serializeSubagentTrace(sa) {
         status: sa.status,
         incomplete: !!sa.incomplete,
         parentSessionId: sa.parentSessionId ?? null,
+        panelId: sa.isCriticPanel ? sa.id : (sa.criticPanelId ?? null),
+        criticIndex: sa.criticIndex ?? null,
+        parentSubagentId: sa.parentSubagentId ?? null,
+        isCriticPanel: !!sa.isCriticPanel,
+        isCriticMember: !!sa.isCriticMember,
+        isNestedInvestigator: !!sa.isNestedInvestigator,
         task: sa.task ?? '',
         scope: sa.scope ?? '',
         rationale: sa.rationale ?? '',
