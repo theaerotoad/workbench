@@ -33,7 +33,16 @@
 }
 @media (max-width: 768px) {
     #window-body { position: relative; }
-    
+
+    /* #window normally has z-index:1, which creates a stacking context: the
+       sidebar's z-index:10001 would then be scoped inside #window and always
+       lose to the body-level #sidebar-overlay (z-index:10000, a sibling of
+       #window), so the dim overlay painted over the sidebar and swallowed
+       taps. Drop it on mobile so both compete in the root stacking context.
+       #window still paints above #bg-image-layer: both are positioned with
+       auto z-index and #window comes later in the DOM. */
+    #window { z-index: auto; }
+
     /* --- Sidebar Mobile Overlay --- */
     #sidebar {
         position: absolute;
