@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- CSP: scripts limited to self/jsdelivr/blob/data (Monaco and the tool worker need unsafe-inline/eval); connect-src is broad for user-configured LLM endpoints. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net blob: data: 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com data: https://cdn.jsdelivr.net; img-src 'self' data: blob: https: http:; media-src 'self' blob: data: https: http:; connect-src 'self' https: http: data: blob:; object-src 'none'; base-uri 'self';">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net blob: data: 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob: data: https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com data: https://cdn.jsdelivr.net; img-src 'self' data: blob: https: http:; media-src 'self' blob: data: https: http:; connect-src 'self' https: http: data: blob:; object-src 'none'; base-uri 'self';">
     <title>workbench spaces</title>
     <!-- Must load before every other module: defines window.lsSafeSet/isQuotaExceeded
          for the pre-paint scripts below and for the Storage.prototype patch in
@@ -27,6 +27,7 @@
     <link id="style-settings-modal" rel="stylesheet" href="./styles/settings-modal.css">
     <link id="style-settings-kit" rel="stylesheet" href="./styles/settings-kit.css">
     <link id="style-subagents" rel="stylesheet" href="./styles/subagents.css">
+    <link id="style-speech-dictation" rel="stylesheet" href="./styles/speech-dictation.css">
     <link id="style-landing" rel="stylesheet" href="./styles/landing.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -189,6 +190,24 @@
         </div>
     </div>
 
+    <div id="speech-dictation-overlay" style="display:none;">
+        <div id="speech-dictation-modal" role="dialog" aria-modal="true" aria-labelledby="speech-dictation-heading">
+            <div id="speech-dictation-header">
+                <span class="icon" aria-hidden="true">mic</span>
+                <h2 id="speech-dictation-heading">Dictate text</h2>
+                <button type="button" id="speech-dictation-close" class="icon-btn" title="Insert transcript and close (Escape)" aria-label="Insert transcript and close"><span class="icon">close</span></button>
+            </div>
+            <p id="speech-dictation-status" role="status" aria-live="polite">Opening microphone…</p>
+            <p id="speech-dictation-error" class="speech-dictation-error" role="alert" hidden></p>
+            <label for="speech-dictation-text" class="speech-dictation-label">Transcript — edit before inserting</label>
+            <textarea id="speech-dictation-text" rows="8" spellcheck="true"></textarea>
+            <p class="speech-dictation-hint">Double Right Ctrl starts. A single Right Ctrl stops recording but keeps this dialog open. Insert &amp; close (or Escape) inserts the visible text; Cancel discards it.</p>
+            <div id="speech-dictation-actions">
+                <button type="button" id="speech-dictation-cancel" class="btn-confirm">Cancel</button>
+                <button type="button" id="speech-dictation-insert" class="btn-confirm primary">Insert &amp; close</button>
+            </div>
+        </div>
+    </div>
 
     <div id="settings-modal-overlay" style="display:none;">
         <div id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-heading">
@@ -274,6 +293,10 @@
                                 <div class="s-field s-field--row">
                                     <span class="s-field-label" title="Show Steer/Queue buttons, the pending-messages tray, and the Pending Messages modal. Off (default): the submit button becomes the stop button while a task is running.">Enable LLM steering and message queuing</span>
                                     <button type="button" class="s-switch" id="settings-steer-queue-enabled" role="switch" aria-checked="false" aria-label="Enable LLM steering and message queuing"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
+                                </div>
+                                <div class="s-field s-field--row">
+                                    <span class="s-field-label" title="Double Right Ctrl opens dictation; a single Right Ctrl stops recording without closing the transcript dialog. Audio is sent to the configured transcription endpoint or Workbench proxy.">Enable Speech-to-text dictation</span>
+                                    <button type="button" class="s-switch" id="settings-speech-to-text-enabled" role="switch" aria-checked="false" aria-label="Enable Speech-to-text dictation"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
                                 </div>
                             </div>
                         </div>
@@ -1154,9 +1177,14 @@
                     <span class="sidebar-badge" id="changes-count">0</span>
                 </div>
 
+                <div class="sidebar-nav-tab" id="btn-speech-dictation" style="margin-top: auto;" title="Enable Speech-to-text in Settings → Workspace" aria-pressed="false" disabled>
+                    <span class="icon" style="font-size: 18px;">mic</span>
+                    <span class="tab-label">Record</span>
+                </div>
+
                 <!-- title is replaced at runtime by applyTheme() with the NEXT
                      theme in the dark -> medium -> light cycle. -->
-                <div class="sidebar-nav-tab" id="btn-theme-toggle" style="margin-top: auto;" title="Switch to Medium Theme">
+                <div class="sidebar-nav-tab" id="btn-theme-toggle" title="Switch to Medium Theme">
                     <span class="icon" id="theme-toggle-icon" style="font-size: 18px;">light_mode</span>
                 </div>
 
@@ -1869,6 +1897,11 @@
 <script type="module" src="./js/modules/landing_ui.js"></script>
 <script type="module" src="./js/modules/settings_kit.js"></script>
 <script type="module" src="./js/modules/settings_modal.js"></script>
+<script type="module" src="./js/modules/speech_audio.js"></script>
+<script type="module" src="./js/modules/speech_transcription.js"></script>
+<script type="module" src="./js/modules/speech_insert.js"></script>
+<script type="module" src="./js/modules/speech_dictation.js"></script>
+<script type="module" src="./js/modules/speech_shortcuts.js"></script>
 <script type="module" src="./js/modules/chat_timestamps.js"></script>
 <script type="module" src="./js/ui_editor.js"></script>
 <script type="module" src="./js/ui_explorer.js"></script>

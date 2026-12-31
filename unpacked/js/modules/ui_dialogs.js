@@ -70,6 +70,19 @@ function applyConfigToUI() {
     setDuoSwitch(ce, AppConfig.get('compress-enabled', 'true') !== 'false');
     setDuoSwitch(document.getElementById('settings-webdav-sync-agent'), AppConfig.get('webdav-sync-agent') === 'true');
     setDuoSwitch(document.getElementById('settings-steer-queue-enabled'), AppConfig.get('steer-queue-enabled', 'false') === 'true');
+    const speechEnabled = AppConfig.get('speech-to-text-enabled', 'false') === 'true';
+    setDuoSwitch(document.getElementById('settings-speech-to-text-enabled'), speechEnabled);
+    const speechSwitch = document.getElementById('settings-speech-to-text-enabled');
+    if (speechSwitch && !speechSwitch._hasConfigListener) {
+        speechSwitch._hasConfigListener = true;
+        speechSwitch.addEventListener('click', () => {
+            const enabled = speechSwitch.getAttribute('aria-checked') !== 'true';
+            AppConfig.set('speech-to-text-enabled', String(enabled));
+            setDuoSwitch(speechSwitch, enabled);
+            window.handleSpeechFeatureToggle?.(enabled);
+        });
+    }
+    window.handleSpeechFeatureToggle?.(speechEnabled);
     if (ct) {
         ct.value = AppConfig.get('compress-threshold', '75');
         if (!ct._hasConfigListener) {

@@ -1030,6 +1030,20 @@ input.addEventListener('input', () => {
     state.composerRevision = (state.composerRevision || 0) + 1;
 });
 
+function insertSpeechIntoComposer(text) {
+    const addition = String(text || '');
+    if (!addition) return;
+    const separator = input.value && !/\s$/.test(input.value) ? ' ' : '';
+    input.value += separator + addition;
+    const caret = input.value.length;
+    input.focus();
+    input.setSelectionRange(caret, caret);
+    state.composerRevision = (state.composerRevision || 0) + 1;
+    state.promptDirty = true;
+    resizePrompt();
+}
+window.insertSpeechIntoComposer = insertSpeechIntoComposer;
+
 input.addEventListener('keydown', async (e) => {
     if (acPopup.style.display === 'block') {
         if (e.key === 'ArrowDown') {
@@ -1258,6 +1272,8 @@ document.addEventListener('keydown', (e) => {
     let pendingProgrammaticPops = 0;
     let isHandlingPopstate = false;
 
+    window.isWorkspaceActiveView = isWorkspaceActive;
+
     function isWorkspaceActive() {
         if (window.rootHandle) return true;
         const overlay = document.getElementById('no-folder-overlay');
@@ -1290,6 +1306,7 @@ document.addEventListener('keydown', (e) => {
 
     const TRACKED_MODALS = [
         { id: 'settings-modal-overlay', isOpen: el => el.style.display === 'flex' },
+        { id: 'speech-dictation-overlay', isOpen: el => el.style.display === 'flex' },
         { id: 'yesno-modal-overlay', isOpen: el => el.style.display === 'flex' },
         { id: 'msg-delete-modal-overlay', isOpen: el => el.classList.contains('visible') },
         { id: 'msg-edit-modal-overlay', isOpen: el => el.classList.contains('visible') },
@@ -1312,6 +1329,11 @@ document.addEventListener('keydown', (e) => {
     }
 
     function closeTopmostModal() {
+        const speechModal = document.getElementById('speech-dictation-overlay');
+        if (speechModal && speechModal.style.display === 'flex') {
+            window.commitSpeechDictation?.();
+            return true;
+        }
         // Priority 1: Model picker dropdown
         const modelPicker = document.getElementById('model-picker-overlay');
         if (modelPicker && modelPicker.style.display === 'block') {

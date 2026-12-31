@@ -59,6 +59,7 @@ const CONFIG_DEFAULTS = {
     'image-retention-enabled': 'true',
     'image-retention-keep': '8',
     'max-request-chars': '10000000',
+    'speech-to-text-enabled': 'false',
     'subagent-model': '',
     'subagent-critic-models': [],
     'subagent-critic-allow-parallel': 'false',
