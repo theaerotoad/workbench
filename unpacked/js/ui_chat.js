@@ -1331,7 +1331,7 @@ document.addEventListener('keydown', (e) => {
     function closeTopmostModal() {
         const speechModal = document.getElementById('speech-dictation-overlay');
         if (speechModal && speechModal.style.display === 'flex') {
-            window.commitSpeechDictation?.();
+            window.cancelSpeechDictation?.();
             return true;
         }
         // Priority 1: Model picker dropdown

@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Speech dictation tests</title></head>
+<body>
+<h1>Speech dictation tests</h1>
+<pre id="results">Running…</pre>
+<div id="fixture">
+  <textarea id="cmd">existing</textarea>
+  <textarea id="field">abcdef</textarea>
+  <div id="monaco-host"><textarea id="monaco-input">monaco hidden input</textarea></div>
+  <div id="speech-dictation-overlay" style="display:none">
+    <div id="speech-dictation-modal" data-state="idle"><span id="speech-dictation-indicator"></span></div>
+    <textarea id="speech-dictation-text"></textarea>
+    <p id="speech-dictation-status"></p><p id="speech-dictation-error" hidden></p>
+    <button id="speech-dictation-insert"></button><button id="speech-dictation-cancel"></button>
+    <button id="speech-dictation-close"></button>
+  </div>
+  <button id="btn-speech-dictation"></button>
+</div>
+<script type="module">
+import { createSpeechTapDetector } from '../unpacked/js/modules/speech_shortcuts.js';
+import { captureSpeechTarget, insertCapturedSpeechTarget } from '../unpacked/js/modules/speech_insert.js';
+import { encodeSpeechWav, joinSpeechSamples, SpeechAudioController, resolveSpeechVadOptions } from '../unpacked/js/modules/speech_audio.js';
+import { normalizeSpeechTarget, parseSpeechTranscript, SpeechTranscriptionQueue } from '../unpacked/js/modules/speech_transcription.js';
+import { openSpeechDictation, stopSpeechRecording, commitSpeechDictation, cancelSpeechDictation, isSpeechDictationOpen } from '../unpacked/js/modules/speech_dictation.js';
+
+(async () => {
+const results = [];
+const assert = (condition, message) => { if (!condition) throw new Error(message); results.push(`PASS ${message}`); };
+const tick = (callbacks, now) => {
+  const originalNow = Date.now;
+  Date.now = () => now;
+  try {
+    const event = { code: 'ControlRight', location: 2, isTrusted: true, repeat: false, isComposing: false, shiftKey: false, altKey: false, metaKey: false };
+    callbacks.onKeyDown(event); callbacks.onKeyUp(event);
+  } finally { Date.now = originalNow; }
+};
+const waitFor = async (predicate, message) => {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  throw new Error(message);
+};
+
+try {
+  let opened = 0, stopped = 0, taps = 0;
+  window.isSpeechDictationOpen = () => opened > 0;
+  const detector = createSpeechTapDetector({ onTap: () => { taps++; if (opened) stopped++; }, onDoubleTap: () => { opened++; } });
+  tick(detector, 1000); tick(detector, 1200);
+  assert(opened === 1 && taps === 2, 'double pure tap opens once');
+  tick(detector, 1300);
+  assert(stopped === 1, 'first tap after open requests stop');
+  tick(detector, 1400); tick(detector, 1500);
+  assert(stopped === 1, 'stopped phase suppresses subsequent taps');
+  detector.release(); opened = 0;
+  tick(detector, 2000); tick(detector, 2700);
+  assert(opened === 0, 'taps outside threshold do not open');
+
+  let chordOpened = 0;
+  let chordDetector = createSpeechTapDetector({ onDoubleTap: () => chordOpened++ });
+  const down = (code) => chordDetector.onKeyDown({ code, location: 2, isTrusted: true, repeat: false, isComposing: false, shiftKey: false, altKey: false, metaKey: false });
+  const up = () => chordDetector.onKeyUp({ code: 'ControlRight', location: 2 });
+  down('ControlRight'); down('KeyS'); up(); down('ControlRight'); up();
+  assert(chordOpened === 0, 'Ctrl chord cannot combine with a later tap');
+
+  const field = document.getElementById('field');
+  field.focus(); field.setSelectionRange(1, 4);
+  const target = captureSpeechTarget();
+  insertCapturedSpeechTarget(target, 'XYZ');
+  assert(field.value === 'aXYZef' && field.selectionStart === 4, 'field selection is replaced and caret restored');
+
+  window.state = { activeSessionId: 's1', composerRevision: 0, activeTab: 'chat', currentEditorPath: 'src/example.js' };
+  window.input = document.getElementById('cmd');
+  window.insertSpeechIntoComposer = text => { window.input.value += ` ${text}`; window.state.composerRevision++; };
+  window.input.focus();
+  const composerTarget = captureSpeechTarget();
+  insertCapturedSpeechTarget(composerTarget, 'dictated');
+  assert(composerTarget.kind === 'composer' && window.input.value === 'existing dictated', 'focused composer uses the dedicated append path');
+
+  class FakeRange {
+    constructor(startLineNumber, startColumn, endLineNumber, endColumn) {
+      Object.assign(this, { startLineNumber, startColumn, endLineNumber, endColumn });
+    }
+  }
+  window.monaco = { Range: FakeRange, EditorOption: { readOnly: 'readOnly' } };
+  const monacoInput = document.getElementById('monaco-input');
+  const model = {
+    uri: { toString: () => 'file:///src/example.js' },
+    validateRange: range => range,
+    getFullModelRange: () => new FakeRange(1, 1, 1, 1)
+  };
+  let edits = [];
+  let monacoFocusCount = 0;
+  const monacoEditor = {
+    getDomNode: () => document.getElementById('monaco-host'),
+    getModel: () => model,
+    getSelection: () => ({ startLineNumber: 2, startColumn: 3, endLineNumber: 2, endColumn: 5 }),
+    getOption: () => false,
+    executeEdits: (source, changes) => { edits.push({ source, changes }); },
+    focus: () => { monacoFocusCount++; }
+  };
+  window.monacoEditor = monacoEditor;
+  monacoInput.focus();
+  const monacoTarget = captureSpeechTarget();
+  assert(monacoTarget.kind === 'monaco', 'Monaco hidden textarea is captured as an editor target');
+  insertCapturedSpeechTarget(monacoTarget, 'const dictated = true;');
+  assert(edits.length === 1 && edits[0].source === 'speech-dictation' && edits[0].changes[0].text === 'const dictated = true;', 'Monaco insertion uses executeEdits');
+  assert(edits[0].changes[0].range.startColumn === 3 && edits[0].changes[0].range.endColumn === 5, 'Monaco insertion preserves the captured selection');
+  assert(monacoInput.value === 'monaco hidden input' && monacoFocusCount === 1, 'Monaco insertion leaves its hidden input untouched and focuses the editor');
+  window.monacoEditor = null;
+
+  const wav = encodeSpeechWav(new Float32Array([0, 0.5, -0.5, 1]), 16000);
+  assert(wav.type === 'audio/wav' && wav.size === 52, 'WAV encoder emits 16-bit mono WAV');
+  assert(joinSpeechSamples([new Float32Array([1]), new Float32Array([2, 3])]).length === 3, 'audio blocks join in order');
+
+  const entry = { uuid: 'm1', name: 'whisper', url: 'http://localhost:8080/v1', key: 'secret', useProxy: true };
+  assert(normalizeSpeechTarget(entry, '/v1/audio/transcriptions') === 'http://localhost:8080/v1/audio/transcriptions', 'proxy target preserves the configured /v1 base');
+  assert(parseSpeechTranscript('{"segments":[{"text":"Hello "},{"text":"world"}]}') === 'Hello world', 'segment response parsing works');
+
+  let resolveRequest;
+  window.toolRegistry = { speech_to_text: { settings: [] } };
+  window.getToolSettingValue = () => '';
+  window.getDefaultModel = () => ({ uuid: 'm1' });
+  window.findModelEntryById = () => ({ ...entry, useProxy: false });
+  window.toolMayUseModel = () => true;
+  window.TOOL_API_METHODS = { callModel: () => new Promise(resolve => { resolveRequest = resolve; }) };
+  const queue = new SpeechTranscriptionQueue({ onText: text => results.push(`UNEXPECTED ${text}`) });
+  queue.enqueue(wav);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  queue.invalidate();
+  resolveRequest({ ok: true, status: 200, text: '{"text":"late"}' });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert(!results.some(result => result.startsWith('UNEXPECTED')), 'late direct response is ignored after invalidation');
+
+  window.AppConfig = { get: (key, fallback) => key === 'speech-to-text-enabled' ? 'true' : fallback };
+  // Exercise controller behavior without network, VAD downloads, or mic permission.
+  window.vad = { MicVAD: { new: async () => ({ start() {}, pause() {}, destroy() {} }) } };
+  window.AudioContext = class {
+    constructor() { this.sampleRate = 16000; this.destination = {}; }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createScriptProcessor() {
+      const processor = { connect() {}, disconnect() {}, onaudioprocess: null };
+      window.speechTestProcessor = processor;
+      return processor;
+    }
+    createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+    close() { return Promise.resolve(); }
+    resume() { return Promise.resolve(); }
+  };
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) }
+  });
+  window.input.focus();
+  window.speechTapDetector = { suppress: () => {}, release: () => {} };
+  window.confirm = () => true;
+  window.insertSpeechIntoComposer = text => {
+    window.input.value += ` ${text}`;
+    window.state.composerRevision++;
+    window.input.focus();
+  };
+  const openPromise = openSpeechDictation();
+  assert(isSpeechDictationOpen(), 'dictation controller opens a session');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert(document.getElementById('speech-dictation-status').textContent === 'Listening — speak now', 'microphone-ready state has a clear listening message');
+  await stopSpeechRecording();
+  assert(isSpeechDictationOpen(), 'Right Ctrl stop leaves the controller open');
+  document.getElementById('speech-dictation-text').value = 'edited transcript';
+  commitSpeechDictation();
+  assert(!isSpeechDictationOpen(), 'commit closes the controller');
+  assert(window.input.value.endsWith('edited transcript'), 'commit inserts the visible edited transcript');
+  await openPromise;
+
+  window.input.focus();
+  await openSpeechDictation();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const beforeEscape = window.input.value;
+  document.getElementById('speech-dictation-text').value = 'must not be inserted';
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert(!isSpeechDictationOpen() && window.input.value === beforeEscape, 'Escape closes without inserting and stops the session');
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  window.input.focus();
+  await openSpeechDictation();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  document.activeElement?.blur();
+  document.getElementById('speech-dictation-text').value = 'ctrl enter transcript';
+  document.getElementById('speech-dictation-modal').dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true
+  }));
+  assert(!isSpeechDictationOpen() && window.input.value.endsWith('ctrl enter transcript'), 'Ctrl+Enter inserts from outside the transcript textarea');
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  window.input.focus();
+  await openSpeechDictation();
+  cancelSpeechDictation();
+  assert(!isSpeechDictationOpen(), 'explicit Cancel closes without insertion');
+
+  const configValues = {};
+  window.AppConfig = { get: (key, fallback) => configValues[key] ?? fallback };
+  assert(JSON.stringify(resolveSpeechVadOptions()) === JSON.stringify({ positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.35, redemptionMs: 1400 }), 'blank VAD settings preserve existing defaults');
+  Object.assign(configValues, {
+    'speech-positive-threshold': '0.65',
+    'speech-negative-threshold': '0.25',
+    'speech-redemption-ms': '900'
+  });
+  assert(JSON.stringify(resolveSpeechVadOptions()) === JSON.stringify({ positiveSpeechThreshold: 0.65, negativeSpeechThreshold: 0.25, redemptionMs: 900 }), 'valid VAD overrides are applied');
+  configValues['speech-negative-threshold'] = '0.7';
+  let invalidThresholdRejected = false;
+  try { resolveSpeechVadOptions(); } catch (_) { invalidThresholdRejected = true; }
+  assert(invalidThresholdRejected, 'inverted VAD thresholds are rejected');
+  configValues['speech-negative-threshold'] = '0.35';
+  window.AppConfig = { get: (key, fallback) => key === 'speech-to-text-enabled' ? 'true' : (configValues[key] ?? fallback) };
+
+  // Drive the real controller callbacks to verify that late VAD listening
+  // events cannot erase an active transcription state.
+  let vadOptions;
+  window.vad = { MicVAD: { new: async options => {
+    vadOptions = options;
+    return { start() {}, pause() {}, destroy() {} };
+  } } };
+  window.toolRegistry = { speech_to_text: { settings: [] } };
+  window.getToolSettingValue = () => '';
+  window.getDefaultModel = () => ({ uuid: 'm1' });
+  window.findModelEntryById = () => ({ ...entry, useProxy: false });
+  window.toolMayUseModel = () => true;
+  const requestResolvers = [];
+  window.TOOL_API_METHODS = { callModel: () => new Promise(resolve => { requestResolvers.push(resolve); }) };
+  window.input.focus();
+  window.insertSpeechIntoComposer = text => {
+    window.input.value += ` ${text}`;
+    window.state.composerRevision++;
+    window.input.focus();
+  };
+  const statusOpen = openSpeechDictation();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  vadOptions.onSpeechStart();
+  assert(document.getElementById('speech-dictation-status').textContent === 'Speech detected — keep talking…', 'VAD speech detection has a distinct visible state');
+  assert(document.getElementById('speech-dictation-modal').dataset.state === 'speaking', 'speech detection has a distinct visual state');
+  window.speechTestProcessor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array([0.25]) } });
+  vadOptions.onSpeechEnd(new Float32Array([0.25]));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert(document.getElementById('speech-dictation-modal').dataset.state === 'processing', 'segment enqueue keeps the processing state visible');
+  assert(document.getElementById('speech-dictation-status').textContent === 'Transcribing 1 segment…', 'pending transcription count is visible');
+  window.speechTestProcessor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array([0.5]) } });
+  vadOptions.onSpeechStart();
+  assert(document.getElementById('speech-dictation-status').textContent === 'Speech detected — Transcribing 1 segment…', 'speech detection remains visible during transcription');
+  window.speechTestProcessor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array([0.5]) } });
+  vadOptions.onSpeechEnd(new Float32Array([0.5]));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  // onSpeechEnd emits a listening status after enqueueing; it must not
+  // overwrite the active processing state.
+  assert(document.getElementById('speech-dictation-modal').dataset.state === 'processing', 'late VAD listening event cannot overwrite processing');
+  assert(requestResolvers.length === 1, 'first transcription request is in flight');
+  requestResolvers[0]({ ok: true, status: 200, text: '{"text":"first"}' });
+  await waitFor(() => requestResolvers.length === 2, 'second transcription request did not start');
+  assert(document.getElementById('speech-dictation-status').textContent === 'Transcribing 1 segment…', 'remaining transcription stays visible after the first response');
+  requestResolvers[1]({ ok: true, status: 200, text: '{"text":"second"}' });
+  await waitFor(() => document.getElementById('speech-dictation-modal').dataset.state === 'listening', 'processing did not return to listening after the queue drained');
+  assert(document.getElementById('speech-dictation-modal').dataset.state === 'listening', 'processing returns to listening after the queue drains');
+  assert(document.getElementById('speech-dictation-text').value === 'first second', 'completed segments append in request order');
+  assert(vadOptions.positiveSpeechThreshold === 0.65 && vadOptions.negativeSpeechThreshold === 0.35 && vadOptions.redemptionMs === 900, 'VAD receives configured options');
+  commitSpeechDictation();
+  await statusOpen;
+
+  let stoppedTracks = 0;
+  const audio = new SpeechAudioController({});
+  audio.active = true;
+  audio.speaking = true;
+  audio.blocks = [new Float32Array([0.25])];
+  audio.stream = { getTracks: () => [{ stop: () => stoppedTracks++ }] };
+  audio.audioContext = { close: () => Promise.resolve() };
+  let emitted = 0;
+  audio.callbacks.onSegment = () => emitted++;
+  await audio.stopAndFlush();
+  assert(emitted === 1 && stoppedTracks === 1 && !audio.active, 'stop flushes once and stops media tracks');
+
+  results.push('ALL TESTS PASSED');
+} catch (error) {
+  results.push(`FAIL ${error.stack || error}`);
+}
+document.getElementById('results').textContent = results.join('\n');
+window.speechTestResults = results;
+})().catch(error => {
+  document.getElementById('results').textContent = `FAIL ${error.stack || error}`;
+});
+</script>
+</body>
+</html>

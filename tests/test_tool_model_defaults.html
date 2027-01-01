@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tool model default tests</title></head>
+<body>
+<h1>Tool model default tests</h1>
+<pre id="results">Running…</pre>
+<script>
+(async () => {
+  const results = [];
+  const assert = (condition, message) => {
+    if (!condition) throw new Error(message);
+    results.push(`PASS ${message}`);
+  };
+
+  const loadFunctions = async (path, names) => {
+    const response = await fetch(`../unpacked/js/modules/${path}`);
+    if (!response.ok) throw new Error(`Could not load ${path}: ${response.status}`);
+    const source = (await response.text())
+      .replace(/^import .*$/gm, '')
+      .replace(/^export \{[^}]*\};?$/gm, '');
+    return new Function('window', `${source}\nreturn { ${names.join(', ')} };`) (window);
+  };
+
+  try {
+    window.TOOL_SETTING_TYPES = ['number', 'text', 'boolean', 'select', 'model'];
+    const { normalizeToolSetting, normalizeToolSettingsList } = await loadFunctions(
+      'tools_ui.js', ['normalizeToolSetting', 'normalizeToolSettingsList']
+    );
+    const modelSetting = normalizeToolSetting({
+      key: 'audioModel', type: 'model', defaultRole: ' stt ', default: ''
+    });
+    assert(modelSetting.defaultRole === 'stt', 'model setting preserves its declared default role');
+    const textSetting = normalizeToolSetting({
+      key: 'note', type: 'text', defaultRole: 'stt', default: ''
+    });
+    assert(textSetting.defaultRole === undefined, 'non-model settings do not inherit model role metadata');
+
+    const defaultEntry = { uuid: 'stt-default' };
+    const explicitEntry = { uuid: 'stt-explicit' };
+    const otherEntry = { uuid: 'stt-other' };
+    const entries = { 'stt-default': defaultEntry, 'stt-explicit': explicitEntry, 'stt-other': otherEntry };
+    let picked = '';
+    window.toolRegistry = {
+      speech_to_text: {
+        settings: normalizeToolSettingsList([{
+          key: 'audioModel', type: 'model', defaultRole: 'stt', default: ''
+        }])
+      }
+    };
+    window.getToolSettingValue = () => picked;
+    window.getDefaultModel = role => role === 'stt' ? defaultEntry : null;
+    window.findModelEntryById = id => entries[id] || null;
+
+    const { toolMayUseModel } = await loadFunctions('tools_registry.js', ['toolMayUseModel']);
+    assert(toolMayUseModel('speech_to_text', defaultEntry), 'empty tool model setting accepts the default STT role model');
+    assert(!toolMayUseModel('speech_to_text', otherEntry), 'empty tool model setting rejects an unrelated model');
+
+    picked = 'stt-explicit';
+    assert(toolMayUseModel('speech_to_text', explicitEntry), 'explicit tool model selection still takes precedence');
+    assert(!toolMayUseModel('speech_to_text', defaultEntry), 'explicit selection does not fall back to the STT role model');
+
+    results.push('ALL TESTS PASSED');
+  } catch (error) {
+    results.push(`FAIL ${error.stack || error}`);
+  }
+  document.getElementById('results').textContent = results.join('\n');
+  window.toolModelDefaultTestResults = results;
+})().catch(error => {
+  document.getElementById('results').textContent = `FAIL ${error.stack || error}`;
+});
+</script>
+</body>
+</html>

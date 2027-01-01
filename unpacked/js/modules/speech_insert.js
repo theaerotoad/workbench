@@ -3,7 +3,29 @@
 function captureSpeechTarget() {
     const active = document.activeElement;
     const state = window.state;
-    if (active === window.input) {
+    const mainEditor = window.monacoEditor;
+    const diff = window.monacoDiffEditor;
+    const diffEditor = diff?.getModifiedEditor?.();
+    const diffOriginalEditor = diff?.getOriginalEditor?.();
+    const mainFocused = !!mainEditor?.getDomNode?.()?.contains(active);
+    const diffFocused = !!diffEditor?.getDomNode?.()?.contains(active);
+    const diffOriginalFocused = !!diffOriginalEditor?.getDomNode?.()?.contains(active);
+
+    // Monaco uses a hidden textarea for keyboard input. Check editor DOM
+    // containment before the generic field branch so that textarea is never
+    // mistaken for a normal editable field.
+    if (mainFocused) {
+        if (String(state?.activeTab || '').startsWith('filediff:')) {
+            return { kind: 'unsupported', message: 'The main editor is not the active file tab. Your transcript is still in the dialog.' };
+        }
+        return captureMonacoTarget(mainEditor, state?.currentEditorPath, false);
+    }
+    if (diffFocused) return captureMonacoTarget(diffEditor, state?.currentDiffFilepath, true);
+    if (diffOriginalFocused || active?.closest?.('.monaco-editor')) {
+        return { kind: 'unsupported', message: 'The original or read-only editor pane cannot receive dictated text. Your transcript is still in the dialog.' };
+    }
+
+    if (active === window.input || active === document.getElementById('cmd')) {
         return { kind: 'composer', sessionId: state?.activeSessionId, revision: state?.composerRevision || 0 };
     }
     if (active && /^(INPUT|TEXTAREA)$/.test(active.tagName) && !active.disabled && !active.readOnly) {
@@ -15,24 +37,17 @@ function captureSpeechTarget() {
             value: active.value
         };
     }
-
-    const mainEditor = window.monacoEditor;
-    const diffEditor = window.monacoDiffEditor?.getModifiedEditor();
-    const mainFocused = !!mainEditor?.getDomNode?.()?.contains(active);
-    const diffFocused = !!diffEditor?.getDomNode?.()?.contains(active);
-    if (mainFocused && mainEditor.getModel() && !String(state?.activeTab || '').startsWith('filediff:')) {
-        return captureMonacoTarget(mainEditor, state?.currentEditorPath, false);
-    }
-    if (diffFocused) {
-        return captureMonacoTarget(diffEditor, state?.currentDiffFilepath, true);
-    }
     return { kind: 'composer', sessionId: state?.activeSessionId, revision: state?.composerRevision || 0 };
 }
 
 function captureMonacoTarget(editor, filepath, isDiff) {
     const model = editor?.getModel();
     if (!model || !filepath) {
-        return { kind: 'composer', sessionId: window.state?.activeSessionId, revision: window.state?.composerRevision || 0 };
+        return { kind: 'unsupported', message: 'The focused editor has no active file target. Your transcript is still in the dialog.' };
+    }
+    const readOnlyOption = window.monaco?.EditorOption?.readOnly;
+    if (window.isWorkspaceReadOnly?.() || (readOnlyOption !== undefined && editor.getOption?.(readOnlyOption))) {
+        return { kind: 'unsupported', message: 'The focused editor is read-only. Your transcript is still in the dialog.' };
     }
     const selection = editor.getSelection();
     return {
@@ -49,6 +64,7 @@ function captureMonacoTarget(editor, filepath, isDiff) {
 
 function insertCapturedSpeechTarget(target, text) {
     if (!target) throw new Error('No speech insertion target was captured.');
+    if (target.kind === 'unsupported') throw new Error(target.message || 'The original insertion target is not supported.');
     if (target.kind === 'field') {
         const element = target.element;
         if (!document.contains(element) || element.value !== target.value || element.disabled || element.readOnly) {

@@ -191,17 +191,20 @@
     </div>
 
     <div id="speech-dictation-overlay" style="display:none;">
-        <div id="speech-dictation-modal" role="dialog" aria-modal="true" aria-labelledby="speech-dictation-heading">
+        <div id="speech-dictation-modal" role="dialog" aria-modal="true" aria-labelledby="speech-dictation-heading" data-state="initializing" aria-busy="true">
             <div id="speech-dictation-header">
                 <span class="icon" aria-hidden="true">mic</span>
                 <h2 id="speech-dictation-heading">Dictate text</h2>
-                <button type="button" id="speech-dictation-close" class="icon-btn" title="Insert transcript and close (Escape)" aria-label="Insert transcript and close"><span class="icon">close</span></button>
+                <button type="button" id="speech-dictation-close" class="icon-btn" title="Close without inserting (Escape)" aria-label="Close without inserting"><span class="icon">close</span></button>
             </div>
-            <p id="speech-dictation-status" role="status" aria-live="polite">Opening microphone…</p>
+            <div id="speech-dictation-status-row">
+                <span id="speech-dictation-indicator" class="speech-dictation-indicator" data-state="initializing" aria-hidden="true"></span>
+                <p id="speech-dictation-status" role="status" aria-live="polite">Opening microphone…</p>
+            </div>
             <p id="speech-dictation-error" class="speech-dictation-error" role="alert" hidden></p>
             <label for="speech-dictation-text" class="speech-dictation-label">Transcript — edit before inserting</label>
             <textarea id="speech-dictation-text" rows="8" spellcheck="true"></textarea>
-            <p class="speech-dictation-hint">Double Right Ctrl starts. A single Right Ctrl stops recording but keeps this dialog open. Insert &amp; close (or Escape) inserts the visible text; Cancel discards it.</p>
+            <p class="speech-dictation-hint">Double Right Ctrl starts. A single Right Ctrl stops recording for this dialog but keeps it open for editing. Ctrl/Cmd+Enter or Insert &amp; close inserts the visible text; Escape or Cancel closes without inserting and stops recording.</p>
             <div id="speech-dictation-actions">
                 <button type="button" id="speech-dictation-cancel" class="btn-confirm">Cancel</button>
                 <button type="button" id="speech-dictation-insert" class="btn-confirm primary">Insert &amp; close</button>
@@ -298,6 +301,28 @@
                                     <span class="s-field-label" title="Double Right Ctrl opens dictation; a single Right Ctrl stops recording without closing the transcript dialog. Audio is sent to the configured transcription endpoint or Workbench proxy.">Enable Speech-to-text dictation</span>
                                     <button type="button" class="s-switch" id="settings-speech-to-text-enabled" role="switch" aria-checked="false" aria-label="Enable Speech-to-text dictation"><span class="s-switch-track"><span class="s-switch-thumb"></span></span></button>
                                 </div>
+                            </div>
+                        </div>
+
+                        <div class="s-section">
+                            <div class="s-section-header">
+                                <span class="icon">mic</span>
+                                <span>Speech to text detection</span>
+                            </div>
+                            <div class="s-section-body">
+                                <div class="s-field s-field--row">
+                                    <label class="s-field-label" for="settings-speech-positive-threshold" title="Optional. Speech probability required to start detection, from 0 to 1. Blank uses the VAD default. The end threshold must be lower.">Speech start threshold (0–1, blank = default)</label>
+                                    <input type="number" class="s-input" id="settings-speech-positive-threshold" min="0" max="1" step="0.01" placeholder="Default">
+                                </div>
+                                <div class="s-field s-field--row">
+                                    <label class="s-field-label" for="settings-speech-negative-threshold" title="Optional. Quiet probability below which audio is treated as non-speech, from 0 to 1. Blank uses the VAD default. Must be lower than the start threshold.">Speech end threshold (0–1, blank = default)</label>
+                                    <input type="number" class="s-input" id="settings-speech-negative-threshold" min="0" max="1" step="0.01" placeholder="Default">
+                                </div>
+                                <div class="s-field s-field--row">
+                                    <label class="s-field-label" for="settings-speech-redemption-ms" title="Optional. Milliseconds of quiet audio tolerated before an utterance ends. Higher values reduce mid-sentence splits but add delay. Blank uses the VAD default.">Silence before ending speech (ms, blank = default)</label>
+                                    <input type="number" class="s-input" id="settings-speech-redemption-ms" min="0" step="50" placeholder="Default">
+                                </div>
+                                <p class="s-field-hint" id="settings-speech-detection-error" role="alert" hidden></p>
                             </div>
                         </div>
 
@@ -1177,7 +1202,7 @@
                     <span class="sidebar-badge" id="changes-count">0</span>
                 </div>
 
-                <div class="sidebar-nav-tab" id="btn-speech-dictation" style="margin-top: auto;" title="Enable Speech-to-text in Settings → Workspace" aria-pressed="false" disabled>
+                <div class="sidebar-nav-tab" id="btn-speech-dictation" style="margin-top: auto;" title="Dictate with microphone (double Right Ctrl)" aria-pressed="false" disabled>
                     <span class="icon" style="font-size: 18px;">mic</span>
                     <span class="tab-label">Record</span>
                 </div>

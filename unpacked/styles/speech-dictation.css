@@ -34,9 +34,78 @@
     font-size: 18px;
 }
 
-#speech-dictation-status {
+#speech-dictation-status-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 24px;
     margin: 14px 0 8px;
+}
+
+#speech-dictation-status {
+    margin: 0;
     color: var(--text-secondary, var(--text));
+}
+
+.speech-dictation-indicator {
+    flex: 0 0 auto;
+    width: 10px;
+    height: 10px;
+    border: 2px solid var(--border);
+    border-top-color: var(--primary);
+    border-radius: 50%;
+}
+
+#speech-dictation-modal[data-state="initializing"] .speech-dictation-indicator,
+#speech-dictation-modal[data-state="processing"] .speech-dictation-indicator,
+#speech-dictation-modal[data-state="stopping"] .speech-dictation-indicator {
+    animation: speechDictationSpin 0.9s linear infinite;
+}
+
+#speech-dictation-modal[data-state="processing"] .speech-dictation-indicator[data-state="speaking"] {
+    border-color: var(--red, #ef4444);
+    background: var(--red, #ef4444);
+    animation: speechDictationPulse 1s ease-in-out infinite;
+}
+
+#speech-dictation-modal[data-state="listening"] .speech-dictation-indicator {
+    border-color: var(--primary);
+    background: var(--primary);
+}
+
+#speech-dictation-modal[data-state="speaking"] .speech-dictation-indicator {
+    border-color: var(--red, #ef4444);
+    background: var(--red, #ef4444);
+    animation: speechDictationPulse 1s ease-in-out infinite;
+}
+
+#speech-dictation-modal[data-state="stopped"] .speech-dictation-indicator {
+    border-color: var(--text-secondary, var(--text));
+    background: transparent;
+}
+
+#speech-dictation-modal[data-state="error"] .speech-dictation-indicator {
+    border-color: var(--red, #ef4444);
+    background: var(--red, #ef4444);
+}
+
+@keyframes speechDictationSpin {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes speechDictationPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.75); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #speech-dictation-modal[data-state="initializing"] .speech-dictation-indicator,
+    #speech-dictation-modal[data-state="processing"] .speech-dictation-indicator,
+    #speech-dictation-modal[data-state="stopping"] .speech-dictation-indicator,
+    #speech-dictation-modal[data-state="speaking"] .speech-dictation-indicator,
+    #speech-dictation-modal[data-state="processing"] .speech-dictation-indicator[data-state="speaking"] {
+        animation: none;
+    }
 }
 
 .speech-dictation-error {

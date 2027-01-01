@@ -10,6 +10,38 @@ const SPEECH_ONNX_PATH = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/di
 
 let _speechVadLoadPromise = null;
 
+const SPEECH_VAD_DEFAULTS = Object.freeze({
+    positiveSpeechThreshold: 0.5,
+    negativeSpeechThreshold: 0.35,
+    redemptionMs: 1400
+});
+
+function readOptionalNumber(configKey, fallback) {
+    const raw = String(window.AppConfig?.get(configKey, '') ?? '').trim();
+    if (raw === '') return fallback;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) {
+        throw new Error(`Invalid speech detection value for ${configKey}. Check Settings → Workspace → Speech to text detection.`);
+    }
+    return value;
+}
+
+function resolveSpeechVadOptions() {
+    const positiveSpeechThreshold = readOptionalNumber(
+        'speech-positive-threshold', SPEECH_VAD_DEFAULTS.positiveSpeechThreshold
+    );
+    const negativeSpeechThreshold = readOptionalNumber(
+        'speech-negative-threshold', SPEECH_VAD_DEFAULTS.negativeSpeechThreshold
+    );
+    const redemptionMs = Math.max(0, readOptionalNumber('speech-redemption-ms', SPEECH_VAD_DEFAULTS.redemptionMs));
+    if (positiveSpeechThreshold < 0 || positiveSpeechThreshold > 1 ||
+        negativeSpeechThreshold < 0 || negativeSpeechThreshold > 1 ||
+        negativeSpeechThreshold >= positiveSpeechThreshold) {
+        throw new Error('Speech detection thresholds must be between 0 and 1, with the end threshold lower than the start threshold. Check Settings → Workspace → Speech to text detection.');
+    }
+    return { positiveSpeechThreshold, negativeSpeechThreshold, redemptionMs };
+}
+
 function loadScriptOnce(src) {
     const existing = document.querySelector(`script[src="${src}"]`);
     if (existing?.dataset.loaded === 'true') return Promise.resolve();
@@ -229,11 +261,10 @@ class SpeechAudioController {
             this.source.connect(this.processor);
             this.processor.connect(this.gain);
             this.gain.connect(this.audioContext.destination);
+            const vadOptions = resolveSpeechVadOptions();
             this.vad = await vadLibrary.MicVAD.new({
                 stream: this.stream,
-                redemptionMs: 1400,
-                positiveSpeechThreshold: 0.5,
-                negativeSpeechThreshold: 0.35,
+                ...vadOptions,
                 onSpeechStart: () => {
                     if (!this._isCurrent(generation) || this.stopping) return;
                     this.blocks = [];
@@ -336,6 +367,7 @@ window.SpeechAudioController = SpeechAudioController;
 window.encodeSpeechWav = encodeSpeechWav;
 window.joinSpeechSamples = joinSpeechSamples;
 window.loadSpeechVad = loadSpeechVad;
+window.resolveSpeechVadOptions = resolveSpeechVadOptions;
 // --- AST_EXPORTS_END ---
 
-export { SpeechAudioController, encodeSpeechWav, joinSpeechSamples, loadSpeechVad };
+export { SpeechAudioController, encodeSpeechWav, joinSpeechSamples, loadSpeechVad, resolveSpeechVadOptions };

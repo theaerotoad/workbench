@@ -83,6 +83,60 @@ function applyConfigToUI() {
         });
     }
     window.handleSpeechFeatureToggle?.(speechEnabled);
+    const speechDetectionInputs = [
+        ['settings-speech-positive-threshold', 'speech-positive-threshold'],
+        ['settings-speech-negative-threshold', 'speech-negative-threshold'],
+        ['settings-speech-redemption-ms', 'speech-redemption-ms']
+    ];
+    const showSpeechDetectionError = message => {
+        const error = document.getElementById('settings-speech-detection-error');
+        if (!error) return;
+        error.textContent = message;
+        error.hidden = !message;
+    };
+    const readSpeechThreshold = id => {
+        const raw = document.getElementById(id)?.value.trim() || '';
+        if (raw === '') return null;
+        const value = Number(raw);
+        return Number.isFinite(value) && value >= 0 && value <= 1 ? value : undefined;
+    };
+    const validateSpeechDetectionInputs = () => {
+        const positive = readSpeechThreshold('settings-speech-positive-threshold');
+        const negative = readSpeechThreshold('settings-speech-negative-threshold');
+        let message = '';
+        if (positive === undefined || negative === undefined) {
+            message = 'Speech thresholds must be numbers from 0 to 1.';
+        } else if ((positive ?? 0.5) <= (negative ?? 0.35)) {
+            message = 'Speech end threshold must be lower than the speech start threshold.';
+        }
+        showSpeechDetectionError(message);
+        return !message;
+    };
+    speechDetectionInputs.forEach(([id, configKey]) => {
+        const input = document.getElementById(id);
+        if (!input) return;
+        input.value = AppConfig.get(configKey, '') ?? '';
+        if (!input._hasConfigListener) {
+            input._hasConfigListener = true;
+            input.addEventListener('change', () => {
+                const value = input.value.trim();
+                if (value !== '') {
+                    const numeric = Number(value);
+                    const valid = Number.isFinite(numeric) && numeric >= 0 &&
+                        (configKey === 'speech-redemption-ms' || numeric <= 1);
+                    if (!valid) {
+                        showSpeechDetectionError(configKey === 'speech-redemption-ms'
+                            ? 'Silence duration must be a non-negative number of milliseconds.'
+                            : 'Speech thresholds must be numbers from 0 to 1.');
+                        return;
+                    }
+                }
+                AppConfig.set(configKey, value);
+                validateSpeechDetectionInputs();
+            });
+        }
+    });
+    validateSpeechDetectionInputs();
     if (ct) {
         ct.value = AppConfig.get('compress-threshold', '75');
         if (!ct._hasConfigListener) {

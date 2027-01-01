@@ -21,6 +21,8 @@ FS_CORE_JS = read(JS("fs_core.js"))
 REMOTE_JS = read(JS("remote_store.js"))
 CHAT_MODELS_JS = read(JS("modules", "chat_models.js"))
 TASK_RUNNER_JS = read(JS("modules", "task_runner.js"))
+TOOLS_UI_JS = read(JS("modules", "tools_ui.js"))
+SPEECH_TOOL_JS = read(os.path.join(_ROOT, "jsutils", "speech_to_text.js"))
 
 
 class TestEnvelopeAndNormalizer(unittest.TestCase):
@@ -174,6 +176,10 @@ class TestGatewayAndSecrets(unittest.TestCase):
         reg = read(JS("modules", "tools_registry.js"))
         self.assertIn("def.defaultRole", reg)
         self.assertIn("window.getDefaultModel(def.defaultRole)", reg)
+        normalize = TOOLS_UI_JS.split("function normalizeToolSetting(raw)", 1)[1].split("// --- AST_EXPORTS_START ---", 1)[0]
+        self.assertIn("type === 'model'", normalize)
+        self.assertIn("entry.defaultRole = raw.defaultRole.trim()", normalize)
+        self.assertIn('defaultRole: "stt"', SPEECH_TOOL_JS)
 
     def test_dead_config_removed(self):
         self.assertNotIn("'image-size-guard-enabled'", CONSTANTS_JS)

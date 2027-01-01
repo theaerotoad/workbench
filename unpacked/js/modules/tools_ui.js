@@ -394,6 +394,9 @@ function normalizeToolSetting(raw) {
         type,
         description: typeof raw.description === 'string' ? raw.description : ''
     };
+    if (type === 'model' && typeof raw.defaultRole === 'string' && raw.defaultRole.trim()) {
+        entry.defaultRole = raw.defaultRole.trim();
+    }
     if (type === 'number') {
         entry.default = Number.isFinite(Number(raw.default)) ? Number(raw.default) : 0;
         if (raw.min !== undefined && Number.isFinite(Number(raw.min))) entry.min = Number(raw.min);
