@@ -3,7 +3,7 @@
 const SPEECH_DOUBLE_TAP_MS = 500;
 
 function createSpeechTapDetector(callbacks = {}) {
-    // opened allows one stop tap; stopped ignores taps until the modal closes.
+    // opened allows one stop tap; stopped allows a fresh double tap to resume.
     let phase = 'idle';
     let candidate = false;
     let interrupted = false;
@@ -20,7 +20,6 @@ function createSpeechTapDetector(callbacks = {}) {
     };
 
     const onKeyDown = event => {
-        if (phase === 'stopped') return;
         if (!canUse(event)) {
             clearCandidate();
             if (phase === 'armed') phase = 'idle';
@@ -36,25 +35,35 @@ function createSpeechTapDetector(callbacks = {}) {
     };
 
     const onKeyUp = event => {
-        if (phase === 'stopped' || !isRightControl(event)) return;
+        if (!isRightControl(event)) return;
         if (!candidate || interrupted) {
             clearCandidate();
             if (phase === 'armed') phase = 'idle';
             return;
         }
         clearCandidate();
+        const wasStopped = phase === 'stopped';
+        const wasOpened = phase === 'opened';
         callbacks.onTap?.();
-        if (phase === 'opened') {
+        // Stop callbacks can synchronously suppress the detector phase. Use the
+        // phase from before onTap so the stop tap cannot arm a resume double-tap.
+        if (wasOpened) {
             suppress('stopped');
             return;
         }
-        if (phase === 'stopped') return;
+        if (wasStopped) {
+            // Arm a fresh double tap; the tap that stopped recording is excluded.
+            lastTapAt = Date.now();
+            phase = 'armed';
+            return;
+        }
         const now = Date.now();
         if (phase === 'armed' && now - lastTapAt <= SPEECH_DOUBLE_TAP_MS) {
             lastTapAt = 0;
             phase = 'idle';
             callbacks.onDoubleTap?.();
             phase = window.isSpeechDictationOpen?.() ? 'opened' : 'idle';
+            if (phase === 'opened') suppress('opened');
         } else {
             lastTapAt = now;
             phase = 'armed';
@@ -81,10 +90,17 @@ function initSpeechShortcuts() {
     const detector = createSpeechTapDetector({
         onTap: () => {
             if (!window.isSpeechDictationOpen?.()) return;
-            window.stopSpeechRecording?.();
+            if (window.isSpeechDictationRecording?.()) window.stopSpeechRecording?.();
         },
         onDoubleTap: () => {
-            if (window.isSpeechDictationOpen?.()) return;
+            if (window.isSpeechDictationRecording?.()) return;
+            if (window.isSpeechDictationOpen?.()) {
+                Promise.resolve(window.resumeSpeechDictation?.()).catch(error => {
+                    detector.release();
+                    console.error('Could not resume speech dictation', error);
+                });
+                return;
+            }
             const enabled = window.AppConfig?.get('speech-to-text-enabled', 'false') === 'true';
             const workspaceActive = window.isWorkspaceActiveView?.() ?? !!window.rootHandle;
             const otherModal = ['settings-modal-overlay', 'yesno-modal-overlay', 'webdav-modal-overlay']

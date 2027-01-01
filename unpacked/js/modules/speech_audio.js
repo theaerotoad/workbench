@@ -212,6 +212,8 @@ class SpeechAudioController {
         this.stopping = false;
         this.active = false;
         this.startPromise = null;
+        this.stopNotified = false;
+        this.pendingCleanup = null;
     }
 
     status(status, detail) {
@@ -220,50 +222,89 @@ class SpeechAudioController {
 
     async start() {
         if (this.startPromise) return this.startPromise;
+        if (this.active) return;
         const generation = ++this.generation;
         this.active = true;
         this.stopping = false;
+        this.stopNotified = false;
         this.blocks = [];
         this.speaking = false;
         this.status('initializing');
-        this.startPromise = this._start(generation).finally(() => { this.startPromise = null; });
-        return this.startPromise;
+        let startPromise;
+        startPromise = this._start(generation).finally(() => {
+            if (this.startPromise === startPromise) this.startPromise = null;
+        });
+        this.startPromise = startPromise;
+        return startPromise;
     }
 
     async _start(generation) {
+        let audioContext = null;
+        let stream = null;
+        let source = null;
+        let processor = null;
+        let gain = null;
+        let vad = null;
+        const pendingCleanups = new Set();
+        const own = (resource, cleanup) => {
+            if (resource) pendingCleanups.add(cleanup);
+            return resource;
+        };
+        const releasePending = () => {
+            // A resource can arrive after stop/cancel resolved its await. Keep
+            // cleanup repeatable, but remove each cleanup after it runs so the
+            // same resource is never released twice.
+            const cleanups = Array.from(pendingCleanups);
+            pendingCleanups.clear();
+            cleanups.forEach(cleanup => {
+                try { cleanup(); } catch (_) {}
+            });
+        };
+        const clearPendingCleanup = () => {
+            if (this.pendingCleanup === releasePending) this.pendingCleanup = null;
+        };
+        this.pendingCleanup = releasePending;
         try {
             const vadLibrary = await loadSpeechVad();
             if (!this._isCurrent(generation)) {
-                this._teardownCapture();
+                releasePending();
+                clearPendingCleanup();
                 return;
             }
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (!AudioContextClass || !navigator.mediaDevices?.getUserMedia) {
                 throw new Error('This browser does not support microphone capture.');
             }
-            this.audioContext = new AudioContextClass({ sampleRate: 16000 });
-            this.sampleRate = this.audioContext.sampleRate || 16000;
-            this.stream = await navigator.mediaDevices.getUserMedia({
+            audioContext = own(new AudioContextClass({ sampleRate: 16000 }), () => {
+                audioContext?.close().catch(() => {});
+            });
+            stream = own(await navigator.mediaDevices.getUserMedia({
                 audio: { channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true }
+            }), () => {
+                stream?.getTracks().forEach(track => track.stop());
             });
             if (!this._isCurrent(generation)) {
-                this._teardownCapture();
+                releasePending();
+                clearPendingCleanup();
                 return;
             }
-            this.source = this.audioContext.createMediaStreamSource(this.stream);
-            this.processor = this.audioContext.createScriptProcessor(4096, 1, 1);
-            this.gain = this.audioContext.createGain();
-            this.gain.gain.value = 0;
-            this.processor.onaudioprocess = (event) => {
+            source = own(audioContext.createMediaStreamSource(stream), () => source?.disconnect());
+            processor = own(audioContext.createScriptProcessor(4096, 1, 1), () => {
+                if (processor) processor.onaudioprocess = null;
+                processor?.disconnect();
+            });
+            gain = own(audioContext.createGain(), () => gain?.disconnect());
+            gain.gain.value = 0;
+            processor.onaudioprocess = (event) => {
                 if (!this._isCurrent(generation) || this.stopping || !this.speaking) return;
                 this.blocks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
             };
-            this.source.connect(this.processor);
-            this.processor.connect(this.gain);
-            this.gain.connect(this.audioContext.destination);
+            source.connect(processor);
+            processor.connect(gain);
+            gain.connect(audioContext.destination);
             const vadOptions = resolveSpeechVadOptions();
-            this.vad = await vadLibrary.MicVAD.new({
-                stream: this.stream,
+            vad = own(await vadLibrary.MicVAD.new({
+                stream,
                 ...vadOptions,
                 onSpeechStart: () => {
                     if (!this._isCurrent(generation) || this.stopping) return;
@@ -281,19 +322,37 @@ class SpeechAudioController {
                 },
                 onnxWASMBasePath: SPEECH_ONNX_PATH,
                 baseAssetPath: SPEECH_VAD_ASSET_PATH
+            }), () => {
+                try { vad?.pause(); } catch (_) {}
+                try { vad?.destroy(); } catch (_) {}
             });
             if (!this._isCurrent(generation)) {
-                this._teardownCapture();
+                releasePending();
+                clearPendingCleanup();
                 return;
             }
-            if (this.stopping) {
-                await this.stopAndFlush();
+            vad.start();
+            await audioContext.resume?.();
+            if (!this._isCurrent(generation)) {
+                releasePending();
+                clearPendingCleanup();
                 return;
             }
-            this.vad.start();
-            await this.audioContext.resume?.();
+            pendingCleanups.clear();
+            clearPendingCleanup();
+            // Publish resources only after every await has completed. If stop
+            // or cancel happened meanwhile, releasePending() above owns them.
+            this.audioContext = audioContext;
+            this.sampleRate = audioContext.sampleRate || 16000;
+            this.stream = stream;
+            this.source = source;
+            this.processor = processor;
+            this.gain = gain;
+            this.vad = vad;
             this.status('listening', 'listening');
         } catch (error) {
+            releasePending();
+            clearPendingCleanup();
             if (this._isCurrent(generation)) {
                 this.active = false;
                 this._teardown();
@@ -312,15 +371,27 @@ class SpeechAudioController {
     }
 
     async stopAndFlush() {
-        if (!this.active || this.stopping) return;
+        if (this.stopping || this.stopNotified) return;
         this.stopping = true;
-        const claimed = this.speaking ? joinSpeechSamples(this.blocks) : new Float32Array(0);
+        const claimed = this.active && this.speaking ? joinSpeechSamples(this.blocks) : new Float32Array(0);
         this.blocks = [];
         this.speaking = false;
         const sampleRate = this.sampleRate || this.audioContext?.sampleRate || 16000;
+        // Pending startup owns and releases its local resources on a late
+        // resolution. Only fully initialized resources live on the controller.
+        const pendingCleanup = this.pendingCleanup;
+        this.pendingCleanup = null;
+        pendingCleanup?.();
         this._teardownCapture();
         this.active = false;
+        this.generation++;
         if (claimed.length) this.callbacks.onSegment?.(encodeSpeechWav(claimed, sampleRate));
+        // Stop is a terminal request even when initialization has not finished
+        // or the controller is already inactive. A cancelled replacement must
+        // not notify, so cancel marks the terminal notification as handled.
+        this.stopNotified = true;
+        this.stopping = false;
+        this.startPromise = null;
         this.callbacks.onStopped?.();
     }
 
@@ -328,10 +399,17 @@ class SpeechAudioController {
         this.generation++;
         this.active = false;
         this.stopping = false;
+        this.stopNotified = true;
         this.blocks = [];
         this.speaking = false;
         this.sampleRate = null;
+        const pendingCleanup = this.pendingCleanup;
+        this.pendingCleanup = null;
+        pendingCleanup?.();
         this._teardown();
+        // Do not leave a cancelled controller returning an in-flight start to
+        // a caller which might interpret it as a successful restart.
+        this.startPromise = null;
     }
 
     _teardownCapture() {

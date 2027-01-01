@@ -101,13 +101,21 @@ class TestSpeechImplementationInvariants(unittest.TestCase):
         self.assertNotIn('await', commit)
         self.assertIn('insertCapturedSpeechTarget(session.target, session.textarea.value)', DICTATION)
 
-    def test_tap_detector_has_open_and_stopped_phases(self):
+    def test_tap_detector_has_open_stop_and_resume_phases(self):
         self.assertIn("suppress('opened')", SHORTCUTS)
         self.assertIn("phase === 'opened'", SHORTCUTS)
         self.assertIn("suppress('stopped')", SHORTCUTS)
+        self.assertIn('window.resumeSpeechDictation?.()', SHORTCUTS)
+        self.assertIn('window.isSpeechDictationRecording?.()', SHORTCUTS)
         self.assertIn('callbacks.onTap?.()', SHORTCUTS)
         self.assertNotIn('preventDefault()', SHORTCUTS)
         self.assertNotIn('stopPropagation()', SHORTCUTS)
+
+    def test_resume_preserves_transcript_and_replaces_audio(self):
+        self.assertIn('async function resumeSpeechDictation()', DICTATION)
+        self.assertIn('session.audio = session.createAudio()', DICTATION)
+        self.assertIn('window.resumeSpeechDictation = resumeSpeechDictation', DICTATION)
+        self.assertIn('Double Right Ctrl starts or resumes', TEMPLATE)
 
     def test_monaco_target_precedes_generic_fields(self):
         capture = INSERT.split('function captureSpeechTarget()', 1)[1].split('function captureMonacoTarget()', 1)[0]
@@ -120,7 +128,7 @@ class TestSpeechImplementationInvariants(unittest.TestCase):
         self.assertIn('data-state="initializing"', TEMPLATE)
         self.assertIn("case 'processing': return session.speaking", DICTATION)
         self.assertIn('const transcribing = pending > 0', DICTATION)
-        self.assertIn("session.state !== 'processing'", DICTATION)
+        self.assertIn("session.state = session.pending > 0 ? 'processing' : 'listening'", DICTATION)
         self.assertIn("addEventListener('pointerdown', preserveSpeechPointerTarget)", DICTATION)
         self.assertIn("prefers-reduced-motion: reduce", SPEECH_CSS)
 

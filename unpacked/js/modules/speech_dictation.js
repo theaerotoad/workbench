@@ -30,6 +30,10 @@ function speechCanStop() {
     return ['initializing', 'listening', 'processing', 'stopping'].includes(speechSession?.state);
 }
 
+function isSpeechDictationRecording() {
+    return speechCanStop();
+}
+
 function speechStatusMessage() {
     const session = speechSession;
     if (!session) return '';
@@ -43,8 +47,8 @@ function speechStatusMessage() {
         case 'processing': return session.speaking ? `Speech detected — ${transcribing}` : transcribing;
         case 'stopping': return 'Stopping recording…';
         case 'stopped': return pending > 0
-            ? `Recording stopped. ${transcribing}`
-            : 'Recording stopped — edit or insert';
+            ? `Recording stopped. ${transcribing}. Double Right Ctrl to resume.`
+            : 'Recording stopped — double Right Ctrl to resume, or edit and insert';
         case 'error': return 'Dictation needs attention';
         default: return '';
     }
@@ -137,7 +141,9 @@ function onSpeechStatus(status, detail) {
     const session = speechSession;
     if (!session || ['stopping', 'stopped', 'error', 'closing'].includes(session.state)) return;
     session.speaking = detail === 'speaking';
-    if (status === 'listening' && session.state !== 'processing') session.state = 'listening';
+    if (status === 'listening') {
+        session.state = session.pending > 0 ? 'processing' : 'listening';
+    }
     updateSpeechUI();
 }
 
@@ -156,6 +162,7 @@ function onTranscriptionError(message) {
 async function openSpeechDictation(pointerOpen = null) {
     if (isSpeechDictationOpen()) {
         if (speechCanStop()) await stopSpeechRecording();
+        else if (speechSession?.state === 'stopped') await resumeSpeechDictation();
         else speechElements().text?.focus();
         return;
     }
@@ -182,7 +189,7 @@ async function openSpeechDictation(pointerOpen = null) {
         onPendingChange: pending => {
             if (!speechSession || speechSession.transcription !== transcription) return;
             speechSession.pending = pending;
-            if (pending > 0 && !['stopping', 'stopped', 'error', 'closing'].includes(speechSession.state)) {
+            if (pending > 0 && ['listening', 'processing'].includes(speechSession.state)) {
                 speechSession.state = 'processing';
             } else if (!pending && speechSession.state === 'processing' && speechSession.audio.active) {
                 speechSession.state = 'listening';
@@ -190,31 +197,38 @@ async function openSpeechDictation(pointerOpen = null) {
             updateSpeechUI();
         }
     });
-    const audio = new SpeechAudioController({
-        onStatus: (status, detail) => {
-            if (speechSession?.audio === audio) onSpeechStatus(status, detail);
-        },
-        onSegment: blob => {
-            if (!speechSession || speechSession.audio !== audio || speechSession.state === 'closing') return;
-            speechSession.state = 'processing';
-            updateSpeechUI();
-            transcription.enqueue(blob);
-        },
-        onStopped: () => {
-            if (!speechSession || speechSession.audio !== audio) return;
-            speechSession.state = 'stopped';
-            speechSession.speaking = false;
-            updateSpeechUI();
-            elements.text.focus();
-        },
-        onError: error => {
-            if (speechSession?.audio === audio) onSpeechError(error);
-        }
-    });
+    const createAudio = () => {
+        let controller;
+        controller = new SpeechAudioController({
+            onStatus: (status, detail) => {
+                if (speechSession?.audio === controller) onSpeechStatus(status, detail);
+            },
+            onSegment: blob => {
+                if (!speechSession || speechSession.audio !== controller || speechSession.state === 'closing') return;
+                speechSession.state = 'processing';
+                speechSession.speaking = false;
+                updateSpeechUI();
+                transcription.enqueue(blob);
+            },
+            onStopped: () => {
+                if (!speechSession || speechSession.audio !== controller) return;
+                speechSession.state = 'stopped';
+                speechSession.speaking = false;
+                window.speechTapDetector?.suppress('stopped');
+                updateSpeechUI();
+                elements.text.focus();
+            },
+            onError: error => {
+                if (speechSession?.audio === controller) onSpeechError(error);
+            }
+        });
+        return controller;
+    };
+    const audio = createAudio();
     speechSession = {
         state: 'initializing', target, audio, transcription,
         textarea: elements.text, speaking: false, transcriptionError: '', error: '', pending: 0,
-        onKeyDown: null, onPageHide: null
+        onKeyDown: null, onPageHide: null, createAudio
     };
     window.speechTapDetector?.suppress('opened');
     elements.text.value = '';
@@ -254,7 +268,7 @@ async function openSpeechDictation(pointerOpen = null) {
     try {
         await audio.start();
     } catch (error) {
-        onSpeechError(error);
+        if (speechSession === session) onSpeechError(error);
     }
 }
 
@@ -263,9 +277,33 @@ async function stopSpeechRecording() {
     const session = speechSession;
     session.state = 'stopping';
     session.speaking = false;
-    window.speechTapDetector?.suppress('stopped');
     updateSpeechUI();
     await session.audio.stopAndFlush();
+    // Keep the dialog recoverable if a controller was already inactive or a
+    // terminal callback was otherwise dropped, without overwriting a new session.
+    if (speechSession === session && session.state === 'stopping') {
+        session.state = 'stopped';
+        window.speechTapDetector?.suppress('stopped');
+        updateSpeechUI();
+        speechElements().text?.focus();
+    }
+}
+
+async function resumeSpeechDictation() {
+    const session = speechSession;
+    if (!session || session.state !== 'stopped' || session.audio.active) return;
+    session.state = 'initializing';
+    session.speaking = false;
+    session.error = '';
+    session.audio.cancel();
+    session.audio = session.createAudio();
+    window.speechTapDetector?.suppress('opened');
+    updateSpeechUI();
+    try {
+        await session.audio.start();
+    } catch (error) {
+        if (speechSession === session) onSpeechError(error);
+    }
 }
 
 function commitSpeechDictation() {
@@ -346,6 +384,8 @@ else initSpeechDictation();
 // --- AST_EXPORTS_START ---
 window.openSpeechDictation = openSpeechDictation;
 window.stopSpeechRecording = stopSpeechRecording;
+window.resumeSpeechDictation = resumeSpeechDictation;
+window.isSpeechDictationRecording = isSpeechDictationRecording;
 window.commitSpeechDictation = commitSpeechDictation;
 window.cancelSpeechDictation = cancelSpeechDictation;
 window.isSpeechDictationOpen = isSpeechDictationOpen;
@@ -353,4 +393,4 @@ window.handleSpeechFeatureToggle = handleSpeechFeatureToggle;
 window.initSpeechDictation = initSpeechDictation;
 // --- AST_EXPORTS_END ---
 
-export { openSpeechDictation, stopSpeechRecording, commitSpeechDictation, cancelSpeechDictation, isSpeechDictationOpen, handleSpeechFeatureToggle, initSpeechDictation };
+export { openSpeechDictation, stopSpeechRecording, resumeSpeechDictation, commitSpeechDictation, cancelSpeechDictation, isSpeechDictationOpen, isSpeechDictationRecording, handleSpeechFeatureToggle, initSpeechDictation };

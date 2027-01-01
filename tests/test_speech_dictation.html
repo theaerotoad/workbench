@@ -18,11 +18,11 @@
   <button id="btn-speech-dictation"></button>
 </div>
 <script type="module">
-import { createSpeechTapDetector } from '../unpacked/js/modules/speech_shortcuts.js';
+import { createSpeechTapDetector, initSpeechShortcuts } from '../unpacked/js/modules/speech_shortcuts.js';
 import { captureSpeechTarget, insertCapturedSpeechTarget } from '../unpacked/js/modules/speech_insert.js';
 import { encodeSpeechWav, joinSpeechSamples, SpeechAudioController, resolveSpeechVadOptions } from '../unpacked/js/modules/speech_audio.js';
 import { normalizeSpeechTarget, parseSpeechTranscript, SpeechTranscriptionQueue } from '../unpacked/js/modules/speech_transcription.js';
-import { openSpeechDictation, stopSpeechRecording, commitSpeechDictation, cancelSpeechDictation, isSpeechDictationOpen } from '../unpacked/js/modules/speech_dictation.js';
+import { openSpeechDictation, stopSpeechRecording, resumeSpeechDictation, commitSpeechDictation, cancelSpeechDictation, isSpeechDictationOpen } from '../unpacked/js/modules/speech_dictation.js';
 
 (async () => {
 const results = [];
@@ -46,13 +46,18 @@ const waitFor = async (predicate, message) => {
 try {
   let opened = 0, stopped = 0, taps = 0;
   window.isSpeechDictationOpen = () => opened > 0;
-  const detector = createSpeechTapDetector({ onTap: () => { taps++; if (opened) stopped++; }, onDoubleTap: () => { opened++; } });
+  const detector = createSpeechTapDetector({
+    onTap: () => { taps++; if (opened) { stopped++; detector.suppress('stopped'); } },
+    onDoubleTap: () => { opened++; }
+  });
   tick(detector, 1000); tick(detector, 1200);
   assert(opened === 1 && taps === 2, 'double pure tap opens once');
   tick(detector, 1300);
   assert(stopped === 1, 'first tap after open requests stop');
-  tick(detector, 1400); tick(detector, 1500);
-  assert(stopped === 1, 'stopped phase suppresses subsequent taps');
+  tick(detector, 1400);
+  assert(stopped === 1, 'single tap after stop does not resume recording');
+  tick(detector, 1500);
+  assert(opened === 2, 'double Right Ctrl after stop requests resume');
   detector.release(); opened = 0;
   tick(detector, 2000); tick(detector, 2700);
   assert(opened === 0, 'taps outside threshold do not open');
@@ -135,7 +140,11 @@ try {
 
   window.AppConfig = { get: (key, fallback) => key === 'speech-to-text-enabled' ? 'true' : fallback };
   // Exercise controller behavior without network, VAD downloads, or mic permission.
-  window.vad = { MicVAD: { new: async () => ({ start() {}, pause() {}, destroy() {} }) } };
+  window.speechTestAudioStarts = 0;
+  window.vad = { MicVAD: { new: async options => {
+    window.speechTestVadOptions = options;
+    return { start() { window.speechTestAudioStarts++; }, pause() {}, destroy() {} };
+  } } };
   window.AudioContext = class {
     constructor() { this.sampleRate = 16000; this.destination = {}; }
     createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
@@ -153,7 +162,9 @@ try {
     value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) }
   });
   window.input.focus();
-  window.speechTapDetector = { suppress: () => {}, release: () => {} };
+  window.isSpeechDictationOpen = isSpeechDictationOpen;
+  window.speechTapDetector?.release();
+  if (!window.speechTapDetector) initSpeechShortcuts();
   window.confirm = () => true;
   window.insertSpeechIntoComposer = text => {
     window.input.value += ` ${text}`;
@@ -164,12 +175,37 @@ try {
   assert(isSpeechDictationOpen(), 'dictation controller opens a session');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert(document.getElementById('speech-dictation-status').textContent === 'Listening — speak now', 'microphone-ready state has a clear listening message');
-  await stopSpeechRecording();
+  tick(window.speechTapDetector, 10000);
+  await waitFor(() => document.getElementById('speech-dictation-modal').dataset.state === 'stopped', 'Right Ctrl did not stop recording');
   assert(isSpeechDictationOpen(), 'Right Ctrl stop leaves the controller open');
   document.getElementById('speech-dictation-text').value = 'edited transcript';
+  tick(window.speechTapDetector, 10100); tick(window.speechTapDetector, 10200);
+  await waitFor(() => document.getElementById('speech-dictation-modal').dataset.state === 'listening', 'double Right Ctrl did not resume recording');
+  assert(isSpeechDictationOpen() && document.getElementById('speech-dictation-text').value === 'edited transcript', 'resume preserves the open dialog and transcript');
+  assert(document.getElementById('speech-dictation-modal').dataset.state === 'listening', 'resumed controller delivers listening status');
+  assert(document.getElementById('speech-dictation-status').textContent === 'Listening — speak now', 'resume leaves the opening-microphone state');
+  assert(window.speechTestAudioStarts >= 2, 'resume starts a fresh audio controller');
+  const resumedVadOptions = window.speechTestVadOptions;
+  resumedVadOptions.onSpeechStart();
+  window.speechTestProcessor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array([0.25]) } });
+  resumedVadOptions.onSpeechEnd(new Float32Array([0.25]));
+  assert(document.getElementById('speech-dictation-modal').dataset.state === 'processing', 'resumed segment is delivered to transcription');
+  window.toolRegistry = { speech_to_text: { settings: [] } };
+  window.getToolSettingValue = () => '';
+  window.getDefaultModel = () => ({ uuid: 'm1' });
+  window.findModelEntryById = () => ({ ...entry, useProxy: false });
+  window.toolMayUseModel = () => true;
+  const resumedRequests = [];
+  window.TOOL_API_METHODS = { callModel: (...args) => new Promise(resolve => { resumedRequests.push({ args, resolve }); }) };
+  await waitFor(() => resumedRequests.length === 1, 'resumed segment did not start transcription');
+  resumedRequests[0].resolve({ ok: true, status: 200, text: '{"text":"resumed"}' });
+  await waitFor(() => document.getElementById('speech-dictation-text').value.includes('resumed'), 'resumed transcription did not append');
+  await stopSpeechRecording();
+  assert(document.getElementById('speech-dictation-modal').dataset.state !== 'stopping', 'resumed controller delivers its stopped callback');
+  assert(document.getElementById('speech-dictation-modal').dataset.state === 'stopped', 'resumed stop reaches the review state');
   commitSpeechDictation();
   assert(!isSpeechDictationOpen(), 'commit closes the controller');
-  assert(window.input.value.endsWith('edited transcript'), 'commit inserts the visible edited transcript');
+  assert(window.input.value.endsWith('edited transcript resumed'), 'commit inserts the visible edited transcript including resumed speech');
   await openPromise;
 
   window.input.focus();
@@ -263,6 +299,139 @@ try {
   assert(vadOptions.positiveSpeechThreshold === 0.65 && vadOptions.negativeSpeechThreshold === 0.35 && vadOptions.redemptionMs === 900, 'VAD receives configured options');
   commitSpeechDictation();
   await statusOpen;
+
+  // Deterministic controller lifecycle races. Deferred operations must not
+  // leave a terminal state or resurrect resources after stop/cancel.
+  const deferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+  const fakeStream = onStop => ({ getTracks: () => [{ stop: onStop }] });
+  const fakeVad = () => ({ start() {}, pause() {}, destroy() {} });
+  const baseAudioContext = () => ({
+    sampleRate: 16000,
+    destination: {},
+    createMediaStreamSource: () => ({ connect() {}, disconnect() {} }),
+    createScriptProcessor: () => ({ connect() {}, disconnect() {}, onaudioprocess: null }),
+    createGain: () => ({ gain: { value: 1 }, connect() {}, disconnect() {} }),
+    close: () => Promise.resolve(),
+    resume: () => Promise.resolve()
+  });
+
+  {
+    const mic = deferred();
+    let stopped = 0, errors = 0, trackStops = 0, closes = 0;
+    window.vad = { MicVAD: { new: async () => fakeVad() } };
+    window.AudioContext = class {
+      constructor() {
+        Object.assign(this, baseAudioContext());
+        this.close = () => { closes++; return Promise.resolve(); };
+      }
+    };
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: () => mic.promise }
+    });
+    const controller = new SpeechAudioController({
+      onStopped: () => stopped++, onError: () => errors++
+    });
+    const starting = controller.start();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await controller.stopAndFlush();
+    await controller.stopAndFlush();
+    assert(stopped === 1 && !controller.active && closes === 1, 'stop during microphone initialization emits once and closes immediately');
+    mic.resolve(fakeStream(() => trackStops++));
+    await starting;
+    assert(trackStops === 1 && closes === 1 && errors === 0, 'late microphone resolution releases resources without a stale error');
+  }
+
+  {
+    const vad = deferred();
+    let stopped = 0, errors = 0, destroyed = 0, trackStops = 0, closes = 0;
+    window.vad = { MicVAD: { new: () => vad.promise } };
+    window.AudioContext = class {
+      constructor() {
+        Object.assign(this, baseAudioContext());
+        this.close = () => { closes++; return Promise.resolve(); };
+      }
+    };
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => fakeStream(() => trackStops++) }
+    });
+    const controller = new SpeechAudioController({
+      onStopped: () => stopped++, onError: () => errors++
+    });
+    let microphoneRequested = false;
+    navigator.mediaDevices.getUserMedia = async () => {
+      microphoneRequested = true;
+      return fakeStream(() => trackStops++);
+    };
+    const starting = controller.start();
+    await waitFor(() => microphoneRequested, 'microphone initialization was not requested');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await controller.stopAndFlush();
+    assert(closes === 1 && trackStops === 1, 'stop during VAD initialization releases current capture immediately');
+    const resolvedVad = fakeVad();
+    resolvedVad.destroy = () => destroyed++;
+    vad.resolve(resolvedVad);
+    await starting;
+    assert(stopped === 1 && destroyed === 1 && trackStops === 1 && closes === 1 && errors === 0,
+      'stop during VAD initialization destroys late resources exactly once');
+  }
+
+  {
+    const resume = deferred();
+    let stopped = 0, errors = 0, trackStops = 0, vadStarts = 0;
+    window.vad = { MicVAD: { new: async () => ({
+      start: () => vadStarts++, pause() {}, destroy() {}
+    }) } };
+    window.AudioContext = class {
+      constructor() {
+        Object.assign(this, baseAudioContext());
+        this.resume = () => resume.promise;
+        this.close = () => Promise.resolve();
+      }
+    };
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => fakeStream(() => trackStops++) }
+    });
+    const controller = new SpeechAudioController({
+      onStopped: () => stopped++, onError: () => errors++
+    });
+    const starting = controller.start();
+    await waitFor(() => vadStarts === 1, 'audio context resume was not reached');
+    await controller.stopAndFlush();
+    resume.resolve();
+    await starting;
+    assert(stopped === 1 && trackStops === 1 && errors === 0 && !controller.active,
+      'stop during AudioContext.resume releases capture without a late status');
+  }
+
+  {
+    let stopped = 0;
+    const controller = new SpeechAudioController({ onStopped: () => stopped++ });
+    const starting = controller.start();
+    controller.cancel();
+    assert(controller.startPromise === null, 'cancel clears an in-flight start promise');
+    const restarted = controller.start();
+    controller.cancel();
+    await Promise.all([starting, restarted]);
+    await controller.stopAndFlush();
+    assert(stopped === 0 && !controller.active, 'cancel suppresses stale terminal callbacks');
+  }
+
+  {
+    const controller = new SpeechAudioController({});
+    let starts = 0;
+    controller._start = async () => { starts++; };
+    await controller.start();
+    await controller.start();
+    assert(starts === 1 && controller.active, 'an already-active controller cannot start overlapping capture');
+    controller.cancel();
+  }
 
   let stoppedTracks = 0;
   const audio = new SpeechAudioController({});
