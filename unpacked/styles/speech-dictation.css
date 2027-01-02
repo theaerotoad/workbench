@@ -353,7 +353,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+    width: 100%;
+    margin-top: 14px;
     padding-top: 14px;
+    border-top: 1px solid var(--border);
 }
 
 #speech-dictation-hints {
@@ -383,9 +386,10 @@
 
 #speech-dictation-actions {
     display: flex;
+    flex: 0 0 auto;
+    margin-left: auto;
     justify-content: flex-end;
     gap: 8px;
-    margin-top: 0;
 }
 
 /* Keep the modal buttons on Workbench's dialog-button pattern. The modern
