@@ -13,13 +13,60 @@ function speechElements() {
         text: document.getElementById('speech-dictation-text'),
         modal: document.getElementById('speech-dictation-modal'),
         status: document.getElementById('speech-dictation-status'),
+        pill: document.getElementById('speech-dictation-status-pill'),
+        pillLabel: document.getElementById('speech-dictation-pill-label'),
         indicator: document.getElementById('speech-dictation-indicator'),
+        micBadge: document.getElementById('speech-dictation-mic-badge'),
         error: document.getElementById('speech-dictation-error'),
+        wordCount: document.getElementById('speech-dictation-word-count'),
+        detail: document.getElementById('speech-dictation-detail'),
+        detailText: document.getElementById('speech-dictation-detail-text'),
+        micToggle: document.getElementById('speech-dictation-mic-toggle'),
+        micToggleIcon: document.querySelector('#speech-dictation-mic-toggle .icon'),
+        micToggleLabel: document.getElementById('speech-dictation-mic-toggle-label'),
+        hintRecord: document.getElementById('speech-dictation-hint-record'),
+        hintResume: document.getElementById('speech-dictation-hint-resume'),
         insert: document.getElementById('speech-dictation-insert'),
         cancel: document.getElementById('speech-dictation-cancel'),
         close: document.getElementById('speech-dictation-close'),
         button: document.getElementById('btn-speech-dictation')
     };
+}
+
+function speechPillLabel(state, session) {
+    switch (state) {
+        case 'initializing': return 'Opening microphone…';
+        case 'speaking': return 'Speech detected';
+        case 'listening': return 'Listening · Quiet';
+        case 'processing': return session?.speaking ? 'Speech detected' : 'Transcribing…';
+        case 'stopping': return 'Stopping…';
+        case 'stopped': return 'Mic off';
+        case 'error': return 'Needs attention';
+        case 'closing': return 'Closing…';
+        default: return 'Mic off';
+    }
+}
+
+function speechDetailText(state, session) {
+    const pending = session?.pending || 0;
+    switch (state) {
+        case 'initializing': return 'Mic opening…';
+        case 'speaking': return 'Mic live · Receiving speech';
+        case 'listening': return 'Mic open · Speak whenever ready';
+        case 'processing': return session?.speaking ? 'Mic live · Transcribing…' : `Transcribing ${pending || ''} segment${pending === 1 ? '' : 's'}…`.trim();
+        case 'stopping': return 'Turning mic off…';
+        case 'stopped': return 'Mic turned off · Safe to review & edit';
+        case 'error': return 'Mic unavailable · Check the error above';
+        case 'closing': return 'Closing…';
+        default: return '';
+    }
+}
+
+function speechWordCount(value) {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) return '0 words';
+    const count = trimmed.split(/\s+/).length;
+    return `${count} word${count === 1 ? '' : 's'}`;
 }
 
 function isSpeechDictationOpen() {
@@ -63,9 +110,24 @@ function updateSpeechUI() {
     const indicatorState = session?.speaking ? 'speaking' : state;
     const status = speechStatusMessage();
     if (elements.status) elements.status.textContent = status;
+    if (elements.pillLabel) elements.pillLabel.textContent = speechPillLabel(visualState, session);
+    if (elements.pill) elements.pill.setAttribute('aria-pressed', String(['initializing', 'listening', 'processing', 'speaking'].includes(visualState)));
     if (elements.modal) elements.modal.dataset.state = visualState;
     if (elements.modal) elements.modal.setAttribute('aria-busy', String(['initializing', 'processing', 'stopping'].includes(state)));
     if (elements.indicator) elements.indicator.dataset.state = indicatorState;
+    if (elements.micBadge) elements.micBadge.dataset.state = visualState;
+    if (elements.wordCount) elements.wordCount.textContent = speechWordCount(elements.text?.value || '');
+    if (elements.detail) elements.detail.dataset.state = visualState;
+    if (elements.detailText) elements.detailText.textContent = speechDetailText(visualState, session);
+    if (elements.micToggle) {
+        const busy = ['initializing', 'stopping', 'closing'].includes(state);
+        elements.micToggle.disabled = busy || state === 'error';
+        elements.micToggle.setAttribute('aria-pressed', String(!busy && state !== 'stopped' && state !== 'error'));
+    }
+    if (elements.micToggleIcon) elements.micToggleIcon.textContent = state === 'stopped' ? 'mic' : 'stop';
+    if (elements.micToggleLabel) elements.micToggleLabel.textContent = state === 'stopped' ? 'Resume' : 'Stop';
+    if (elements.hintRecord) elements.hintRecord.hidden = state === 'stopped';
+    if (elements.hintResume) elements.hintResume.hidden = state !== 'stopped';
     if (elements.error) {
         const error = state === 'error'
             ? (session?.error || session?.transcriptionError || 'Dictation could not start.')
@@ -93,6 +155,7 @@ function appendSpeechText(text) {
     const separator = textarea.value && !/[\s]$/.test(textarea.value) ? ' ' : '';
     textarea.value += separator + text;
     if (atEnd) textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    updateSpeechUI();
 }
 
 function setSpeechState(state, error = '') {
@@ -349,6 +412,14 @@ function initSpeechDictation() {
     elements.insert?.addEventListener('click', commitSpeechDictation);
     elements.cancel?.addEventListener('click', cancelSpeechDictation);
     elements.close?.addEventListener('click', cancelSpeechDictation);
+    const toggleRecording = () => {
+        if (!speechSession) return;
+        if (speechSession.state === 'stopped') resumeSpeechDictation();
+        else if (speechCanStop()) stopSpeechRecording();
+    };
+    elements.micToggle?.addEventListener('click', toggleRecording);
+    elements.pill?.addEventListener('click', toggleRecording);
+    elements.text?.addEventListener('input', updateSpeechUI);
     elements.overlay.addEventListener('click', event => {
         if (event.target === elements.overlay) cancelSpeechDictation();
     });

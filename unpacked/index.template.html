@@ -193,21 +193,38 @@
     <div id="speech-dictation-overlay" style="display:none;">
         <div id="speech-dictation-modal" role="dialog" aria-modal="true" aria-labelledby="speech-dictation-heading" data-state="initializing" aria-busy="true">
             <div id="speech-dictation-header">
-                <span class="icon" aria-hidden="true">mic</span>
+                <span id="speech-dictation-mic-badge" class="speech-dictation-mic-badge" aria-hidden="true"><span class="icon">mic</span></span>
                 <h2 id="speech-dictation-heading">Dictate text</h2>
+                <button type="button" id="speech-dictation-status-pill" class="speech-dictation-status-pill" title="Toggle recording" aria-pressed="false"><span id="speech-dictation-indicator" class="speech-dictation-indicator" data-state="initializing" aria-hidden="true"></span><span id="speech-dictation-pill-label">Opening microphone…</span></button>
                 <button type="button" id="speech-dictation-close" class="icon-btn" title="Close without inserting (Escape)" aria-label="Close without inserting"><span class="icon">close</span></button>
             </div>
             <div id="speech-dictation-status-row">
-                <span id="speech-dictation-indicator" class="speech-dictation-indicator" data-state="initializing" aria-hidden="true"></span>
+                <label for="speech-dictation-text" class="speech-dictation-label">Transcript <span class="speech-dictation-label-note">— edit freely anytime</span></label>
                 <p id="speech-dictation-status" role="status" aria-live="polite">Opening microphone…</p>
             </div>
             <p id="speech-dictation-error" class="speech-dictation-error" role="alert" hidden></p>
-            <label for="speech-dictation-text" class="speech-dictation-label">Transcript — edit before inserting</label>
-            <textarea id="speech-dictation-text" rows="8" spellcheck="true"></textarea>
-            <p class="speech-dictation-hint">Double Right Ctrl starts or resumes. A single Right Ctrl stops recording but keeps this dialog and transcript open. Ctrl/Cmd+Enter or Insert &amp; close inserts; Escape or Cancel closes without inserting and stops recording.</p>
-            <div id="speech-dictation-actions">
-                <button type="button" id="speech-dictation-cancel" class="btn-confirm">Cancel</button>
-                <button type="button" id="speech-dictation-insert" class="btn-confirm primary">Insert &amp; close</button>
+            <div class="speech-dictation-editor-ring">
+                <textarea id="speech-dictation-text" rows="8" spellcheck="true" placeholder="Start speaking or type directly here…"></textarea>
+                <div id="speech-dictation-editor-dock">
+                    <span class="speech-dictation-editor-meta">
+                        <span id="speech-dictation-word-count">0 words</span>
+                        <span class="speech-dictation-meta-divider" aria-hidden="true"></span>
+                        <span id="speech-dictation-detail"><span class="speech-dictation-detail-dot" aria-hidden="true"></span><span id="speech-dictation-detail-text">Mic opening…</span></span>
+                    </span>
+                    <button type="button" id="speech-dictation-mic-toggle" class="speech-dictation-mic-toggle" title="Toggle recording"><span class="icon" aria-hidden="true">stop</span><span id="speech-dictation-mic-toggle-label">Stop</span></button>
+                </div>
+            </div>
+            <div id="speech-dictation-footer">
+                <div id="speech-dictation-hints" aria-hidden="true">
+                    <span id="speech-dictation-hint-record" class="speech-dictation-hint"><kbd>R Ctrl</kbd> Stop</span>
+                    <span id="speech-dictation-hint-resume" class="speech-dictation-hint" hidden><kbd>2× R Ctrl</kbd> Resume</span>
+                    <span class="speech-dictation-hint"><kbd>Ctrl/⌘ + Enter</kbd> Insert</span>
+                    <span class="speech-dictation-hint"><kbd>Esc</kbd> Stop &amp; exit</span>
+                </div>
+                <div id="speech-dictation-actions">
+                    <button type="button" id="speech-dictation-cancel" class="btn-confirm">Cancel</button>
+                    <button type="button" id="speech-dictation-insert" class="btn-confirm primary">Insert &amp; close</button>
+                </div>
             </div>
         </div>
     </div>

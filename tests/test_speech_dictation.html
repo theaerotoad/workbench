@@ -9,11 +9,19 @@
   <textarea id="field">abcdef</textarea>
   <div id="monaco-host"><textarea id="monaco-input">monaco hidden input</textarea></div>
   <div id="speech-dictation-overlay" style="display:none">
-    <div id="speech-dictation-modal" data-state="idle"><span id="speech-dictation-indicator"></span></div>
-    <textarea id="speech-dictation-text"></textarea>
-    <p id="speech-dictation-status"></p><p id="speech-dictation-error" hidden></p>
-    <button id="speech-dictation-insert"></button><button id="speech-dictation-cancel"></button>
-    <button id="speech-dictation-close"></button>
+    <div id="speech-dictation-modal" data-state="idle">
+      <span id="speech-dictation-mic-badge"></span>
+      <button id="speech-dictation-status-pill" type="button"><span id="speech-dictation-indicator"></span><span id="speech-dictation-pill-label"></span></button>
+      <button id="speech-dictation-close"></button>
+      <p id="speech-dictation-status"></p>
+      <p id="speech-dictation-error" hidden></p>
+      <textarea id="speech-dictation-text"></textarea>
+      <span id="speech-dictation-word-count"></span>
+      <span id="speech-dictation-detail"><span id="speech-dictation-detail-text"></span></span>
+      <button id="speech-dictation-mic-toggle" type="button"><span class="icon">stop</span><span id="speech-dictation-mic-toggle-label"></span></button>
+      <span id="speech-dictation-hint-record"></span><span id="speech-dictation-hint-resume"></span>
+      <button id="speech-dictation-insert"></button><button id="speech-dictation-cancel"></button>
+    </div>
   </div>
   <button id="btn-speech-dictation"></button>
 </div>
@@ -22,7 +30,7 @@ import { createSpeechTapDetector, initSpeechShortcuts } from '../unpacked/js/mod
 import { captureSpeechTarget, insertCapturedSpeechTarget } from '../unpacked/js/modules/speech_insert.js';
 import { encodeSpeechWav, joinSpeechSamples, SpeechAudioController, resolveSpeechVadOptions } from '../unpacked/js/modules/speech_audio.js';
 import { normalizeSpeechTarget, parseSpeechTranscript, SpeechTranscriptionQueue } from '../unpacked/js/modules/speech_transcription.js';
-import { openSpeechDictation, stopSpeechRecording, resumeSpeechDictation, commitSpeechDictation, cancelSpeechDictation, isSpeechDictationOpen } from '../unpacked/js/modules/speech_dictation.js';
+import { openSpeechDictation, stopSpeechRecording, resumeSpeechDictation, commitSpeechDictation, cancelSpeechDictation, isSpeechDictationOpen, isSpeechDictationRecording } from '../unpacked/js/modules/speech_dictation.js';
 
 (async () => {
 const results = [];
@@ -44,11 +52,19 @@ const waitFor = async (predicate, message) => {
 };
 
 try {
-  let opened = 0, stopped = 0, taps = 0;
+  let opened = 0, stopped = 0, taps = 0, recording = false;
   window.isSpeechDictationOpen = () => opened > 0;
+  window.isSpeechDictationRecording = () => recording;
   const detector = createSpeechTapDetector({
-    onTap: () => { taps++; if (opened) { stopped++; detector.suppress('stopped'); } },
-    onDoubleTap: () => { opened++; }
+    onTap: () => {
+      taps++;
+      if (recording) {
+        stopped++;
+        recording = false;
+        detector.suppress('stopped');
+      }
+    },
+    onDoubleTap: () => { opened++; recording = true; }
   });
   tick(detector, 1000); tick(detector, 1200);
   assert(opened === 1 && taps === 2, 'double pure tap opens once');
@@ -58,7 +74,7 @@ try {
   assert(stopped === 1, 'single tap after stop does not resume recording');
   tick(detector, 1500);
   assert(opened === 2, 'double Right Ctrl after stop requests resume');
-  detector.release(); opened = 0;
+  detector.release(); opened = 0; recording = false;
   tick(detector, 2000); tick(detector, 2700);
   assert(opened === 0, 'taps outside threshold do not open');
 
@@ -163,6 +179,7 @@ try {
   });
   window.input.focus();
   window.isSpeechDictationOpen = isSpeechDictationOpen;
+  window.isSpeechDictationRecording = isSpeechDictationRecording;
   window.speechTapDetector?.release();
   if (!window.speechTapDetector) initSpeechShortcuts();
   window.confirm = () => true;
@@ -175,15 +192,22 @@ try {
   assert(isSpeechDictationOpen(), 'dictation controller opens a session');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert(document.getElementById('speech-dictation-status').textContent === 'Listening — speak now', 'microphone-ready state has a clear listening message');
+  assert(document.getElementById('speech-dictation-pill-label').textContent === 'Listening · Quiet', 'quiet listening pill label is shown');
+  assert(document.getElementById('speech-dictation-detail-text').textContent === 'Mic open · Speak whenever ready', 'quiet editor detail is shown');
+  assert(document.getElementById('speech-dictation-mic-toggle-label').textContent === 'Stop', 'mic toggle shows Stop while listening');
+  assert(document.getElementById('speech-dictation-hint-record').hidden === false && document.getElementById('speech-dictation-hint-resume').hidden === true, 'record hint is shown while listening');
   tick(window.speechTapDetector, 10000);
   await waitFor(() => document.getElementById('speech-dictation-modal').dataset.state === 'stopped', 'Right Ctrl did not stop recording');
   assert(isSpeechDictationOpen(), 'Right Ctrl stop leaves the controller open');
   document.getElementById('speech-dictation-text').value = 'edited transcript';
-  tick(window.speechTapDetector, 10100); tick(window.speechTapDetector, 10200);
+  document.getElementById('speech-dictation-text').dispatchEvent(new Event('input'));
+  tick(window.speechTapDetector, 10600); tick(window.speechTapDetector, 10700);
   await waitFor(() => document.getElementById('speech-dictation-modal').dataset.state === 'listening', 'double Right Ctrl did not resume recording');
   assert(isSpeechDictationOpen() && document.getElementById('speech-dictation-text').value === 'edited transcript', 'resume preserves the open dialog and transcript');
   assert(document.getElementById('speech-dictation-modal').dataset.state === 'listening', 'resumed controller delivers listening status');
   assert(document.getElementById('speech-dictation-status').textContent === 'Listening — speak now', 'resume leaves the opening-microphone state');
+  assert(document.getElementById('speech-dictation-word-count').textContent === '2 words', 'word count tracks the visible transcript');
+  assert(document.getElementById('speech-dictation-mic-toggle-label').textContent === 'Stop', 'mic toggle returns to Stop after resume');
   assert(window.speechTestAudioStarts >= 2, 'resume starts a fresh audio controller');
   const resumedVadOptions = window.speechTestVadOptions;
   resumedVadOptions.onSpeechStart();

@@ -28,10 +28,16 @@ class TestSpeechTemplate(unittest.TestCase):
     def test_dialog_controls_and_module_registration(self):
         for element_id in (
             "speech-dictation-overlay", "speech-dictation-text",
-            "speech-dictation-status", "speech-dictation-error",
+            "speech-dictation-status", "speech-dictation-status-pill",
+            "speech-dictation-pill-label", "speech-dictation-error",
             "speech-dictation-insert", "speech-dictation-cancel",
             "speech-dictation-close", "btn-speech-dictation",
-            "speech-dictation-indicator", "settings-speech-to-text-enabled",
+            "speech-dictation-indicator", "speech-dictation-mic-badge",
+            "speech-dictation-word-count", "speech-dictation-detail",
+            "speech-dictation-detail-text", "speech-dictation-mic-toggle",
+            "speech-dictation-mic-toggle-label",
+            "speech-dictation-hint-record", "speech-dictation-hint-resume",
+            "settings-speech-to-text-enabled",
         ):
             self.assertIn(f'id="{element_id}"', TEMPLATE)
         for module in ("speech_audio", "speech_transcription", "speech_insert", "speech_dictation", "speech_shortcuts"):
@@ -92,7 +98,9 @@ class TestSpeechImplementationInvariants(unittest.TestCase):
         self.assertIn("event.key === 'Enter' && (event.ctrlKey || event.metaKey)", DICTATION)
         self.assertIn('cancelSpeechDictation();', DICTATION)
         self.assertIn('title="Close without inserting (Escape)"', TEMPLATE)
-        self.assertIn('Ctrl/Cmd+Enter or Insert &amp; close inserts', TEMPLATE)
+        self.assertIn('Ctrl/⌘ + Enter', TEMPLATE)
+        self.assertIn('speech-dictation-hint-record', TEMPLATE)
+        self.assertIn('speech-dictation-hint-resume', TEMPLATE)
 
     def test_stop_preserves_modal_and_commit_does_not_await_jobs(self):
         self.assertIn("speechSession.state = 'stopped'", DICTATION)
@@ -115,7 +123,8 @@ class TestSpeechImplementationInvariants(unittest.TestCase):
         self.assertIn('async function resumeSpeechDictation()', DICTATION)
         self.assertIn('session.audio = session.createAudio()', DICTATION)
         self.assertIn('window.resumeSpeechDictation = resumeSpeechDictation', DICTATION)
-        self.assertIn('Double Right Ctrl starts or resumes', TEMPLATE)
+        self.assertIn('2× R Ctrl', TEMPLATE)
+        self.assertIn('Resume', TEMPLATE)
 
     def test_monaco_target_precedes_generic_fields(self):
         capture = INSERT.split('function captureSpeechTarget()', 1)[1].split('function captureMonacoTarget()', 1)[0]
